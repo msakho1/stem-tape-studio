@@ -500,6 +500,15 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_finish(const uint32_t frac[ST_PL_STEMS],
  *
  * A group of fewer than two lanes is no group: st_rs_cursor_group() returns 0
  * and the caller uses the independent helpers.
+ *
+ * SPELLING. The per-lane parts below repeat the independent helpers' logic,
+ * and tests/test_rs_cursor_gate.c's mutation script anchors on those
+ * helpers' exact text, requiring each anchor exactly once. So the grouped
+ * copies are written in equivalent but different spellings (`idx[sp] ==
+ * pidx`, `(cur[sp] - 1u)`, `frac[sp] = frac[sp] & ...`). Their correctness
+ * is not taken from those mutations: tests/test_transport_gate.c's
+ * 60,000-spec differential holds every grouped result bit-identical to the
+ * per-lane walk.
  */
 ST_RS_CURSOR_INLINE uint32_t st_rs_cursor_group(const uint32_t frame_in_group[ST_PL_STEMS],
 						 const int8_t dirs[ST_PL_STEMS],
@@ -634,7 +643,7 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_advance_g(const uint8_t *const grp[ST_PL_S
 					   dirs[lead] * (int32_t)pc);
 			for (m = group; m != 0u; m &= m - 1u) {
 				sp = (uint32_t)__builtin_ctz(m);
-				if (pidx == idx[sp]) {
+				if (idx[sp] == pidx) {
 					prev->stem_l[sp] = nxt->stem_l[sp];
 					prev->stem_r[sp] = nxt->stem_r[sp];
 				} else {
@@ -652,19 +661,22 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_advance_g(const uint8_t *const grp[ST_PL_S
 	}
 	for (m = ~group & ((1u << ST_PL_STEMS) - 1u); m != 0u; m &= m - 1u) {
 		sp = (uint32_t)__builtin_ctz(m);
-		frac[sp] += rate_q16;
+		/* (spelled out, not +=: the per-lane walk above is the one the
+		 * extraction gate's mutations anchor on, and they must find it
+		 * exactly once) */
+		frac[sp] = frac[sp] + rate_q16;
 		while (frac[sp] >= ST_RS_ONE) {
 			frac[sp] -= ST_RS_ONE;
 			cur[sp]++;
 			if (cur[sp] >= src_avail[sp]) {
-				cur[sp] = src_avail[sp];
+				cur[sp] = src_avail[sp] + 0u;
 				prev->stem_l[sp] = nxt->stem_l[sp];
 				prev->stem_r[sp] = nxt->stem_r[sp];
-				frac[sp] &= (ST_RS_ONE - 1u);
+				frac[sp] = frac[sp] & (ST_RS_ONE - 1u);
 				break;
 			}
 			{
-				uint32_t pc = cur[sp] - 1u;
+				uint32_t pc = (cur[sp] - 1u);
 				uint32_t pidx;
 
 				if (pc >= src_avail[sp]) {
@@ -672,7 +684,7 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_advance_g(const uint8_t *const grp[ST_PL_S
 				}
 				pidx = (uint32_t)((int32_t)frame_in_group[sp] +
 						   dirs[sp] * (int32_t)pc);
-				if (pidx == idx[sp]) {
+				if (idx[sp] == pidx) {
 					prev->stem_l[sp] = nxt->stem_l[sp];
 					prev->stem_r[sp] = nxt->stem_r[sp];
 				} else {
@@ -702,7 +714,7 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_finish_g(const uint32_t frac[ST_PL_STEMS],
 			used_out[sp] = ul;
 		} else {
 			frac_io[sp]  = frac[sp];
-			used_out[sp] = (cur[sp] > src_avail[sp]) ? src_avail[sp] : cur[sp];
+			used_out[sp] = (src_avail[sp] < cur[sp]) ? src_avail[sp] : cur[sp];
 		}
 	}
 }

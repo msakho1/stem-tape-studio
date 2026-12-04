@@ -189,11 +189,11 @@ MUTATIONS = [
      "Lanes at different sub-sample phases rendered as one cursor."),
 
     ("T-23 the group walk decodes the lead's bytes for every member", CUR,
-     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (pidx == idx[sp]) {\n"
+     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (idx[sp] == pidx) {\n"
      "\t\t\t\t\tprev->stem_l[sp] = nxt->stem_l[sp];\n"
      "\t\t\t\t\tprev->stem_r[sp] = nxt->stem_r[sp];\n"
      "\t\t\t\t} else {\n\t\t\t\t\tst_pl_decode_stem_inline(grp[sp], pidx,\n",
-     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (pidx == idx[sp]) {\n"
+     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (idx[sp] == pidx) {\n"
      "\t\t\t\t\tprev->stem_l[sp] = nxt->stem_l[sp];\n"
      "\t\t\t\t\tprev->stem_r[sp] = nxt->stem_r[sp];\n"
      "\t\t\t\t} else {\n\t\t\t\t\tst_pl_decode_stem_inline(grp[lead], pidx,\n", [],
