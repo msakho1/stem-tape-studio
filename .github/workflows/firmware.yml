@@ -87,6 +87,25 @@ jobs:
           toolchains: arm-zephyr-eabi
           sdk-version: 0.17.4
 
+      - name: Pin CMake 3.31.6 (the runner image moved to 4.x; Zephyr v4.3.1 does not configure under it)
+        # NOT A FIRMWARE CHANGE. Every build up to and including st66 was
+        # configured by the CMake the runner image shipped, 3.31.6. The image
+        # now ships 4.5.1, under which zephyr/cmake/modules/FindZephyr-sdk.cmake
+        # fails to parse its own `if()` ("zephyr" STREQUAL <unset>) and the
+        # job dies in Configure before a single source file is compiled --
+        # for ANY commit, including ones that built green before. Pinning the
+        # version that produced every released binary keeps the build
+        # reproducible and makes the tool version a line in this file rather
+        # than a property of whichever image the job happened to land on.
+        run: |
+          set -euo pipefail
+          python -m pip install --no-input --disable-pip-version-check 'cmake==3.31.6'
+          hash -r
+          cmake --version
+          cmake --version | head -1 | grep -q 'cmake version 3\.31\.6' || {
+            echo "::error::cmake on PATH is not the pinned 3.31.6 ($(command -v cmake))"
+            exit 1; }
+
       - name: Stop CI heartbeat (Set up Zephyr)
         if: ${{ always() }}
         working-directory: ${{ github.workspace }}/project
@@ -261,6 +280,25 @@ jobs:
           app-path: firmware
           toolchains: arm-zephyr-eabi
           sdk-version: 0.17.4
+
+      - name: Pin CMake 3.31.6 (the runner image moved to 4.x; Zephyr v4.3.1 does not configure under it)
+        # NOT A FIRMWARE CHANGE. Every build up to and including st66 was
+        # configured by the CMake the runner image shipped, 3.31.6. The image
+        # now ships 4.5.1, under which zephyr/cmake/modules/FindZephyr-sdk.cmake
+        # fails to parse its own `if()` ("zephyr" STREQUAL <unset>) and the
+        # job dies in Configure before a single source file is compiled --
+        # for ANY commit, including ones that built green before. Pinning the
+        # version that produced every released binary keeps the build
+        # reproducible and makes the tool version a line in this file rather
+        # than a property of whichever image the job happened to land on.
+        run: |
+          set -euo pipefail
+          python -m pip install --no-input --disable-pip-version-check 'cmake==3.31.6'
+          hash -r
+          cmake --version
+          cmake --version | head -1 | grep -q 'cmake version 3\.31\.6' || {
+            echo "::error::cmake on PATH is not the pinned 3.31.6 ($(command -v cmake))"
+            exit 1; }
 
       - name: Stop CI heartbeat (Set up Zephyr)
         if: ${{ always() }}
@@ -608,6 +646,25 @@ jobs:
           app-path: firmware
           toolchains: arm-zephyr-eabi
           sdk-version: 0.17.4
+
+      - name: Pin CMake 3.31.6 (the runner image moved to 4.x; Zephyr v4.3.1 does not configure under it)
+        # NOT A FIRMWARE CHANGE. Every build up to and including st66 was
+        # configured by the CMake the runner image shipped, 3.31.6. The image
+        # now ships 4.5.1, under which zephyr/cmake/modules/FindZephyr-sdk.cmake
+        # fails to parse its own `if()` ("zephyr" STREQUAL <unset>) and the
+        # job dies in Configure before a single source file is compiled --
+        # for ANY commit, including ones that built green before. Pinning the
+        # version that produced every released binary keeps the build
+        # reproducible and makes the tool version a line in this file rather
+        # than a property of whichever image the job happened to land on.
+        run: |
+          set -euo pipefail
+          python -m pip install --no-input --disable-pip-version-check 'cmake==3.31.6'
+          hash -r
+          cmake --version
+          cmake --version | head -1 | grep -q 'cmake version 3\.31\.6' || {
+            echo "::error::cmake on PATH is not the pinned 3.31.6 ($(command -v cmake))"
+            exit 1; }
 
       - name: Stop CI heartbeat (Set up Zephyr)
         if: ${{ always() }}
