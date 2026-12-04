@@ -676,6 +676,70 @@ static void case_one_click_one_fire(void)
 	      d.vol_minus_fires, d.vol_plus_fires);
 }
 
+/* st69: the parameters exist from boot, at the committed defaults, and the
+ * gesture that moves them is an overlay gesture. The composed behaviour --
+ * against the loop, master volume and the target walk -- is
+ * test_fx_compose_gate.c's, with the real dispatcher beside it. */
+static void case_parameters(void)
+{
+	drv_t d;
+
+	g_cases++;
+	printf("\n-- st69: one parameter per effect\n");
+	drv_init(&d);
+	step(&d, 10u);
+	CHECK(d.out.macro[ST_FX_FILTER] == ST_FX_MACRO_DEFAULT_FILTER &&
+	      d.out.macro[ST_FX_ECHO] == ST_FX_MACRO_DEFAULT_ECHO &&
+	      d.out.macro[ST_FX_DIRT] == ST_FX_MACRO_DEFAULT_DIRT &&
+	      d.out.macro[ST_FX_GATE] == ST_FX_MACRO_DEFAULT_GATE,
+	      "boot defaults are published before the overlay was ever opened");
+
+	/* overlay closed: an effect button + Volume is not a parameter */
+	d.in.track_down = ST_FX_BIT(ST_FX_FILTER);
+	settle(&d, 50u);
+	d.in.vol_plus_down = true;
+	settle(&d, 300u);
+	d.in.vol_plus_down = false;
+	settle(&d, 100u);
+	d.in.track_down = 0u;
+	settle(&d, 50u);
+	CHECK(d.out.macro[ST_FX_FILTER] == ST_FX_MACRO_DEFAULT_FILTER && d.vol_plus_fires == 1,
+	      "overlay closed: the press is an ordinary volume fire and the "
+	      "parameter stays (%u, fires=%d)", (unsigned)d.out.macro[ST_FX_FILTER],
+	      d.vol_plus_fires);
+
+	/* open, hold the echo, one tap */
+	d.in.vol_minus_down = d.in.vol_plus_down = true;
+	settle(&d, 100u);
+	d.in.vol_minus_down = d.in.vol_plus_down = false;
+	settle(&d, 100u);
+	CHECK(d.out.fx_open, "overlay opened");
+	d.in.track_down = ST_FX_BIT(ST_FX_ECHO);
+	settle(&d, 50u);
+	d.vol_plus_fires = 0;
+	d.in.vol_plus_down = true;
+	settle(&d, 60u);
+	d.in.vol_plus_down = false;
+	settle(&d, 100u);
+	CHECK(d.out.macro[ST_FX_ECHO] == ST_FX_MACRO_DEFAULT_ECHO + 1u,
+	      "an effect held + a Vol+ tap: that parameter, one step (%u)",
+	      (unsigned)d.out.macro[ST_FX_ECHO]);
+	CHECK(d.vol_plus_fires == 0,
+	      "and the tap was NOT also published as a volume fire (%d)", d.vol_plus_fires);
+
+	/* PLAY hides the Track rail: the held effect stays held */
+	d.in.track_down = 0u;
+	d.in.track_hidden = true;
+	settle(&d, 200u);
+	CHECK((d.out.momentary_mask & ST_FX_BIT(ST_FX_ECHO)) != 0u &&
+	      (d.out.track_consumed & ST_FX_BIT(ST_FX_ECHO)) != 0u,
+	      "track_hidden: the echo stays momentary and stays claimed");
+	d.in.track_hidden = false;
+	settle(&d, 50u);
+	CHECK(d.out.momentary_mask == 0u,
+	      "rail readable again and idle: the echo is released");
+}
+
 int main(void)
 {
 	printf("== Stem Tape FX CONTROL OVERLAY ==\n");
@@ -691,6 +755,7 @@ int main(void)
 	case_single_button();
 	case_ordinary_volume_is_released();
 	case_one_click_one_fire();
+	case_parameters();
 	case_arrival_too_wide();
 	case_held_chord();
 	case_bounce();

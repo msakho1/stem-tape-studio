@@ -16,6 +16,10 @@ void st_fx_ctl_reset(st_fx_ctl_t *s)
 	memset(s, 0, sizeof(*s));
 	s->scope = ST_FX_SCOPE_STEM;
 	s->chord = ST_FX_CHORD_IDLE;
+	s->macro[ST_FX_FILTER] = ST_FX_MACRO_DEFAULT_FILTER;
+	s->macro[ST_FX_ECHO]   = ST_FX_MACRO_DEFAULT_ECHO;
+	s->macro[ST_FX_DIRT]   = ST_FX_MACRO_DEFAULT_DIRT;
+	s->macro[ST_FX_GATE]   = ST_FX_MACRO_DEFAULT_GATE;
 }
 
 /* Wrap-safe elapsed time. */
@@ -184,6 +188,23 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 	if (!s->open || s->scope != ST_FX_SCOPE_STEM || !in->function_down) {
 		return;
 	}
+	/* st69: WHILE A LOOP IS RUNNING, FUNCTION + Volume IS THE LOOP'S.
+	 *
+	 * It is the only gesture that resizes a latched loop, and it is also
+	 * this walk. st68 let both happen: a quick tap walked the target and
+	 * left the loop alone, a press held past the chord window walked the
+	 * target AND resized the loop -- one press, two actions, and which
+	 * two depended on how long the finger stayed down.
+	 *
+	 * The loop wins, for the reason st68 gave Volume to the loop in the
+	 * first place (st_vol_route.h): its modifier is held, so the press is
+	 * its. Returning before the fire flags are touched is what hands the
+	 * tap on to st_vol_route_loop_tap(). The cost is stated in the
+	 * overlay's own documentation: the target cannot be walked while a
+	 * loop is running. */
+	if (in->loop_owns_volume) {
+		return;
+	}
 	if (!out->vol_minus_fire && !out->vol_plus_fire) {
 		return;
 	}
@@ -203,6 +224,92 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 }
 
 /*
+ * st69: THE PARAMETER GESTURE. An effect's button held, a Volume button
+ * pressed, FUNCTION up.
+ *
+ * It rides on the chord machine's own decision rather than making a second
+ * one: the step fires on vol_*_fire, which is the pass the two-button chord
+ * was ruled out, so a parameter press can never be the first half of an
+ * overlay toggle and an overlay toggle can never move a parameter.
+ *
+ * From that pass until Volume is released the press is OWNED here. That is
+ * what stops it leaking: chord_service() stops claiming a press once it is
+ * SINGLE so that ordinary master volume keeps its debounce and its repeat --
+ * and a parameter press held for half a second would otherwise be read by
+ * that same path as a master-volume hold.
+ *
+ * `held` is the mask the bank service kept on the previous pass, which is
+ * the one that survives PLAY. A loop modifier outranks it: PLAY or FUNCTION
+ * down with a loop running means the press is a resize.
+ */
+static void macro_step(st_fx_ctl_t *s, st_fx_out_t *out, uint8_t held, int dir)
+{
+	uint8_t e;
+
+	for (e = 0; e < ST_FX_COUNT; e++) {
+		if ((held & ST_FX_BIT(e)) == 0u) {
+			continue;
+		}
+		if (dir > 0 && s->macro[e] < ST_FX_MACRO_MAX) {
+			s->macro[e]++;
+			out->macro_stepped |= ST_FX_BIT(e);
+		} else if (dir < 0 && s->macro[e] > 0u) {
+			s->macro[e]--;
+			out->macro_stepped |= ST_FX_BIT(e);
+		}
+	}
+}
+
+static void param_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
+{
+	const uint8_t held = s->open ? s->prev_track : 0u;
+	const bool m = in->vol_minus_down;
+	const bool p = in->vol_plus_down;
+	const bool mine = held != 0u && !in->function_down && !in->loop_owns_volume;
+
+	if (!m && !p) {
+		s->param_hold = false;
+	}
+
+	if (s->param_hold) {
+		/* Still this gesture's press, whatever else has changed: an
+		 * effect button lifted first must not turn the rest of the
+		 * hold into a master-volume repeat. */
+		out->vol_minus_fire = false;
+		out->vol_plus_fire = false;
+		out->vol_minus_consumed = m;
+		out->vol_plus_consumed = p;
+		out->param_owned = true;
+
+		if (mine && (m != p) && ((s->param_dir > 0) == p) &&
+		    since(in->now_ms, s->param_down_ms) >= ST_FX_PARAM_HOLD_MS &&
+		    since(in->now_ms, s->param_last_ms) >= ST_FX_PARAM_REPEAT_MS) {
+			macro_step(s, out, held, s->param_dir);
+			s->param_last_ms = in->now_ms;
+		}
+		return;
+	}
+
+	if (!mine || (!out->vol_minus_fire && !out->vol_plus_fire)) {
+		return;
+	}
+
+	s->param_dir = out->vol_plus_fire ? 1 : -1;
+	macro_step(s, out, held, s->param_dir);
+	/* A tap fires on its release, with the rail already idle: one step
+	 * and nothing to hold. A press fires when the window expires with the
+	 * button still down, and is held from here. */
+	s->param_hold = m || p;
+	s->param_down_ms = s->first_down_ms;
+	s->param_last_ms = in->now_ms;
+	out->vol_minus_fire = false;
+	out->vol_plus_fire = false;
+	out->vol_minus_consumed = m;
+	out->vol_plus_consumed = p;
+	out->param_owned = true;
+}
+
+/*
  * MOMENTARY AND LATCH.
  *
  *   FUNCTION already down, then Track down  -> latch toggle, no momentary.
@@ -212,7 +319,8 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
  * makes a momentary hold of an already-latched effect harmless: releasing the
  * button clears only the momentary bit.
  */
-static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
+static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out,
+			 uint8_t track_down)
 {
 	uint8_t e;
 
@@ -224,7 +332,7 @@ static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 
 	for (e = 0; e < ST_FX_COUNT; e++) {
 		const uint8_t bit = ST_FX_BIT(e);
-		const bool now_down = (in->track_down & bit) != 0u;
+		const bool now_down = (track_down & bit) != 0u;
 		const bool was_down = (s->prev_track & bit) != 0u;
 
 		if (now_down && !was_down) {
@@ -248,11 +356,29 @@ static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 
 void st_fx_ctl_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 {
+	/* st69: AN EFFECT HELD WHEN PLAY GOES DOWN STAYS HELD.
+	 *
+	 * PLAY sits at the top of the ladder the Track buttons share, so the
+	 * moment it is pressed the Track mask reads 0 -- with the finger still
+	 * on the effect. Read literally, that released every momentary effect
+	 * on each PLAY press and re-engaged it on PLAY's release: releasing a
+	 * latched loop (a PLAY press) or starting one dropped the effect out
+	 * for exactly as long as PLAY was down.
+	 *
+	 * The state under PLAY is unknowable, so the last thing that WAS known
+	 * is kept. When PLAY lifts the rail shows the truth again -- the same
+	 * mask if the finger never moved, idle if it left -- and the ordinary
+	 * edges below take it from there. The one thing this cannot do is
+	 * START an effect while PLAY is held; no decode of this rail can. */
+	const uint8_t track_down = in->track_hidden ? s->prev_track : in->track_down;
+	uint8_t e;
+
 	memset(out, 0, sizeof(*out));
 
 	chord_service(s, in, out);
+	param_service(s, in, out);
 	target_service(s, in, out);
-	bank_service(s, in, out);
+	bank_service(s, in, out, track_down);
 
 	out->fx_open = s->open;
 	out->scope = s->scope;
@@ -263,6 +389,10 @@ void st_fx_ctl_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 
 	s->prev_minus = in->vol_minus_down;
 	s->prev_plus = in->vol_plus_down;
+	for (e = 0; e < ST_FX_COUNT; e++) {
+		out->macro[e] = s->macro[e];
+	}
+
 	s->prev_function = in->function_down;
-	s->prev_track = in->track_down;
+	s->prev_track = track_down;
 }

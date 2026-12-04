@@ -75,12 +75,52 @@ typedef enum {
 /* At or past this the chord is the stock pairing gesture, never an FX toggle. */
 #define ST_FX_CHORD_PAIRING_MS 2000u
 
+/* ---- the one parameter each effect has (st69) -------------------------- */
+/*
+ * 21 positions, 0..20: the committed contract's macro in its own step of
+ * 0.05 (fx-contract-extraction.md section 6), so no position is a rounding
+ * of another. What each position MEANS is st_fx.h's business; this header
+ * only stores it and decides which gesture moves it.
+ *
+ * THE GESTURE: with the overlay open, HOLD an effect's Track button and press
+ * a Volume button. A tap is one step; a press held past
+ * ST_FX_PARAM_HOLD_MS repeats every ST_FX_PARAM_REPEAT_MS -- the contract's
+ * own 450 and 120. Every effect whose button is held moves together.
+ *
+ * It takes nothing away from an existing gesture. Volume with no effect held
+ * is still master volume; FUNCTION + Volume is still the target walk (or the
+ * loop's resize while a loop is running); PLAY + Volume is still the loop's.
+ * The only combination that changed meaning is "an effect button held, a
+ * Volume button pressed, FUNCTION up", which used to step master volume while
+ * a finger was on an effect.
+ */
+#define ST_FX_MACRO_MAX 20u
+#define ST_FX_PARAM_HOLD_MS   450u
+#define ST_FX_PARAM_REPEAT_MS 120u
+/* Defaults, button order: Filter 0.50, Echo 0.50, Distortion 0.35 (the
+ * committed fx12.ts defaults) and Stutter 0.35, which is the 1/16-note
+ * position of its own table. */
+#define ST_FX_MACRO_DEFAULT_FILTER  10u
+#define ST_FX_MACRO_DEFAULT_ECHO    10u
+#define ST_FX_MACRO_DEFAULT_DIRT     7u
+#define ST_FX_MACRO_DEFAULT_GATE     7u
+
 /* ---- input ------------------------------------------------------------ */
 typedef struct {
 	bool     vol_minus_down;
 	bool     vol_plus_down;
 	bool     function_down;
 	uint8_t  track_down;    /* bit k set = Track (k+1) physically down */
+	/* st69. PLAY IS DOWN ON THE TRACK RAIL. PLAY and Track 1..4 share one
+	 * resistor ladder and PLAY sits at the top of it, so while PLAY is held
+	 * the four Track buttons cannot be read at all: track_down is 0 whether
+	 * or not a finger is still on an effect. The overlay must not read that
+	 * as a release -- see bank_service(). */
+	bool     track_hidden;
+	/* st69. A LOOP MODIFIER IS HELD (st_ctl's vol_owned: a loop is running
+	 * and PLAY or FUNCTION is down). Volume presses are the loop's resize
+	 * for as long as this is true, and the overlay stands aside. */
+	bool     loop_owns_volume;
 	uint32_t now_ms;
 } st_fx_in_t;
 
@@ -111,6 +151,15 @@ typedef struct {
 	 * chord out. main.c dispatches the normal volume step on these. */
 	bool          vol_minus_fire;
 	bool          vol_plus_fire;
+
+	/* st69. EACH EFFECT'S ONE PARAMETER, 0..ST_FX_MACRO_MAX, button order.
+	 * Always valid, whether or not the overlay is open. */
+	uint8_t       macro[ST_FX_COUNT];
+	/* bit e = effect e's parameter moved THIS pass (one-shot). */
+	uint8_t       macro_stepped;
+	/* A Volume press is adjusting a parameter: it is not master volume, not
+	 * a loop resize and not a target walk, for as long as it stays down. */
+	bool          param_owned;
 
 	/* Diagnostics only -- never an LED, never an action. */
 	bool          pairing;
@@ -145,7 +194,14 @@ typedef struct {
 	bool          prev_minus;
 	bool          prev_plus;
 	bool          prev_function;
-	uint8_t       prev_track;
+	uint8_t       prev_track;      /* the EFFECTIVE mask: held through PLAY */
+
+	/* st69: parameters */
+	uint8_t       macro[ST_FX_COUNT];
+	bool          param_hold;      /* this Volume press is a parameter's */
+	int8_t        param_dir;       /* +1 / -1 while it repeats */
+	uint32_t      param_down_ms;   /* when the press began */
+	uint32_t      param_last_ms;   /* when it last stepped */
 } st_fx_ctl_t;
 
 void st_fx_ctl_reset(st_fx_ctl_t *s);

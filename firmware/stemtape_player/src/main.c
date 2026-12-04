@@ -10562,6 +10562,17 @@ int main(void)
 			 * fed the release/re-press oscillation described where
 			 * fx_track_ladder is declared. */
 			fi.track_down     = st_ladder_mask(&fx_track_ladder);
+			/* st69: PLAY hides the Track buttons (one ladder, PLAY at
+			 * the top), so the overlay is told when its Track mask
+			 * is unknowable rather than left to read it as a release
+			 * -- an effect held across a PLAY press stays engaged. */
+			fi.track_hidden   = st_ladder_play(&fx_track_ladder);
+			/* st69: while a loop modifier is held the loop owns
+			 * Volume, and FUNCTION + Volume resizes the loop instead
+			 * of ALSO walking the FX target. Last pass's answer, as
+			 * for st_vol_route_overlay_in() above: st_ctl_service()
+			 * runs after the overlay. */
+			fi.loop_owns_volume = g_stem_ctl_out.vol_owned;
 			fi.now_ms         = (uint32_t)k_uptime_get();
 
 			st_fx_ctl_service(&g_stem_fx_ctl, &fi, &g_stem_fx_out);
