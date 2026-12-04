@@ -28,6 +28,7 @@
 #endif
 
 #include "st_fx.h"
+#include "fx_st68_ref.h"   /* the st68 rack, frozen: the differential's other half */
 
 static int g_checks, g_failures, g_cases;
 
@@ -432,6 +433,97 @@ static void case_bypass_is_free_and_exact(void)
 	      "(%d altered)", changed);
 }
 
+/*
+ * st69, PERFORMANCE ONLY: THE RESTRUCTURED PER-FRAME PATH CHANGES NO SAMPLE.
+ *
+ * st_fx_process() lost its dispatch loop and st_fx_shape_dirt() its 64-bit
+ * arithmetic. The claim that this is a performance change and nothing else is
+ * only worth something if it is checked against the code it replaced, so
+ * fx_st68_ref.h is the st68 rack verbatim (generated from commit a4901aa) and
+ * this drives both with the same input and the same button history.
+ *
+ * The history is the part that matters: every effect is engaged, held past
+ * its 576-frame ramp, released, and re-engaged while its ramp is still
+ * moving, in every combination of the four, across a tempo change, a jump of
+ * the song frame (the gate's phase is derived from it) and the echo's
+ * released tail. A restructure that got the idle test, a state reset or a
+ * ramp boundary wrong differs somewhere in there.
+ */
+static void case_restructure_is_bit_exact_against_st68(void)
+{
+	static st_fx_t fx;
+	static r68_fx_t ref;
+	uint32_t lcg = 0x1234567u, n, song = 480000u;
+	uint32_t fpb = 30735u;
+	uint8_t mask = 0u;
+	long differ = 0, frames = 0, nonpass = 0;
+	int32_t x;
+	long shape_differ = 0;
+
+	g_cases++;
+	printf("\n-- st69 restructure vs the frozen st68 rack: bit-exact\n");
+
+	for (x = -ST_FX_FULLSCALE - 3000; x <= ST_FX_FULLSCALE + 3000; x += 7) {
+		if (st_fx_shape_dirt(x) != r68_shape_dirt(x)) shape_differ++;
+	}
+	CHECK(shape_differ == 0,
+	      "the 32-bit shaper equals the st68 64-bit one over the whole input "
+	      "range, both signs and past full scale (%ld differ)", shape_differ);
+
+	st_fx_reset(&fx);
+	r68_reset(&ref);
+	for (n = 0; n < 4000u; n++) {           /* 4000 blocks = 21 s */
+		uint32_t k;
+
+		lcg = lcg * 1664525u + 1013904223u;
+		/* change the held set every few blocks, sometimes mid-ramp */
+		if (((lcg >> 24) & 7u) == 0u) {
+			mask = (uint8_t)((lcg >> 16) & 0xFu);
+		}
+		if (n == 1500u) fpb = 21000u;         /* tempo change */
+		if (n == 2200u) song = 96000u;        /* seek / loop wrap */
+		if (n == 3000u) fpb = 0u;             /* no tempo: fail closed */
+		if (n == 3300u) fpb = 30735u;
+
+		st_fx_prepare(&fx, fpb, 1234u, mask);
+		r68_prepare(&ref, fpb, 1234u, mask);
+		if (st_fx_running(&fx) != r68_running(&ref)) {
+			differ++;
+		}
+		for (k = 0; k < 256u; k++) {
+			int32_t l, r, rl, rr, il, ir;
+
+			lcg = lcg * 1664525u + 1013904223u;
+			il = ((int32_t)(int16_t)(lcg >> 16)) << 8;
+			lcg = lcg * 1664525u + 1013904223u;
+			ir = ((int32_t)(int16_t)(lcg >> 16)) << 8;
+			/* loud passages and quiet ones, so the shaper's whole
+			 * table and the clamps are both exercised */
+			if ((n & 64u) != 0u) { il >>= 4; ir >>= 4; }
+			l = rl = il; r = rr = ir;
+			st_fx_process(&fx, &l, &r, song + k);
+			r68_process(&ref, &rl, &rr, song + k);
+			if (l != rl || r != rr) differ++;
+			if (l != il || r != ir) nonpass++;
+			frames++;
+		}
+		song += 256u;
+	}
+	printf("      %ld frames, %ld of them altered by the rack, %ld differ from st68\n",
+	       frames, nonpass, differ);
+	CHECK(differ == 0,
+	      "every output sample and every st_fx_running() answer matches st68 "
+	      "(%ld differ)", differ);
+	CHECK(nonpass > frames / 2,
+	      "and the comparison is not vacuous: the rack altered %ld of %ld frames",
+	      nonpass, frames);
+	CHECK(memcmp(fx.echo_line, ref.echo_line, sizeof(fx.echo_line)) == 0 &&
+	      fx.echo_w == ref.echo_w && fx.echo_tail == ref.echo_tail &&
+	      memcmp(fx.wet, ref.wet, sizeof(fx.wet)) == 0,
+	      "the delay line, its write index, the released tail and all four "
+	      "ramps end in the same state");
+}
+
 int main(void)
 {
 	printf("== Stem Tape FX DSP ==\n");
@@ -445,6 +537,7 @@ int main(void)
 	case_echo();
 	case_signal_order_is_audible();
 	case_bypass_is_free_and_exact();
+	case_restructure_is_bit_exact_against_st68();
 
 	printf("\n");
 	if (g_failures) {

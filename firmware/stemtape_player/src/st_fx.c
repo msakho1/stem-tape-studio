@@ -103,30 +103,36 @@ static const uint16_t dirt_tbl[DIRT_TBL_N] = {
 /* 0.8425 in Q15. */
 #define DIRT_TRIM_Q15 27607
 
+/*
+ * st69: the SAME curve in 32-bit arithmetic. Every step below is an identity
+ * of the st68 expression it replaces, not an approximation:
+ *
+ *   idx  = (mag * 64) >> 23            ==  mag >> 17
+ *   frac = (mag * 64) & (2^23 - 1)     ==  (mag & 0x1FFFF) << 6
+ *   ((hi - lo) * frac) >> 23           ==  ((hi - lo) * (mag & 0x1FFFF)) >> 17
+ *   (y << 23) >> 15                    ==  y << 8
+ *
+ * (hi - lo) is at most 7542 and the masked magnitude is 17 bits, so the
+ * product fits 30 bits. What that removes from the 48 kHz path is two 64-bit
+ * multiplies and two 64-bit shifts per channel. tests/test_fx_dsp.c compares
+ * this against the st68 expression over the whole input range.
+ */
+__attribute__((optimize("O2")))
 int32_t st_fx_shape_dirt(int32_t x_q23)
 {
-	int32_t sign = 1;
-	uint32_t mag, idx, frac;
-	int32_t lo, hi, y;
+	const bool neg = x_q23 < 0;
+	uint32_t mag = (uint32_t)(neg ? -x_q23 : x_q23);
+	uint32_t idx;
+	int32_t lo, y;
 
-	if (x_q23 < 0) {
-		sign = -1;
-		x_q23 = -x_q23;
-	}
-	mag = (uint32_t)x_q23;
 	if (mag >= ST_FX_FULLSCALE) {
 		mag = ST_FX_FULLSCALE - 1u;
 	}
-	/* 64 intervals across [0, 1). */
-	idx = (mag * 64u) >> ST_FX_SHIFT;
-	frac = ((mag * 64u) & (ST_FX_FULLSCALE - 1u));   /* Q23 within the step */
+	idx = mag >> 17;
 	lo = (int32_t)dirt_tbl[idx];
-	hi = (int32_t)dirt_tbl[idx + 1u];
-	/* Q15 curve value, linearly interpolated. */
-	y = lo + (int32_t)(((int64_t)(hi - lo) * (int64_t)frac) >> ST_FX_SHIFT);
-	/* Q15 -> Q23. */
-	y = (int32_t)(((int64_t)y << ST_FX_SHIFT) >> 15);
-	return sign * y;
+	y = lo + (((int32_t)dirt_tbl[idx + 1u] - lo) * (int32_t)(mag & 0x1FFFFu) >> 17);
+	y <<= 8;
+	return neg ? -y : y;
 }
 
 /* ---------------------------------------------------------------------- *
@@ -225,202 +231,211 @@ bool st_fx_running(const st_fx_t *fx)
 	return false;
 }
 
-/* Advance one effect's engage ramp by one frame and return the gain to use. */
-__attribute__((optimize("O2")))
-static uint16_t wet_step(st_fx_t *fx, uint8_t e)
+/*
+ * ONE EFFECT'S ENGAGE RAMP, one frame. Identical arithmetic to st68; what
+ * changed is that the steady state no longer pays for it. An effect sits at
+ * its target for all but the 12 ms after a press or a release, so the common
+ * case is one compare.
+ */
+#define WET_STEP ((uint16_t)(ST_FX_WET_UNITY / ST_FX_ENGAGE_FRAMES))   /* 56 */
+
+__attribute__((optimize("O2"), always_inline))
+static inline uint16_t wet_step(st_fx_t *fx, uint8_t e, bool engaged)
 {
-	const uint16_t target = ((fx->active & ST_FX_BIT(e)) != 0u)
-				? ST_FX_WET_UNITY : 0u;
-	const uint16_t step = ST_FX_WET_UNITY / ST_FX_ENGAGE_FRAMES;   /* 56 */
+	const uint16_t target = engaged ? ST_FX_WET_UNITY : 0u;
 	uint16_t w = fx->wet[e];
 
+	if (w == target) {
+		return w;
+	}
 	if (w < target) {
-		w = (uint16_t)((w + step > target) ? target : w + step);
-	} else if (w > target) {
-		w = (w < step) ? 0u : (uint16_t)(w - step);
+		w = (uint16_t)((w + WET_STEP > target) ? target : w + WET_STEP);
+	} else {
+		w = (w < WET_STEP) ? 0u : (uint16_t)(w - WET_STEP);
 	}
 	fx->wet[e] = w;
 	return w;
 }
 
+/* The four stages, each inlined into st_fx_process() below. They are written
+ * as separate functions so each reads as one effect; `always_inline` is what
+ * keeps that from costing a call per stage per frame. */
+
+__attribute__((optimize("O2"), always_inline))
+static inline void stage_filter(st_fx_t *fx, bool engaged, int32_t *dl, int32_t *dr)
+{
+	const uint16_t w = wet_step(fx, ST_FX_FILTER, engaged);
+	int32_t fl, fr;
+
+	/* STATE MUST NOT SURVIVE A DISENGAGE.
+	 *
+	 * The biquad only ran while wet, so its x1/x2/y1/y2 were frozen at
+	 * whatever passed through the last time the filter was held -- an
+	 * arbitrary earlier moment in an unrelated part of the song.
+	 * Re-engaging restarted a RECURSIVE filter from that stale history,
+	 * which is a click on every press. Cleared at full disengage, the only
+	 * moment the state is provably unobservable. */
+	if (w == 0u) {
+		memset(&fx->filter, 0, sizeof(fx->filter));
+		return;
+	}
+	fl = biquad(&fx->filter, 0, *dl, FILT_B0, FILT_B1, FILT_B2, FILT_A1, FILT_A2);
+	fr = biquad(&fx->filter, 1, *dr, FILT_B0, FILT_B1, FILT_B2, FILT_A1, FILT_A2);
+	*dl = mix_wet(*dl, clamp_q23(fl), w);
+	*dr = mix_wet(*dr, clamp_q23(fr), w);
+}
+
+__attribute__((optimize("O2"), always_inline))
+static inline void stage_dirt(st_fx_t *fx, bool engaged, int32_t *dl, int32_t *dr)
+{
+	const uint16_t w = wet_step(fx, ST_FX_DIRT, engaged);
+	int32_t sl, sr;
+
+	/* Same stale-state reset as the filter: the taming lowpass is a
+	 * biquad with the same problem. */
+	if (w == 0u) {
+		memset(&fx->dirt_tame, 0, sizeof(fx->dirt_tame));
+		return;
+	}
+	sl = st_fx_shape_dirt(*dl);
+	sr = st_fx_shape_dirt(*dr);
+	sl = biquad(&fx->dirt_tame, 0, sl, TAME_B0, TAME_B1, TAME_B2, TAME_A1, TAME_A2);
+	sr = biquad(&fx->dirt_tame, 1, sr, TAME_B0, TAME_B1, TAME_B2, TAME_A1, TAME_A2);
+	/* Loudness compensation: hard drive must not simply be louder
+	 * (banks.ts:228). */
+	sl = (int32_t)(((int64_t)sl * DIRT_TRIM_Q15) >> 15);
+	sr = (int32_t)(((int64_t)sr * DIRT_TRIM_Q15) >> 15);
+	*dl = mix_wet(*dl, clamp_q23(sl), w);
+	*dr = mix_wet(*dr, clamp_q23(sr), w);
+}
+
+__attribute__((optimize("O2"), always_inline))
+static inline void stage_gate(st_fx_t *fx, bool engaged, uint32_t song_frame,
+			       int32_t *dl, int32_t *dr)
+{
+	const uint16_t w = wet_step(fx, ST_FX_GATE, engaged);
+	uint32_t pos, half, g, rel;
+	int32_t gl, gr;
+
+	if (w == 0u || fx->gate_cycle == 0u) {
+		return;
+	}
+	/* PHASE FROM THE PLAYBACK FRAME, never a free-running counter: a loop
+	 * wrap moves song_frame and the gate follows it exactly, with nothing
+	 * to resync. */
+	if (song_frame < fx->downbeat_frame) {
+		return;
+	}
+	/* The modulo is a hardware DIVIDE. gate_cycle does not change inside
+	 * a block and song_frame almost always advances by one, so the phase
+	 * is carried and the divide is the fallback for a seek, a loop wrap
+	 * or a varispeed step. */
+	rel = song_frame - fx->downbeat_frame;
+	if (rel >= fx->gate_prev_rel && rel - fx->gate_prev_rel < fx->gate_cycle) {
+		pos = fx->gate_prev_pos + (rel - fx->gate_prev_rel);
+		if (pos >= fx->gate_cycle) {
+			pos -= fx->gate_cycle;
+		}
+	} else {
+		pos = rel % fx->gate_cycle;
+	}
+	fx->gate_prev_rel = rel;
+	fx->gate_prev_pos = pos;
+	half = fx->gate_cycle / 2u;
+
+	if (pos < half) {
+		/* open, with a short ramp in */
+		g = (pos < ST_FX_GATE_EDGE_FRAMES)
+		    ? (pos * ST_FX_WET_UNITY) / ST_FX_GATE_EDGE_FRAMES
+		    : ST_FX_WET_UNITY;
+	} else {
+		const uint32_t into = pos - half;
+
+		g = (into < ST_FX_GATE_EDGE_FRAMES)
+		    ? ST_FX_WET_UNITY - (into * ST_FX_WET_UNITY) / ST_FX_GATE_EDGE_FRAMES
+		    : 0u;
+	}
+	gl = (int32_t)(((int64_t)*dl * (int32_t)g) >> ST_FX_WET_SHIFT);
+	gr = (int32_t)(((int64_t)*dr * (int32_t)g) >> ST_FX_WET_SHIFT);
+	*dl = mix_wet(*dl, gl, w);
+	*dr = mix_wet(*dr, gr, w);
+}
+
+__attribute__((optimize("O2"), always_inline))
+static inline void stage_echo(st_fx_t *fx, bool engaged, int32_t *dl, int32_t *dr)
+{
+	const uint16_t w = wet_step(fx, ST_FX_ECHO, engaged);
+	int32_t in_mono, rd, fb;
+	uint32_t ri;
+
+	if (fx->echo_len == 0u) {
+		return;
+	}
+	if (w == 0u) {
+		if (fx->echo_tail == 0u) {
+			return;
+		}
+		fx->echo_tail--;
+	}
+
+	/* read the tap */
+	ri = (fx->echo_w + ST_FX_ECHO_MAX_FRAMES - fx->echo_len) & ST_FX_ECHO_MASK;
+	rd = (int32_t)fx->echo_line[ri] << 8;   /* Q15 -> Q23 */
+
+	/* one-pole damping lowpass at 7.8 kHz (banks.ts:435, pitched=false).
+	 * alpha = 1 - exp(-2*pi*7800/48000) = 0.63977 -> 20964 in Q15. */
+	fx->echo_damp += (int32_t)((((int64_t)(rd - fx->echo_damp)) * 20964) >> 15);
+	rd = fx->echo_damp;
+
+	/* write input + damped feedback */
+	in_mono = (*dl >> 1) + (*dr >> 1);
+	fb = (int32_t)(((int64_t)rd * ST_FX_ECHO_FEEDBACK_Q15) >> 15);
+	fx->echo_line[fx->echo_w] = (int16_t)(clamp_q23(in_mono + fb) >> 8);
+	fx->echo_w = (fx->echo_w + 1u) & ST_FX_ECHO_MASK;
+
+	/* THE WET LEG IS THE REPEATS ONLY (banks.ts:436-440): engaging the
+	 * echo replaces the source with its repeats. */
+	*dl = mix_wet(*dl, clamp_q23(rd), w);
+	*dr = mix_wet(*dr, clamp_q23(rd), w);
+}
+
+/*
+ * ONE FRAME. st69: straight-line, in signal order, no dispatch.
+ *
+ * WHAT st68 DID PER FRAME, and why it was the wrong shape for 48 kHz. It
+ * looped over the four effects through st_fx_signal_order[], and for each one
+ * re-derived whether it was idle, called wet_step(), and entered a switch --
+ * so one held effect paid four effects' worth of loop, table load, branch and
+ * dispatch, 48,000 times a second, on the thread whose cycles come straight
+ * out of the streamer's read throughput.
+ *
+ * Now each stage is one test of two bytes the struct already holds, in the
+ * order the signal flows: Filter -> Distortion -> Gate -> Echo. A stage that
+ * is neither engaged nor still ramping costs that one test and nothing else.
+ *
+ * THE OUTPUT IS UNCHANGED, sample for sample -- same stage order, same
+ * arithmetic, same ramps, same state resets. tests/test_fx_dsp.c holds a
+ * frozen copy of the st68 function and compares the two over engage, hold,
+ * release and re-engage of every combination of effects.
+ */
 __attribute__((optimize("O2")))
 void st_fx_process(st_fx_t *fx, int32_t *l, int32_t *r, uint32_t song_frame)
 {
+	const uint8_t active = fx->active;
 	int32_t dl = *l, dr = *r;
-	uint16_t w;
-	int i;
 
-	for (i = 0; i < (int)ST_FX_COUNT; i++) {
-		const uint8_t e = st_fx_signal_order[i];
-		const bool engaged = (fx->active & ST_FX_BIT(e)) != 0u;
-
-		/* FULLY IDLE: not engaged and its ramp already at zero. There is
-		 * nothing for wet_step() to move and nothing for the switch to
-		 * do, and this is the common case -- at most one or two of the
-		 * four effects are ever held. Skipping the whole arm here is
-		 * what keeps a single engaged effect from costing four effects'
-		 * worth of dispatch on every one of the 48,000 frames a second
-		 * this function runs at. */
-		if (!engaged && fx->wet[e] == 0u &&
-		    !(e == ST_FX_ECHO && fx->echo_tail != 0u)) {
-			continue;
-		}
-
-		w = wet_step(fx, e);
-
-		switch (e) {
-		case ST_FX_FILTER: {
-			int32_t fl, fr;
-
-			/* STATE MUST NOT SURVIVE A DISENGAGE.
-			 *
-			 * The biquad only ran while wet, so its x1/x2/y1/y2 were
-			 * frozen at whatever passed through the last time the
-			 * filter was held -- an arbitrary earlier moment in an
-			 * unrelated part of the song. Re-engaging restarted a
-			 * RECURSIVE filter from that stale history, so the first
-			 * few milliseconds were an artefact of old audio rather
-			 * than the signal, ringing through the 12 ms engage ramp.
-			 * That is a click on every press, and it is why the
-			 * filter "does not sound right" rather than merely
-			 * sounding filtered.
-			 *
-			 * Cleared at full disengage, which is the only moment the
-			 * state is provably unobservable. */
-			if (w == 0u) {
-				memset(&fx->filter, 0, sizeof(fx->filter));
-				break;
-			}
-			fl = biquad(&fx->filter, 0, dl,
-				     FILT_B0, FILT_B1, FILT_B2, FILT_A1, FILT_A2);
-			fr = biquad(&fx->filter, 1, dr,
-				     FILT_B0, FILT_B1, FILT_B2, FILT_A1, FILT_A2);
-			dl = mix_wet(dl, clamp_q23(fl), w);
-			dr = mix_wet(dr, clamp_q23(fr), w);
-			break;
-		}
-
-		case ST_FX_DIRT: {
-			int32_t sl, sr;
-
-			/* Same stale-state reset as the filter above: the
-			 * taming lowpass is a biquad with the same problem. */
-			if (w == 0u) {
-				memset(&fx->dirt_tame, 0, sizeof(fx->dirt_tame));
-				break;
-			}
-			sl = st_fx_shape_dirt(dl);
-			sr = st_fx_shape_dirt(dr);
-			sl = biquad(&fx->dirt_tame, 0, sl,
-				     TAME_B0, TAME_B1, TAME_B2, TAME_A1, TAME_A2);
-			sr = biquad(&fx->dirt_tame, 1, sr,
-				     TAME_B0, TAME_B1, TAME_B2, TAME_A1, TAME_A2);
-			/* Loudness compensation: hard drive must not simply be
-			 * louder (banks.ts:228). */
-			sl = (int32_t)(((int64_t)sl * DIRT_TRIM_Q15) >> 15);
-			sr = (int32_t)(((int64_t)sr * DIRT_TRIM_Q15) >> 15);
-			dl = mix_wet(dl, clamp_q23(sl), w);
-			dr = mix_wet(dr, clamp_q23(sr), w);
-			break;
-		}
-
-		case ST_FX_GATE: {
-			uint32_t pos, half, g;
-			int32_t gl, gr;
-
-			if (w == 0u || fx->gate_cycle == 0u) break;
-			/* PHASE FROM THE PLAYBACK FRAME, never a free-running
-			 * counter: a loop wrap moves song_frame and the gate
-			 * follows it exactly, with nothing to resync. */
-			if (song_frame < fx->downbeat_frame) break;
-			/* The modulo is a hardware DIVIDE, once per output frame
-			 * at 48 kHz -- the same cost the mixer was paying eight
-			 * times a frame before st46. gate_cycle does not change
-			 * inside a block, and song_frame almost always advances
-			 * by one, so subtracting is right far more often than
-			 * dividing is. The divide stays as the general case: a
-			 * seek, a loop wrap or a varispeed step can move
-			 * song_frame by any amount, and this must still land on
-			 * the same phase it always did. */
-			{
-				uint32_t rel = song_frame - fx->downbeat_frame;
-
-				if (rel >= fx->gate_prev_rel &&
-				    rel - fx->gate_prev_rel < fx->gate_cycle) {
-					pos = fx->gate_prev_pos +
-					      (rel - fx->gate_prev_rel);
-					if (pos >= fx->gate_cycle) {
-						pos -= fx->gate_cycle;
-					}
-				} else {
-					pos = rel % fx->gate_cycle;
-				}
-				fx->gate_prev_rel = rel;
-				fx->gate_prev_pos = pos;
-			}
-			half = fx->gate_cycle / 2u;
-
-			if (pos < half) {
-				/* open, with a short ramp in */
-				g = (pos < ST_FX_GATE_EDGE_FRAMES)
-				    ? (pos * ST_FX_WET_UNITY) / ST_FX_GATE_EDGE_FRAMES
-				    : ST_FX_WET_UNITY;
-			} else {
-				uint32_t into = pos - half;
-
-				g = (into < ST_FX_GATE_EDGE_FRAMES)
-				    ? ST_FX_WET_UNITY -
-				      (into * ST_FX_WET_UNITY) / ST_FX_GATE_EDGE_FRAMES
-				    : 0u;
-			}
-			gl = (int32_t)(((int64_t)dl * (int32_t)g) >> ST_FX_WET_SHIFT);
-			gr = (int32_t)(((int64_t)dr * (int32_t)g) >> ST_FX_WET_SHIFT);
-			dl = mix_wet(dl, gl, w);
-			dr = mix_wet(dr, gr, w);
-			break;
-		}
-
-		case ST_FX_ECHO: {
-			int32_t in_mono, rd, fb;
-			uint32_t ri;
-
-			if (fx->echo_len == 0u) break;
-			if (w == 0u && fx->echo_tail == 0u) break;
-			if (w == 0u) fx->echo_tail--;
-
-			/* read the tap */
-			ri = (fx->echo_w + ST_FX_ECHO_MAX_FRAMES - fx->echo_len)
-			     & ST_FX_ECHO_MASK;
-			rd = (int32_t)fx->echo_line[ri] << 8;   /* Q15 -> Q23 */
-
-			/* one-pole damping lowpass at 7.8 kHz (banks.ts:435,
-			 * pitched=false). alpha = 1 - exp(-2*pi*7800/48000)
-			 * = 0.63977 -> 20964 in Q15. */
-			fx->echo_damp += (int32_t)((((int64_t)(rd - fx->echo_damp)) * 20964) >> 15);
-			rd = fx->echo_damp;
-
-			/* write input + damped feedback */
-			in_mono = (dl >> 1) + (dr >> 1);
-			fb = (int32_t)(((int64_t)rd * ST_FX_ECHO_FEEDBACK_Q15) >> 15);
-			fx->echo_line[fx->echo_w] =
-				(int16_t)(clamp_q23(in_mono + fb) >> 8);
-			fx->echo_w = (fx->echo_w + 1u) & ST_FX_ECHO_MASK;
-
-			/* THE WET LEG IS THE REPEATS ONLY. banks.ts:436-440
-			 * connects input->delay->damp->out with NO direct
-			 * input->out edge, unlike every other algorithm in that
-			 * file. Engaging the echo therefore replaces the source
-			 * with its repeats -- a delay throw. That is the
-			 * committed reference and it is implemented faithfully
-			 * rather than quietly "corrected". */
-			dl = mix_wet(dl, clamp_q23(rd), w);
-			dr = mix_wet(dr, clamp_q23(rd), w);
-			break;
-		}
-
-		default:
-			break;
-		}
+	if ((active & ST_FX_BIT(ST_FX_FILTER)) != 0u || fx->wet[ST_FX_FILTER] != 0u) {
+		stage_filter(fx, (active & ST_FX_BIT(ST_FX_FILTER)) != 0u, &dl, &dr);
+	}
+	if ((active & ST_FX_BIT(ST_FX_DIRT)) != 0u || fx->wet[ST_FX_DIRT] != 0u) {
+		stage_dirt(fx, (active & ST_FX_BIT(ST_FX_DIRT)) != 0u, &dl, &dr);
+	}
+	if ((active & ST_FX_BIT(ST_FX_GATE)) != 0u || fx->wet[ST_FX_GATE] != 0u) {
+		stage_gate(fx, (active & ST_FX_BIT(ST_FX_GATE)) != 0u, song_frame, &dl, &dr);
+	}
+	if ((active & ST_FX_BIT(ST_FX_ECHO)) != 0u || fx->wet[ST_FX_ECHO] != 0u ||
+	    fx->echo_tail != 0u) {
+		stage_echo(fx, (active & ST_FX_BIT(ST_FX_ECHO)) != 0u, &dl, &dr);
 	}
 
 	*l = clamp_q23(dl);
