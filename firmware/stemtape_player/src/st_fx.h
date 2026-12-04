@@ -214,6 +214,63 @@ typedef struct {
 void st_fx_reset(st_fx_t *fx);
 
 /*
+ * ---- WHAT THE RACK IS DOING, FOR THE LIGHTS (st70) ----------------------
+ *
+ * One 32-bit word per audio block, read out of state the kernels already
+ * keep. Nothing here feeds back into the audio: st_fx_visual() takes the rack
+ * const, and a rack that is never asked for it processes every sample exactly
+ * as before.
+ *
+ * What each field is MEASURED from, which is the whole point -- the lights
+ * are to follow what is heard, not a timer that started with the button:
+ *
+ *   FILTER   the lowpass's own output state (f_ic2), i.e. the filtered
+ *            signal. Close the filter on a bright source and this falls.
+ *   ECHO     the repeats being read back off the delay line during this
+ *            block (the taps the kernel read, sampled every 32 frames) and
+ *            the last repeat sample it produced. It rises when a repeat
+ *            arrives, falls between repeats, shrinks as the feedback decays,
+ *            and keeps going after release for exactly as long as the tail.
+ *   DIRT     the distortion's own output state (d_lp2): the driven signal.
+ *   STUTTER  the retrigger state machine: which pass it is in and how far
+ *            through the fragment the playhead is.
+ *
+ * LEVELS are in 1.5 dB steps, 0 (below -96 dBFS) to 63 (Q23 full scale),
+ * peak-held with a decay of two steps per block (about 560 dB/s): a repeat
+ * one block long is still there when the LED thread next looks, 8 ms later,
+ * and the gap between two repeats is dark.
+ *
+ * COST: one call per block -- eleven loads, a few compares, three CLZ -- and
+ * no memory beyond the three hold bytes. Nothing per sample.
+ */
+#define ST_FX_VIS_LEVEL_MAX 63u
+
+typedef struct {
+	uint8_t hold[3];                 /* filter, echo, dirt */
+} st_fx_vis_t;
+
+/* The packed word. */
+#define ST_FX_VIS_FILTER(w)     ((uint8_t)((w) & 0x3Fu))
+#define ST_FX_VIS_ECHO(w)       ((uint8_t)(((w) >> 6) & 0x3Fu))
+#define ST_FX_VIS_DIRT(w)       ((uint8_t)(((w) >> 12) & 0x3Fu))
+/* how far through the fragment the stutter is, in sixteenths */
+#define ST_FX_VIS_STUT_PHASE(w) ((uint8_t)(((w) >> 18) & 0xFu))
+/* st_fx_stut_state_t */
+#define ST_FX_VIS_STUT_STATE(w) ((uint8_t)(((w) >> 22) & 0x3u))
+/* which effects have work to do, in BUTTON order (bit ST_FX_FILTER, ...) --
+ * an echo still ringing after release is live here and nowhere else */
+#define ST_FX_VIS_LIVE(w)       ((uint8_t)(((w) >> 24) & 0xFu))
+/* completed retriggers, low four bits */
+#define ST_FX_VIS_STUT_COUNT(w) ((uint8_t)(((w) >> 28) & 0xFu))
+
+/* |x| in Q23 -> 0..ST_FX_VIS_LEVEL_MAX, 1.5 dB per step (four per octave). */
+uint8_t st_fx_vis_level(int32_t x);
+
+/* Once per audio block, after the block's last st_fx_process_block(). Returns
+ * 0, and clears the holds, when the rack is not running. */
+uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v);
+
+/*
  * Once per audio block. Latches the active mask and the four parameters,
  * recomputes the tempo-derived lengths, and moves the glides one block on.
  *

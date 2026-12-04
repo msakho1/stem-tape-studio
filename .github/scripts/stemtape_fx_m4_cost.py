@@ -56,6 +56,7 @@ STACK_TOP = RAM_BASE + RAM_SIZE - 0x100
 FX_ADDR = RAM_BASE + 0x20000            # the st_fx_t under test (49,364 B)
 IO_ADDR = RAM_BASE + 0x30000            # one block of interleaved Q23
 MACRO_ADDR = RAM_BASE + 0x31000
+VIS_ADDR = RAM_BASE + 0x31100          # st_fx_vis_t, the lights' three peak holds
 RETURN_ADDR = 0x001FF000
 
 
@@ -181,10 +182,13 @@ class Noise:
 
 def run_scenario(m4, plan):
     """plan: list of (mask, macro bytes, rate) per block. Returns per-block
-    cycles of st_fx_process_block and of st_fx_prepare."""
+    cycles of st_fx_process_block and of st_fx_prepare, and -- into m4.vis --
+    of st_fx_visual, the once-a-block read the LEDs are drawn from (st70)."""
     noise = Noise()
     m4.uc.mem_write(FX_ADDR, b"\0" * 0xC400)
+    m4.uc.mem_write(VIS_ADDR, b"\0" * 16)
     proc, prep = [], []
+    m4.vis = []
     for mask, macro, rate in plan:
         m4.uc.mem_write(MACRO_ADDR, macro)
         m4.uc.mem_write(IO_ADDR, noise.block())
@@ -192,6 +196,9 @@ def run_scenario(m4, plan):
         prep.append(c)
         c, _ = m4.call("st_fx_process_block", FX_ADDR, IO_ADDR, BLOCK)
         proc.append(c)
+        if "st_fx_visual" in m4.sym:
+            c, _ = m4.call("st_fx_visual", FX_ADDR, VIS_ADDR)
+            m4.vis.append(c)
     return proc, prep
 
 
@@ -234,6 +241,13 @@ def main():
     proc, prep = run_scenario(m4, plan)
     results["worst_block"] = max(proc) / BLOCK
     results["worst_prepare_per_frame"] = max(prep) / BLOCK
+    # st70: the lights. One call per BLOCK, so this is its worst call spread
+    # over the block's 256 frames -- and the whole of what the audio thread
+    # pays for audio-reactive LEDs.
+    if not m4.vis:
+        raise SystemExit("FATAL: the image has no st_fx_visual symbol")
+    results["worst_visual_per_frame"] = max(m4.vis) / BLOCK
+    results["worst_visual_call"] = float(max(m4.vis))
 
     budget = json.load(open(budget_path, encoding="utf-8"))["cycles_per_frame"] if budget_path else {}
 
@@ -246,7 +260,9 @@ def main():
              ("dirt_echo", "distortion + echo"), ("all_four", "all four"),
              ("all_four_dirt_hardest", "all four, distortion hardest"),
              ("worst_block", "worst single block (ramps, glides, retime)"),
-             ("worst_prepare_per_frame", "st_fx_prepare, worst block, per frame")]
+             ("worst_prepare_per_frame", "st_fx_prepare, worst block, per frame"),
+             ("worst_visual_per_frame", "st_fx_visual (LED state), worst block, per frame"),
+             ("worst_visual_call", "st_fx_visual, worst call, cycles per BLOCK")]
     over = []
     for key, label in names:
         val = results[key]
@@ -255,7 +271,10 @@ def main():
         if lim is not None and val > lim:
             over.append((label, val, lim))
             mark = " **OVER**"
-        lines.append(f"| {label} | {val:.1f} | {100.0 * val / CYCLES_PER_FRAME:.1f} % | "
+        if key == "worst_visual_call":
+            lines.append(f"| {label} | {val:.0f} | - | {lim if lim is not None else '-'}{mark} |")
+            continue
+        lines.append(f"| {label} | {val:.2f} | {100.0 * val / CYCLES_PER_FRAME:.2f} % | "
                      f"{lim if lim is not None else '-'}{mark} |")
     lines += ["",
               "A cycle MODEL of the firmware's own code: instruction counts priced from the "
@@ -268,7 +287,8 @@ def main():
         lines.append("FX M4 COST WITHIN BUDGET")
     text = "\n".join(lines)
     print(text)
-    print("FXCOST " + " ".join(f"{k}={results[k]:.1f}" for k, _ in names))
+    print("FXCOST " + " ".join(f"{k}={results[k]:.2f}" if "visual_per" in k else
+                               f"{k}={results[k]:.1f}" for k, _ in names))
     if report_path:
         with open(report_path, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")

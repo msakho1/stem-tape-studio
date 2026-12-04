@@ -264,65 +264,203 @@ static void decide_solo_tracks(const st_led_inputs_t *in, st_led_frame_t *out)
  */
 
 /*
- * THE FX OVERLAY DISPLAY. Track row = which effects are sounding; side row =
- * where the one rack is. Ranked above solo and the loop chase because while
- * the overlay is open those buttons no longer mean solo.
+ * ---- THE LAYERS (st70) ----------------------------------------------------
+ *
+ * Until st70 the FX overlay was a TIER: while it was open decide_fx() drew
+ * the whole frame and returned, so the loop chase, the loop marker and the
+ * beat simply stopped existing, and every active effect flashed on one shared
+ * 1/16 clock whatever it was doing to the sound. Reported from hardware as
+ * "the loop animation disappears inside FX mode".
+ *
+ * Now nothing returns early. The transport draws the base frame exactly as it
+ * does with the overlay shut -- decide_playing(), unchanged -- and each layer
+ * below is drawn over it:
+ *
+ *   BASE      meters or the loop chase on the Track row; the loop marker and
+ *             the beat on the side row                  (decide_playing)
+ *   FX        what each effect is doing to the audio    (layer_fx)
+ *   REVERSE   which stem the audio engine is playing backwards (layer_reverse)
+ *   SOLO      a held Track button, overlay shut only    (decide_solo_tracks)
+ *
+ * No layer owns a clock. The chase is still beat_index from the one
+ * st_beat_pulse() call; opening or closing the overlay cannot move it,
+ * because the overlay is not consulted when it is computed.
+ *
+ * COMPOSITION IS max(), never a sum, so two layers on one LED cannot exceed
+ * full brightness, and the FX layer is capped below it (ST_LED_FX_MAX) so the
+ * loop chase's full-brightness LED is still the brightest thing on its row
+ * when it shares the row with four effects.
  */
-static void decide_fx(const st_led_inputs_t *in, st_led_frame_t *out)
+
+static void lift(st_led_frame_t *out, uint8_t led, uint8_t level)
 {
-	const uint8_t env = (in->beat.valid && in->beat.in_pulse)
-			    ? in->beat.envelope : 0u;
+	if (level > out->level[led]) {
+		out->level[led] = level;
+	}
+}
+
+/* A rack level (0..63, 1.5 dB steps) as light above `floor`, up to
+ * ST_LED_FX_MAX. The bottom of the window is -33 dBFS, the top -3 dBFS: thirty
+ * decibels across the LED's range, the span st_stem_meter.h's curve also
+ * covers, so an effect's light and its stem's meter agree about "loud". */
+static uint8_t fx_level_to_light(uint8_t level, uint8_t floor)
+{
+	const uint32_t span = (uint32_t)ST_LED_FX_MAX - floor;
+	uint32_t x = (level > ST_LED_FX_LEVEL_LO) ? (uint32_t)(level - ST_LED_FX_LEVEL_LO) : 0u;
+
+	if (x > ST_LED_FX_LEVEL_SPAN) {
+		x = ST_LED_FX_LEVEL_SPAN;
+	}
+	return (uint8_t)(floor + (span * x) / ST_LED_FX_LEVEL_SPAN);
+}
+
+/*
+ * WHAT ONE EFFECT'S LIGHT IS RIGHT NOW. `on` = engaged (held or latched);
+ * `live` = the rack still has work to do for it (an echo ringing out after
+ * release is live and not on).
+ *
+ *   FILTER      the filtered signal's level. Sweep the cutoff down on a
+ *               bright source and the light falls with the sound.
+ *   ECHO        the repeats being read off the delay line: a flash as each
+ *               one arrives, each dimmer than the last as the feedback
+ *               decays, through the tail, dark when it has rung out.
+ *   DISTORTION  the driven signal's level -- more drive, more light, on the
+ *               same input.
+ *   STUTTER     on for the first half of every retriggered fragment, off for
+ *               the second: one flash per retrigger, at the retrigger.
+ *
+ * An engaged effect never goes fully dark (the floor), so "it is on, the
+ * stem is just silent" and "it is off" do not look the same. The echo's tail
+ * and the stutter's off-phase are the exceptions, and are the point.
+ */
+static uint8_t fx_light(const st_led_inputs_t *in, uint8_t e)
+{
+	const uint8_t bit = (uint8_t)(1u << e);
+	const bool on = ((in->fx_momentary | in->fx_latched) & bit) != 0u;
+	const bool live = (in->fx_live & bit) != 0u;
+	const uint8_t floor = on ? ST_LED_FX_FLOOR : 0u;
+
+	if (!on && !live) {
+		return 0u;
+	}
+	switch (e) {
+	case 0: /* filter */
+		return fx_level_to_light(live ? in->fx_level_filter : 0u, floor);
+	case 1: /* echo */
+		return fx_level_to_light(live ? in->fx_level_echo : 0u, floor);
+	case 2: /* distortion */
+		return fx_level_to_light(live ? in->fx_level_dirt : 0u, floor);
+	default: /* stutter */
+		if (!live || in->fx_stutter_state == ST_LED_STUT_IDLE) {
+			return floor;        /* engaged, nothing captured (no tempo) */
+		}
+		if (in->fx_stutter_state == ST_LED_STUT_FIRST) {
+			return ST_LED_FX_MAX; /* the first pass: heard live */
+		}
+		return (in->fx_stutter_phase < 8u) ? ST_LED_FX_MAX : 0u;
+	}
+}
+
+static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_chase)
+{
 	uint8_t i;
 
-	all_dark(out);
-
-	const uint8_t active = (uint8_t)(in->fx_momentary | in->fx_latched);
-
-	/* THE TRACK ROW: a SOUNDING effect flashes fast, on the caller's
-	 * 1/16-note phase. Replaces an earlier solid-for-latched /
-	 * breathe-for-momentary split that was reported on hardware as no
-	 * indication at all: solid is indistinguishable from an ordinary lit
-	 * LED, and the breathe rode beat.envelope, which is dark for three
-	 * quarters of every beat and was itself flickering because the
-	 * momentary mask oscillated (fixed in main.c).
-	 *
-	 * Latched and momentary now look the SAME while sounding, deliberately:
-	 * what a player needs at a glance is which effects are ON, and the
-	 * difference between the two is already unmistakable from the hand --
-	 * one is a button being held. */
-	for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
-		const uint8_t bit = (uint8_t)(1u << i);
-
-		if ((active & bit) != 0u) {
-			out->level[i] = in->fx_flash_on ? ST_LED_MAX : 0u;
+	if (in->fx_open) {
+		/* THE TRACK ROW IS THE FOUR EFFECTS. The stem meters come off
+		 * it -- these buttons are not stems while the overlay is open,
+		 * and a meter under an effect's light would make both
+		 * unreadable -- but THE LOOP CHASE STAYS, untouched. */
+		if (!loop_chase) {
+			for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
+				out->level[i] = 0u;
+			}
 		}
-	}
+		for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
+			lift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), fx_light(in, i));
+		}
 
-	if (in->fx_global) {
-		/* The rack is on everything: the whole side row, dimmer than a
-		 * single selected stem so the two never read the same. It
-		 * flashes with the Track row while anything is sounding, so
-		 * "which stems am I processing" answers itself. */
-		const uint8_t lvl = (active == 0u) ? 120u
-				    : (in->fx_flash_on ? 120u : 0u);
-
+		/* THE SIDE ROW IS THE FOUR STEMS: where the rack is. It takes
+		 * the row from the loop marker and the beat, which the chase
+		 * above (and the music) still carry. */
 		for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
-			out->level[ST_LED_SIDE_FIRST + i] = lvl;
+			out->level[ST_LED_SIDE_FIRST + i] = 0u;
 		}
-	} else {
-		uint8_t t = (in->fx_target < ST_LED_SIDE_COUNT) ? in->fx_target : 0u;
+		if (in->fx_param_show) {
+			/* A PARAMETER BEING MOVED: a four-LED bar, five steps
+			 * to a LED, 0..20. The first LED never goes fully
+			 * dark, so position 0 is not "nothing is shown". */
+			for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
+				const int32_t v = (int32_t)in->fx_param_value - 5 * (int32_t)i;
+				const uint8_t lvl = (v <= 0) ? 0u
+						    : (v >= 5) ? ST_LED_MAX : (uint8_t)(v * 51);
 
-		/* THE TARGETED STEM. Steady while the overlay is open with
-		 * nothing sounding -- that steady light IS the "FX mode is
-		 * open" indication, and it must not be mistaken for an effect
-		 * -- then flashing in step with the Track row once an effect is
-		 * actually applied to it. */
-		out->level[ST_LED_SIDE_FIRST + t] =
-			(active == 0u) ? ST_LED_MAX
-				       : (in->fx_flash_on ? ST_LED_MAX : 0u);
+				out->level[ST_LED_SIDE_FIRST + i] =
+					(i == 0u && lvl < ST_LED_FX_FLOOR) ? ST_LED_FX_FLOOR : lvl;
+			}
+		} else if (in->fx_global) {
+			for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
+				out->level[ST_LED_SIDE_FIRST + i] = ST_LED_FX_GLOBAL;
+			}
+		} else {
+			const uint8_t t = (in->fx_target < ST_LED_SIDE_COUNT) ? in->fx_target : 0u;
+
+			out->level[ST_LED_SIDE_FIRST + t] = ST_LED_MAX;
+		}
+		return;
 	}
 
-	(void)env;
+	/* OVERLAY SHUT, EFFECTS STILL ON (latched, or an echo ringing out).
+	 * The Track row is stems again, so the effects move to the two side
+	 * LEDs playback leaves dark: S2 the two that change the TONE (filter,
+	 * distortion), S3 the two that change the TIME (echo, stutter) -- each
+	 * the brighter of its pair, with the same per-effect behaviour as
+	 * above. Only while playing: stopped, the side row is the battery. */
+	if (in->playing && in->song_selected) {
+		const uint8_t tone = fx_light(in, 0u) > fx_light(in, 2u) ? fx_light(in, 0u)
+									 : fx_light(in, 2u);
+		const uint8_t time = fx_light(in, 1u) > fx_light(in, 3u) ? fx_light(in, 1u)
+									 : fx_light(in, 3u);
+
+		lift(out, ST_LED_S2, tone);
+		lift(out, ST_LED_S3, time);
+	}
+}
+
+/*
+ * REVERSE. `reverse_mask` is the audio engine's own account of which heads
+ * are running backwards (main.c publishes it from the heads, per block) --
+ * not the gesture, and not anything the control thread assumes.
+ *
+ * The light goes on whichever row currently MEANS stems: the Track row with
+ * the overlay shut, the side row with it open. That is what keeps it from
+ * being mistaken for an effect: in FX mode the Track row is effects and the
+ * reverse is not on it.
+ *
+ * Its signature is a steady light that BLINKS OFF on every beat -- the
+ * inverse of the beat pulse beside it, and of nothing else on the device. A
+ * meter flickers with the audio, an effect follows its sound, the chase is
+ * full brightness for a whole beat; only a reversed stem is lit between the
+ * beats and dark on them. With no trustworthy tempo it is simply steady.
+ */
+static void layer_reverse(const st_led_inputs_t *in, st_led_frame_t *out)
+{
+	const bool notch = in->beat.valid && in->beat.in_pulse;
+	const uint8_t first = in->fx_open ? ST_LED_SIDE_FIRST : ST_LED_TRACK_FIRST;
+	uint8_t i;
+
+	if (!in->playing || !in->song_selected) {
+		return;
+	}
+	for (i = 0; i < 4u; i++) {
+		if (((in->reverse_mask >> i) & 1u) == 0u) {
+			continue;
+		}
+		if (notch) {
+			out->level[first + i] = 0u;
+		} else {
+			lift(out, (uint8_t)(first + i), ST_LED_REVERSE);
+		}
+	}
 }
 
 static void decide_playing(const st_led_inputs_t *in, st_led_frame_t *out)
@@ -450,19 +588,6 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 		return;
 	}
 
-	/* 3b. THE FX OVERLAY, ranked between transfer and solo.
-	 *
-	 *     While the overlay is open the Track buttons are effects, not
-	 *     solos, so showing solo feedback here would be showing something
-	 *     the buttons no longer do. It therefore returns rather than
-	 *     falling through -- and because it owns no clock, closing the
-	 *     overlay restores the underlying mode on the very next frame with
-	 *     the beat phase and loop phase untouched. */
-	if (in->fx_open) {
-		decide_fx(in, out);
-		return;
-	}
-
 	/* THE SIDE ROW HAS EXACTLY TWO STATES, and transport alone picks which:
 	 *
 	 *    playing      -> S1..S3 dark, S4 carries the beat envelope.
@@ -491,9 +616,20 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 			      /*blink_step=*/(in->batt_state == ST_LED_BATT_CHARGING));
 	}
 
+	/* 3b. THE FX LAYER, OVER the transport's frame rather than instead of
+	 *     it (st70; see "THE LAYERS" above). */
+	layer_fx(in, out, in->playing && in->song_selected &&
+			  in->loop_state != ST_LED_LOOP_NONE && in->beat.valid);
+
+	/* 3c. REVERSE, on whichever row is the stems. */
+	layer_reverse(in, out);
+
 	/* 4. IMMEDIATE SOLO overrides the track row, at any transport state.
-	 *    Any nonzero mask means at least one Track is physically down. */
-	if ((in->solo_mask & ST_LED_TRACK_MASK_ALL) != 0u) {
+	 *    Any nonzero mask means at least one Track is physically down.
+	 *    NOT WHILE THE OVERLAY IS OPEN: those buttons are effects there,
+	 *    and the overlay's claim keeps them out of solo_mask anyway --
+	 *    this says so here rather than relying on it. */
+	if (!in->fx_open && (in->solo_mask & ST_LED_TRACK_MASK_ALL) != 0u) {
 		decide_solo_tracks(in, out);
 	}
 }

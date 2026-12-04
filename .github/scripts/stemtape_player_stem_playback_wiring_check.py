@@ -1710,6 +1710,57 @@ def main() -> int:
         report.append("- **MISSING/BAD**: FX control wiring: " + "; ".join(why))
         fail = True
 
+    # K-4 (st70). THE LIGHTS ARE DRAWN FROM THE RACK AND FROM THE HEADS.
+    #
+    # tests/test_led_compose_gate.c feeds st_led_mvp_decide() from the real
+    # rack through st_fx_visual(), and checks the lights against rendered
+    # audio. That says nothing about the device unless main.c publishes that
+    # same word from the audio thread and led_service() unpacks it -- and
+    # unless the reverse light is fed from the heads rather than from the
+    # gesture, which is the thing st69's flashing latch LED was mistaken for.
+    full_src = strip_c_comments(open(main_c_path, errors="ignore").read())
+    block_code = code_only(substrings_in_function(lines, func_of_line, "stem_audio_block"))
+    led_code = code_only(substrings_in_function(lines, func_of_line, "led_service"))
+    p_render = block_code.rfind("stem_render_run(")
+    p_vis = block_code.find("st_fx_visual(&g_stem_fx, &g_stem_fx_vis)")
+    p_rev_req = block_code.find("atomic_set(&g_stem_reverse_req, 0)")
+    p_rev_pub = block_code.find("atomic_set(&g_stem_reverse_pub,")
+    k4 = {
+        "st_fx_visual() is called exactly once, in stem_audio_block(), after the last run":
+            len(re.findall(r"\bst_fx_visual\(", full_src)) == 1 and 0 <= p_render < p_vis,
+        "and its word is what is published (g_stem_fx_vis_pub)":
+            re.search(r"atomic_set\(&g_stem_fx_vis_pub,\s*\(atomic_val_t\)st_fx_visual\(",
+                      block_code),
+        "the reverse publication is built from the heads, after the toggle is applied":
+            0 <= p_rev_req < p_rev_pub and
+            all(("g_stem_stream[%d].reverse" % k) in block_code[p_rev_pub:p_rev_pub + 400]
+                for k in range(4)),
+        "led_service() unpacks that word into every FX input":
+            all(re.search(r"in\.%s\s*=\s*%s\(vis\)" % (f, m), led_code) for f, m in (
+                ("fx_live", "ST_FX_VIS_LIVE"), ("fx_level_filter", "ST_FX_VIS_FILTER"),
+                ("fx_level_echo", "ST_FX_VIS_ECHO"), ("fx_level_dirt", "ST_FX_VIS_DIRT"),
+                ("fx_stutter_state", "ST_FX_VIS_STUT_STATE"),
+                ("fx_stutter_phase", "ST_FX_VIS_STUT_PHASE"))) and
+            re.search(r"vis\s*=\s*\(uint32_t\)atomic_get\(&g_stem_fx_vis_pub\)", led_code),
+        "led_service() takes the reverse light from the engine's publication":
+            re.search(r"in\.reverse_mask\s*=\s*\(uint8_t\)atomic_get\(&g_stem_reverse_pub\)",
+                      led_code),
+        "led_service() reads no rack state and processes no audio":
+            "g_stem_fx." not in led_code and "st_fx_process" not in led_code and
+            "g_stem_fx_ins" not in led_code and "st_fx_visual" not in led_code,
+        "the reverse publication is cleared with the song":
+            full_src.count("atomic_set(&g_stem_reverse_pub, 0)") == 1,
+    }
+    if all(k4.values()):
+        report.append("- present: the audio thread publishes the rack's visual word "
+                       "(`st_fx_visual()`, once per block, after the last run) and which "
+                       "heads are reversed; `led_service()` draws the effect and reverse "
+                       "lights from those two publications and from nothing else")
+    else:
+        report.append("- **MISSING/BAD**: LED wiring (st70): " +
+                       "; ".join(name for name, ok in k4.items() if not ok))
+        fail = True
+
     # K-2. The rack is prepared once per block, from the song's tempo, the
     #      PITCH (not the inertia-scaled rate), the mask and the parameters.
     prep_calls = re.findall(r"st_fx_prepare\(([^;]*?)\);", blk_code, flags=re.S)

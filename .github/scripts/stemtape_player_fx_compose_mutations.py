@@ -140,11 +140,16 @@ MUTATIONS = [
      "", [],
      "FUNCTION + rocker walks nothing."),
 
-    ("FC-12 the LED frame ignores the overlay", LED,
-     "\tif (in->fx_open) {\n\t\tdecide_fx(in, out);\n",
-     "\tif (in->fx_open && in->loop_state == ST_LED_LOOP_NONE) {\n\t\tdecide_fx(in, out);\n", [],
-     "An effect engaged inside a latched loop shows the loop chase instead "
-     "of its own light."),
+    ("FC-12 FX mode erases the loop chase (st69's exclusive overlay display)", LED,
+     "\t\tif (!loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n",
+     "\t\tif (!loop_chase || loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n", [],
+     "THE st69 HARDWARE FINDING: the looping LED behaviour disappears inside "
+     "FX mode."),
+
+    ("FC-24 an engaged effect draws nothing", LED,
+     "\tif (!on && !live) {\n\t\treturn 0u;\n\t}\n",
+     "\tif (on || !on) {\n\t\treturn 0u;\n\t}\n", [],
+     "An effect engaged inside a latched loop shows only the loop chase."),
 ]
 
 

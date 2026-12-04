@@ -1078,3 +1078,104 @@ void st_fx_process_block(st_fx_t *fx, int32_t *io, uint32_t n)
 		fx->glide_left = (uint16_t)((fx->glide_left > n) ? fx->glide_left - n : 0u);
 	}
 }
+
+/* ---- the lights' view of the rack (st70; st_fx.h) ----------------------- */
+
+uint8_t st_fx_vis_level(int32_t x)
+{
+	uint32_t a = (uint32_t)(x < 0 ? -(int64_t)x : x);
+	uint32_t m, l;
+
+	if (a > 0x7FFFFFu) {
+		a = 0x7FFFFFu;
+	}
+	if (a < 0x80u) {
+		return 0u;                      /* below -96 dBFS: silence */
+	}
+	m = 31u - (uint32_t)__builtin_clz(a);            /* 7..22 */
+	/* four steps per octave: the two bits below the leading one. A
+	 * piecewise-linear log2, within 0.4 dB of the real one. */
+	l = 4u * m + ((a >> (m - 2u)) & 3u);              /* 28..91 */
+	return (uint8_t)(l - 28u);
+}
+
+/* Peak hold: down two steps (3 dB) a block, about 560 dB/s -- slow enough that
+ * a one-block transient is still there for the LED thread's next 8 ms look,
+ * fast enough that the gap between two echo repeats is dark. */
+static uint8_t vis_hold(uint8_t held, uint8_t now)
+{
+	held = (held > 2u) ? (uint8_t)(held - 2u) : 0u;
+	return (now > held) ? now : held;
+}
+
+uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
+{
+	const uint8_t live = fx->live;
+	uint32_t w = 0u;
+	uint8_t lf = 0u, le = 0u, ld = 0u;
+
+	if (live == 0u) {
+		v->hold[0] = 0u;
+		v->hold[1] = 0u;
+		v->hold[2] = 0u;
+		return 0u;
+	}
+
+	if ((live & ST_FX_LIVE_FILTER) != 0u) {
+		const int32_t l = fx->f_ic2[0] >> 5, r = fx->f_ic2[1] >> 5;
+		const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+
+		lf = st_fx_vis_level(al > ar ? al : ar);
+		w |= 1u << (24u + ST_FX_FILTER);
+	}
+	if ((live & ST_FX_LIVE_DIRT) != 0u) {
+		const int32_t l = fx->d_lp2[0], r = fx->d_lp2[1];
+		const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+
+		ld = st_fx_vis_level(al > ar ? al : ar);
+		w |= 1u << (24u + ST_FX_DIRT);
+	}
+	if ((live & ST_FX_LIVE_ECHO) != 0u) {
+		const int32_t rep = fx->e_lp - fx->e_hp;
+		int32_t peak = rep < 0 ? -rep : rep;
+
+		if (fx->e_len != 0u) {
+			uint32_t j;
+
+			/* the taps this block read: e_w - e_len - j, j = 1..256 */
+			for (j = 32u; j <= ST_FX_BLOCK_FRAMES; j += 32u) {
+				int32_t t = (int32_t)fx->echo_line[(fx->e_w - fx->e_len - j) &
+								   ST_FX_ECHO_MASK] * 256;
+
+				if (t < 0) {
+					t = -t;
+				}
+				if (t > peak) {
+					peak = t;
+				}
+			}
+		}
+		le = st_fx_vis_level(peak);
+		w |= 1u << (24u + ST_FX_ECHO);
+	}
+	if ((live & ST_FX_LIVE_STUTTER) != 0u) {
+		uint32_t phase = 0u;
+
+		if (fx->s_play != 0u) {
+			phase = (fx->s_pos * 16u) / fx->s_play;
+			if (phase > 15u) {
+				phase = 15u;
+			}
+		}
+		w |= phase << 18;
+		w |= ((uint32_t)fx->s_state & 0x3u) << 22;
+		w |= (fx->s_repeats & 0xFu) << 28;
+		w |= 1u << (24u + ST_FX_STUTTER);
+	}
+
+	v->hold[0] = vis_hold(v->hold[0], lf);
+	v->hold[1] = vis_hold(v->hold[1], le);
+	v->hold[2] = vis_hold(v->hold[2], ld);
+	w |= (uint32_t)v->hold[0] | ((uint32_t)v->hold[1] << 6) | ((uint32_t)v->hold[2] << 12);
+	return w;
+}

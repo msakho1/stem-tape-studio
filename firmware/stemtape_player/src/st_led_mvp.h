@@ -48,6 +48,32 @@
 
 #define ST_LED_MAX 255u
 
+/* ---- the FX and reverse layers (st70) ---------------------------------- */
+/* The brightest an effect's light gets: below ST_LED_MAX, so the loop
+ * chase's LED is still the brightest thing on a row it shares with effects. */
+#ifdef ST_LED_FX_MAX_OVERRIDE        /* mutation testing only (FC-25) */
+#define ST_LED_FX_MAX        ST_LED_FX_MAX_OVERRIDE
+#else
+#define ST_LED_FX_MAX        200u
+#endif
+/* An engaged effect whose signal is silent: on, visibly, but only just. */
+#define ST_LED_FX_FLOOR      36u
+/* GLOBAL scope: all four stems, lower than one selected stem. */
+#define ST_LED_FX_GLOBAL     110u
+/* The window of rack levels (1.5 dB steps, 63 = full scale) mapped onto the
+ * light: 41 = -33 dBFS at the bottom, 20 steps = 30 dB to the top (-3 dBFS). */
+#define ST_LED_FX_LEVEL_LO   41u
+#define ST_LED_FX_LEVEL_SPAN 20u
+/* A reversed stem between beats. */
+#define ST_LED_REVERSE       150u
+/* fx_stutter_state: st_fx.h's st_fx_stut_state_t, restated so this header
+ * stays free of the rack (the LED gate asserts they agree). */
+/* How long the parameter bar stays after the press that moved it (main.c). */
+#define ST_LED_PARAM_LINGER_MS 700u
+#define ST_LED_STUT_IDLE     0u
+#define ST_LED_STUT_FIRST    1u
+#define ST_LED_STUT_REPEAT   2u
+
 /* All four Track bits of a solo mask. Deliberately the same bit order as
  * st_ladder.h's ST_LADDER_T1..T4 -- bit k is Track (k+1) -- because the
  * value that arrives here IS that decoder's mask, unmodified. */
@@ -163,41 +189,48 @@ typedef struct {
 	 * costs no extra animation, no extra timer and no second clock. */
 	st_led_loop_t loop_state;
 
-	/* ---- THE FX OVERLAY -----------------------------------------------
-	 * Ranked ABOVE the solo feedback and the loop chase, below transfer:
-	 * while the overlay is open the eight lights answer "what is the rack
-	 * doing and where is it", because that is the only question the player
-	 * can act on with these buttons.
+	/* ---- THE FX LAYER (st70: a layer, not a tier) ----------------------
+	 * Drawn OVER the transport's frame, never instead of it: the loop
+	 * chase keeps running on the Track row with the overlay open, from
+	 * the same beat_index, and opening or closing the overlay cannot move
+	 * it. st_led_mvp.c, "THE LAYERS", has the whole composition.
 	 *
-	 *   TRACK row  one LED per effect, in BUTTON order (T1 Filter,
-	 *              T2 Delay/Echo, T3 Distortion, T4 Gate). LATCHED is
-	 *              SOLID; MOMENTARY breathes with the shared beat
-	 *              envelope. Same distinction the loop marker already
-	 *              uses, so nothing new has to be learned.
-	 *   SIDE row   WHERE the one rack is. STEM scope lights the target
-	 *              stem's side LED alone; GLOBAL lights all four at a
-	 *              lower level, because the rack is on everything.
+	 *   OVERLAY OPEN
+	 *     TRACK row  one LED per effect, in BUTTON order (T1 Filter,
+	 *                T2 Echo, T3 Distortion, T4 Stutter), each showing
+	 *                what that effect is doing to the sound (fx_light()
+	 *                in the .c), over the loop chase if a loop runs.
+	 *     SIDE row   the four stems: the target stem alone at full (STEM
+	 *                scope) or all four lower (GLOBAL); a reversed stem's
+	 *                beat-notched light; a four-LED bar while a parameter
+	 *                is being moved.
+	 *   OVERLAY SHUT, an effect still on
+	 *     S2 / S3    tone effects / time effects, same behaviour.
 	 *
-	 * There is no error state and no new animation. Closing the overlay
-	 * restores the underlying mode on the very next frame -- the beat
-	 * clock and loop phase are never touched, because nothing here owns
-	 * a clock. */
+	 * Everything below the mask fields is MEASURED FROM THE RACK by the
+	 * audio thread (st_fx_visual(), st_fx.h) and published per block --
+	 * this module still owns no clock and reads no audio. */
 	bool    fx_open;
 	bool    fx_global;      /* scope: true GLOBAL, false STEM */
 	uint8_t fx_target;      /* 0..3, meaningful in STEM scope only */
 	uint8_t fx_momentary;   /* bit per effect, button order */
 	uint8_t fx_latched;     /* bit per effect, button order */
-	/* THE FAST FLASH PHASE, on/off, for effects that are actually sounding.
-	 * Supplied by the caller as a boolean for exactly the reason the
-	 * charging blink is (see that note above): this layer is pure and owns
-	 * no clock, and the LED contract forbids a second free-running one.
-	 *
-	 * main.c derives it from the SAME song_frame and the SAME beat timing
-	 * that produce beat.envelope, at a 1/16-note rate, so the flash is
-	 * locked to the music rather than free-running against it. With no
-	 * trustworthy tempo the caller holds it true, which renders an active
-	 * effect as SOLID -- visible and honest -- instead of inventing a grid. */
-	bool    fx_flash_on;
+	uint8_t fx_live;        /* bit per effect: the rack has work to do for
+				 * it -- includes an echo ringing after release */
+	uint8_t fx_level_filter;  /* 0..63, 1.5 dB steps: the filtered signal */
+	uint8_t fx_level_echo;    /* the repeats coming off the delay line */
+	uint8_t fx_level_dirt;    /* the driven signal */
+	uint8_t fx_stutter_state; /* ST_LED_STUT_* */
+	uint8_t fx_stutter_phase; /* 0..15 through the fragment being repeated */
+	bool    fx_param_show;    /* a parameter is being moved right now */
+	uint8_t fx_param_value;   /* 0..20 */
+
+	/* ---- REVERSE (st70) ------------------------------------------------
+	 * Bit k = the audio engine is playing stem k backwards. From the
+	 * engine's own heads, not from the gesture. Shown on whichever row
+	 * means stems (Track row, overlay shut; side row, overlay open) as a
+	 * light that blinks OFF on each beat. */
+	uint8_t reverse_mask;
 
 	/* ---- THE TRACK ROW ITSELF, one stem each ---------------------------
 	 * Per-stem audio activity, 0..255, and during playback this IS the

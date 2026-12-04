@@ -2918,7 +2918,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_fx_compose_mutations.py \
             audit/fx-compose-mutations.md | tee audit/fx-compose-mut.txt
-          grep -q 'All 23 mutations compile and turn the gate red' audit/fx-compose-mutations.md
+          grep -q 'All 24 mutations compile and turn the gate red' audit/fx-compose-mutations.md
           {
             echo '### Stem Tape FX composition (st69)'
             echo '```text'

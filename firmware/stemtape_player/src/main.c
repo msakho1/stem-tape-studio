@@ -2871,6 +2871,10 @@ static struct {
 	uint8_t  prev_active;
 	uint8_t  prev_latch;
 } g_stem_fx_cdiag;
+/* st70: the rack's state for the lights (st_fx_visual()): the audio thread's
+ * three peak holds, and the one word it publishes per block. */
+static st_fx_vis_t g_stem_fx_vis;
+static atomic_t    g_stem_fx_vis_pub = ATOMIC_INIT(0);
 static uint32_t g_stem_fx_runs_stem;    /* runs the rack processed, STEM scope */
 static uint32_t g_stem_fx_runs_global;  /* ...GLOBAL scope */
 
@@ -4563,6 +4567,13 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	    g_stem_stream[s_stem_transport].state == ST_STREAM_UNDERRUN) {
 		s_xp_diag.blocks++;
 	}
+	/* st70: THE RACK'S STATE FOR THE LIGHTS, once per block, after the
+	 * block's last run. A read of state the kernels already keep -- eleven
+	 * loads and three CLZ, nothing per sample, no buffer -- and one atomic
+	 * store; the LED path reads the word whenever it next draws. */
+	atomic_set(&g_stem_fx_vis_pub,
+		   (atomic_val_t)st_fx_visual(&g_stem_fx, &g_stem_fx_vis));
+
 	if (s_xp_diag.runs - xp_runs0 > s_xp_diag.runs_max) {
 		s_xp_diag.runs_max = s_xp_diag.runs - xp_runs0;
 	}
@@ -9192,25 +9203,51 @@ static void led_service(void)
 	in.fx_target    = g_stem_fx_out.target_stem;
 	in.fx_momentary = g_stem_fx_out.momentary_mask;
 	in.fx_latched   = g_stem_fx_out.latch_mask;
-	/* THE FAST FLASH PHASE. 1/16 notes, square, from the SAME song frame
-	 * and the SAME beat timing st_beat_pulse() above already used -- no
-	 * second clock, which the LED contract forbids and which would drift
-	 * against the music anyway. At 120 BPM that is 8 flashes a second.
+	/* st70: WHAT EACH EFFECT IS DOING TO THE SOUND, as the audio thread
+	 * measured it from the rack this block (st_fx_visual(), published as
+	 * one word). Replaces a 1/16-note flash that every active effect
+	 * shared: that was locked to the song's clock, but said nothing about
+	 * the effect -- an echo's light did not follow its repeats and went
+	 * out the moment the button did, with the tail still ringing.
 	 *
-	 * Fails closed to SOLID: with no trustworthy tempo (frames_per_beat 0,
-	 * the same condition st_beat_pulse() fails on) an active effect stays
-	 * lit rather than inventing a grid to flash on. */
+	 * ONLY WHILE PLAYING. Stopped, the audio thread publishes nothing new
+	 * and the last word would be shown as if it were still true. */
+	if (in.playing) {
+		const uint32_t vis = (uint32_t)atomic_get(&g_stem_fx_vis_pub);
+
+		in.fx_live          = ST_FX_VIS_LIVE(vis);
+		in.fx_level_filter  = ST_FX_VIS_FILTER(vis);
+		in.fx_level_echo    = ST_FX_VIS_ECHO(vis);
+		in.fx_level_dirt    = ST_FX_VIS_DIRT(vis);
+		in.fx_stutter_state = ST_FX_VIS_STUT_STATE(vis);
+		in.fx_stutter_phase = ST_FX_VIS_STUT_PHASE(vis);
+		in.reverse_mask     = (uint8_t)atomic_get(&g_stem_reverse_pub);
+	}
+	/* A PARAMETER BEING MOVED shows as a bar on the side row for as long as
+	 * the Volume press is the overlay's, and for ST_LED_PARAM_LINGER_MS
+	 * after -- a tap is 60 ms, too short to read. The value is the lowest
+	 * held effect's (two held together move together). Time only decides
+	 * when the bar goes away; nothing animates on it. */
 	{
-		const uint32_t fpb = g_stem_beat_timing.frames_per_beat;
+		static uint32_t param_until;
+		static uint8_t  param_fx;
+		const uint32_t  now_ms = (uint32_t)k_uptime_get();
 
-		if (fpb >= 4u) {
-			const uint32_t cell = fpb / 4u;   /* 1/16 note */
-			const uint32_t pos  = (uint32_t)atomic_get(&g_stem_song_frame_pub);
+		if (g_stem_fx_out.param_owned && g_stem_fx_out.momentary_mask != 0u) {
+			uint8_t e = 0u;
 
-			in.fx_flash_on = ((pos % cell) * 2u) < cell;
+			while (((g_stem_fx_out.momentary_mask >> e) & 1u) == 0u) {
+				e++;
+			}
+			param_fx = e;
+			param_until = now_ms + ST_LED_PARAM_LINGER_MS;
+			in.fx_param_show = true;
+		} else if ((int32_t)(param_until - now_ms) > 0 && g_stem_fx_out.fx_open) {
+			in.fx_param_show = true;
 		} else {
-			in.fx_flash_on = true;
+			param_until = now_ms;
 		}
+		in.fx_param_value = g_stem_fx_out.macro[param_fx % ST_FX_COUNT];
 	}
 
 	/* ---- per-stem activity, and the immediate momentary solo ----------

@@ -532,197 +532,338 @@ static void case_loop_chase(void)
 	}
 }
 
-/* ================= 4c. the FX overlay display ============================
+/* ================= 4c. the FX, reverse and loop LAYERS (st70) =============
  *
- * Ranked above solo and the loop chase: while the overlay is open the Track
- * buttons are effects, so solo feedback would be showing something they no
- * longer do.
+ * The overlay used to be a tier that drew the whole frame. It is a layer now:
+ * the transport's frame is drawn first, exactly as with the overlay shut, and
+ * the effects, the reverse and the target are drawn over it. These are the
+ * decision's own rules, with hand-set inputs; test_led_compose_gate.c feeds
+ * the same decision from the real rack and the real control pass.
  */
+static uint8_t fx_light_expect(uint8_t level, uint8_t floor)
+{
+	uint32_t x = (level > ST_LED_FX_LEVEL_LO) ? (uint32_t)(level - ST_LED_FX_LEVEL_LO) : 0u;
+
+	if (x > ST_LED_FX_LEVEL_SPAN) {
+		x = ST_LED_FX_LEVEL_SPAN;
+	}
+	return (uint8_t)(floor + ((ST_LED_FX_MAX - floor) * x) / ST_LED_FX_LEVEL_SPAN);
+}
+
 static void case_fx_overlay(void)
 {
 	st_led_inputs_t in; st_led_frame_t f;
 	const uint32_t fpb = 24000u;
+	const uint32_t between = 1u * fpb + (fpb * 3u) / 4u;   /* beat 2, outside the pulse */
+	const uint32_t on_beat = 1u * fpb + (fpb / ST_BEAT_PULSE_DEN) / 2u;
 	int i, lit;
 
 	g_cases++;
-	printf("\n-- FX overlay: track row = effects, side row = where the rack is\n");
+	printf("\n-- FX / reverse / loop layers: each drawn over the transport's frame\n");
 
-	/* STEM scope, one latched effect, flash phase ON. */
-	make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
+	/* STEM scope, the filter latched and sounding. */
+	make_playing(&in, between, 200u);
 	in.fx_open = true;
-	in.fx_global = false;
 	in.fx_target = 2u;                       /* Bass */
-	in.fx_latched = 1u << 0;                 /* T1 Filter */
-	in.fx_flash_on = true;
+	in.fx_latched = 1u << 0;
+	in.fx_live = 1u << 0;
+	in.fx_level_filter = 55u;
 	st_led_mvp_decide(&in, &f);
-	show("FX stem scope, Filter latched, flash ON, target Bass", &f);
-	CHECK(f.level[0] == ST_LED_MAX, "T1 lit on the flash's ON phase");
+	show("FX open, STEM scope, Filter latched at level 55, target Bass", &f);
+	CHECK(f.level[0] == fx_light_expect(55u, ST_LED_FX_FLOOR) && f.level[0] > ST_LED_FX_FLOOR,
+	      "T1 shows the filtered signal's level (%u)", f.level[0]);
 	CHECK(f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
-	      "and the other three effects are dark");
-	CHECK(f.level[ST_LED_SIDE_FIRST + 2] == ST_LED_MAX,
-	      "the target stem's side LED is lit");
+	      "the other three effects are dark -- and so are their stems' meters, "
+	      "which were at 200: the Track row is effects while the overlay is open");
+	CHECK(f.level[ST_LED_SIDE_FIRST + 2] == ST_LED_MAX, "the target stem's side LED is lit");
 	lit = 0;
 	for (i = 0; i < (int)ST_LED_SIDE_COUNT; i++) {
 		if (f.level[ST_LED_SIDE_FIRST + i]) lit++;
 	}
-	CHECK(lit == 1, "and ONLY that one -- a single stem reads as a single light");
+	CHECK(lit == 1, "and ONLY that one");
 
-	/* THE FLASH ACTUALLY FLASHES. The reported hardware symptom was "no LED
-	 * indication" while using an effect, so the assertion that matters is
-	 * that the two phases DIFFER -- a steady light is the failure. */
+	/* THE LIGHT FOLLOWS THE LEVEL, monotonically, between a floor and a cap. */
 	{
-		st_led_frame_t on_f, off_f;
+		uint8_t prev = 0u, lv;
+		bool mono = true, moved = false;
 
-		make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
-		in.fx_open = true;
-		in.fx_target = 1u;
-		in.fx_momentary = 1u << 1;           /* T2 held */
-		in.fx_flash_on = true;
-		st_led_mvp_decide(&in, &on_f);
-		in.fx_flash_on = false;
-		st_led_mvp_decide(&in, &off_f);
-		show("FX flash ON ", &on_f);
-		show("FX flash OFF", &off_f);
-		CHECK(on_f.level[1] == ST_LED_MAX, "the held effect is full on the ON phase");
-		CHECK(off_f.level[1] == 0u, "and dark on the OFF phase -- it flashes");
-		CHECK(on_f.level[ST_LED_SIDE_FIRST + 1] != off_f.level[ST_LED_SIDE_FIRST + 1],
-		      "the stem being processed flashes in step with it");
-	}
-
-	/* A SOUNDING EFFECT NEVER SITS STEADY, whatever the beat envelope is
-	 * doing. The previous design rode beat.envelope, which is dark for three
-	 * quarters of every beat, and read as "nothing is happening". */
-	{
-		uint32_t k;
-		int steady = 0;
-
-		for (k = 0; k < 8u; k++) {
-			st_led_frame_t a, b;
-
-			make_playing(&in, 1u * fpb + (fpb * k) / 8u, 200u);
-			in.fx_open = true;
-			in.fx_latched = 1u << 3;
-			in.fx_flash_on = true;
-			st_led_mvp_decide(&in, &a);
-			in.fx_flash_on = false;
-			st_led_mvp_decide(&in, &b);
-			if (a.level[3] == b.level[3]) steady++;
+		for (lv = 0u; lv <= 63u; lv++) {
+			in.fx_level_filter = lv;
+			st_led_mvp_decide(&in, &f);
+			if (f.level[0] < prev) mono = false;
+			if (lv > 0u && f.level[0] != prev) moved = true;
+			prev = f.level[0];
+			if (lv == 0u) {
+				CHECK(f.level[0] == ST_LED_FX_FLOOR,
+				      "an engaged effect on a silent stem sits at the floor "
+				      "(%u), not dark", f.level[0]);
+			}
 		}
-		CHECK(steady == 0,
-		      "at no beat phase does an active effect render the same on "
-		      "both flash phases (%d of 8 were steady)", steady);
+		CHECK(mono && moved, "louder is never dimmer, and the light does move");
+		CHECK(prev == ST_LED_FX_MAX && ST_LED_FX_MAX < ST_LED_MAX,
+		      "full scale is the FX cap (%u), below full brightness", prev);
 	}
 
-	/* Latched and momentary read the SAME while sounding -- deliberate, and
-	 * asserted so it cannot drift back by accident. */
-	make_playing(&in, 1u * fpb + (fpb / ST_BEAT_PULSE_DEN) / 2u, 200u);
+	/* DISTORTION and ECHO read their own levels, not each other's. */
+	make_playing(&in, between, 0u);
 	in.fx_open = true;
-	in.fx_target = 0u;
-	in.fx_latched = 1u << 2;                 /* T3 latched */
-	in.fx_momentary = 1u << 1;               /* T2 held */
-	in.fx_flash_on = true;
+	in.fx_momentary = (1u << 1) | (1u << 2);
+	in.fx_live = (1u << 1) | (1u << 2);
+	in.fx_level_echo = 45u;
+	in.fx_level_dirt = 59u;
+	in.fx_level_filter = 63u;                /* not engaged, not live: ignored */
 	st_led_mvp_decide(&in, &f);
-	show("FX: T3 latched, T2 momentary, flash ON", &f);
-	CHECK(f.level[2] == ST_LED_MAX, "the latched effect is lit");
-	CHECK(f.level[1] == ST_LED_MAX, "the momentary one is lit the same way");
-	CHECK(f.level[0] == 0u && f.level[3] == 0u, "the untouched effects stay dark");
+	CHECK(f.level[1] == fx_light_expect(45u, ST_LED_FX_FLOOR) &&
+	      f.level[2] == fx_light_expect(59u, ST_LED_FX_FLOOR) && f.level[2] > f.level[1],
+	      "T2 is the echo's level, T3 the distortion's (%u, %u)", f.level[1], f.level[2]);
+	CHECK(f.level[0] == 0u, "and an effect that is neither engaged nor live is dark");
 
-	/* NO TEMPO: the caller holds the phase true, so an active effect is
-	 * SOLID rather than invisible. Nothing here invents a grid. */
+	/* THE ECHO'S TAIL: released, still ringing. No floor -- it goes dark
+	 * when, and only when, the repeats have decayed. */
+	make_playing(&in, between, 0u);
+	in.fx_open = true;
+	in.fx_live = 1u << 1;
+	in.fx_level_echo = 53u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[1] == fx_light_expect(53u, 0u) && f.level[1] > 0u,
+	      "a released echo still ringing is still lit (%u)", f.level[1]);
+	in.fx_level_echo = 35u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[1] == 0u, "and dark once the tail has decayed below the window");
+
+	/* THE STUTTER: one flash per retrigger, at the retrigger. */
 	{
-		st_beat_timing_t bad;
+		uint8_t ph;
+		int on = 0, off = 0;
 
-		memset(&in, 0, sizeof(in));
-		in.song_selected = true;
-		in.playing = true;
+		make_playing(&in, between, 0u);
 		in.fx_open = true;
 		in.fx_momentary = 1u << 3;
-		in.fx_flash_on = true;               /* main.c's fail-closed value */
-		(void)st_beat_timing_init(&bad, 0u, 0u, 48000u);
-		st_beat_pulse(&bad, 999u, &in.beat);
+		in.fx_live = 1u << 3;
+		in.fx_stutter_state = ST_LED_STUT_REPEAT;
+		for (ph = 0u; ph < 16u; ph++) {
+			in.fx_stutter_phase = ph;
+			st_led_mvp_decide(&in, &f);
+			if (f.level[3] == ST_LED_FX_MAX && ph < 8u) on++;
+			if (f.level[3] == 0u && ph >= 8u) off++;
+		}
+		CHECK(on == 8 && off == 8,
+		      "T4 is on for the first half of each repeated fragment and fully "
+		      "dark for the second (%d on, %d off)", on, off);
+		in.fx_stutter_state = ST_LED_STUT_FIRST;
+		in.fx_stutter_phase = 12u;
 		st_led_mvp_decide(&in, &f);
-		CHECK(f.level[3] == ST_LED_MAX,
-		      "a held effect is fully visible even with no tempo to flash on");
+		CHECK(f.level[3] == ST_LED_FX_MAX, "during the first, live pass it is on throughout");
+		in.fx_live = 0u;
+		in.fx_stutter_state = ST_LED_STUT_IDLE;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[3] == ST_LED_FX_FLOOR,
+		      "engaged with nothing to repeat (no tempo): the floor, not a flash");
 	}
 
-	/* OVERLAY OPEN, NOTHING SOUNDING: the target sits STEADY. That steady
-	 * light is the "FX mode is open" indication and must not be confused
-	 * with an effect, so it must NOT depend on the flash phase. */
+	/* ---- THE LOOP CHASE IS STILL THERE, and where it would have been ---- */
 	{
-		st_led_frame_t on_f, off_f;
+		uint32_t k;
 
-		make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
-		in.fx_open = true;
-		in.fx_target = 3u;
-		in.fx_flash_on = true;
-		st_led_mvp_decide(&in, &on_f);
-		in.fx_flash_on = false;
-		st_led_mvp_decide(&in, &off_f);
-		CHECK(on_f.level[ST_LED_SIDE_FIRST + 3] == ST_LED_MAX &&
-		      off_f.level[ST_LED_SIDE_FIRST + 3] == ST_LED_MAX,
-		      "an open overlay with no effect shows a STEADY target light");
-		for (i = 0; i < (int)ST_LED_TRACK_COUNT; i++) {
-			CHECK(on_f.level[i] == 0u,
-			      "and no effect LED is lit when none is active (T%d)", i + 1);
+		for (k = 0; k < 4u; k++) {
+			st_led_frame_t open_f, shut_f;
+			const uint32_t fr = 8u * fpb + k * fpb + fpb / 2u;
+			unsigned j;
+
+			make_playing(&in, fr, 90u);
+			in.loop_state = ST_LED_LOOP_LATCHED;
+			st_led_mvp_decide(&in, &shut_f);
+
+			in.fx_open = true;
+			in.fx_latched = 0x0Fu;
+			in.fx_live = 0x0Fu;
+			in.fx_level_filter = 63u;
+			in.fx_level_echo = 63u;
+			in.fx_level_dirt = 63u;
+			in.fx_stutter_state = ST_LED_STUT_REPEAT;
+			in.fx_stutter_phase = 0u;
+			st_led_mvp_decide(&in, &open_f);
+			if (k == 1u) show("loop latched + all four effects at full, beat 2", &open_f);
+
+			CHECK(shut_f.level[k] == ST_LED_MAX && open_f.level[k] == ST_LED_MAX,
+			      "beat %u: the chase LED is T%u at full, overlay open or shut", k + 1u,
+			      k + 1u);
+			for (j = 0; j < 4u; j++) {
+				if (j == k) continue;
+				CHECK(open_f.level[j] == ST_LED_FX_MAX,
+				      "beat %u: T%u carries its effect, capped below the chase "
+				      "(%u)", k + 1u, j + 1u, open_f.level[j]);
+			}
 		}
 	}
 
-	/* GLOBAL scope lights the whole side row, and not like a single stem. */
-	make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
+	/* GLOBAL scope lights the whole side row, lower than one selected stem. */
+	make_playing(&in, between, 200u);
 	in.fx_open = true;
 	in.fx_global = true;
-	in.fx_latched = 0x0Fu;                   /* all four latched */
-	in.fx_flash_on = true;
 	st_led_mvp_decide(&in, &f);
-	show("FX global scope, all four latched, flash ON", &f);
-	for (i = 0; i < (int)ST_LED_TRACK_COUNT; i++) {
-		CHECK(f.level[i] == ST_LED_MAX, "T%d lit", i + 1);
-	}
-	lit = 0;
 	for (i = 0; i < (int)ST_LED_SIDE_COUNT; i++) {
-		if (f.level[ST_LED_SIDE_FIRST + i]) lit++;
+		CHECK(f.level[ST_LED_SIDE_FIRST + i] == ST_LED_FX_GLOBAL, "GLOBAL: S%d lit", i + 1);
 	}
-	CHECK(lit == (int)ST_LED_SIDE_COUNT, "the whole side row is lit for GLOBAL");
-	CHECK(f.level[ST_LED_SIDE_FIRST] < ST_LED_MAX,
-	      "at a LOWER level than a single selected stem, so GLOBAL and STEM "
-	      "never read the same");
+	CHECK(ST_LED_FX_GLOBAL < ST_LED_MAX, "at a LOWER level than a single selected stem");
+	for (i = 0; i < (int)ST_LED_TRACK_COUNT; i++) {
+		CHECK(f.level[i] == 0u, "overlay open, nothing engaged: T%d dark", i + 1);
+	}
 
-	/* FX OUTRANKS SOLO: the Track buttons are effects while it is open. */
-	make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
-	in.fx_open = true;
-	in.fx_latched = 1u << 0;
-	in.fx_flash_on = true;
-	in.solo_mask = 0x0Fu;                    /* would light all four */
+	/* ---- REVERSE: the engine's state, on the row that means stems ---- */
+	make_playing(&in, between, 60u);
+	in.reverse_mask = 1u << 1;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
+	show("stem 2 reversed, overlay shut, between beats", &f);
+	CHECK(f.level[1] == ST_LED_REVERSE && f.level[0] == 60u && f.level[2] == 60u,
+	      "overlay shut: T2 is lifted to the reverse level over its meter (%u); "
+	      "the others are their meters", f.level[1]);
+	make_playing(&in, on_beat, 60u);
+	in.reverse_mask = 1u << 1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(in.beat.in_pulse && f.level[1] == 0u && f.level[0] == 60u,
+	      "ON the beat it blinks off -- the inverse of the beat pulse (%u)", f.level[1]);
+	CHECK(f.level[ST_LED_S4] > 0u, "while S4 pulses on, as always");
+
+	make_playing(&in, between, 60u);
+	in.reverse_mask = 1u << 1;
+	in.fx_open = true;
+	in.fx_target = 3u;
+	in.fx_latched = 1u << 1;                 /* the ECHO, on the same button */
+	in.fx_live = 1u << 1;
+	in.fx_level_echo = 0u;
+	st_led_mvp_decide(&in, &f);
+	show("stem 2 reversed, overlay open, echo latched (same button)", &f);
+	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_REVERSE,
+	      "overlay open: the reverse is on the SIDE row, S2 (%u)",
+	      f.level[ST_LED_SIDE_FIRST + 1]);
+	CHECK(f.level[1] == ST_LED_FX_FLOOR,
+	      "and T2 is the echo's light and nothing else (%u): a reversed stem and "
+	      "a latched effect on one button are two different lights", f.level[1]);
+	CHECK(f.level[ST_LED_SIDE_FIRST + 3] == ST_LED_MAX, "the target is still shown");
+	in.fx_latched = 0u;
+	in.fx_live = 0u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[1] == 0u && f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_REVERSE,
+	      "with no effect on that button, the Track LED is dark and the reverse "
+	      "light is unchanged -- neither is derived from the other");
+	in.fx_target = 1u;                       /* target == the reversed stem */
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_MAX, "target AND reversed: full between beats");
+	make_playing(&in, on_beat, 60u);
+	in.reverse_mask = 1u << 1;
+	in.fx_open = true;
+	in.fx_target = 1u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == 0u, "and notched off on the beat");
+	/* stopped: nothing claims a reverse the engine is not running */
+	make_playing(&in, between, 0u);
+	in.playing = false;
+	in.reverse_mask = 0x0Fu;
+	st_led_mvp_decide(&in, &f);
+	for (i = 0; i < (int)ST_LED_TRACK_COUNT; i++) {
+		CHECK(f.level[i] == 0u, "stopped: no reverse light on T%d", i + 1);
+	}
+
+	/* ---- A PARAMETER BEING MOVED: the side row is a bar ---- */
+	{
+		static const struct { uint8_t v; uint8_t s[4]; } bar[] = {
+			{ 0u,  { ST_LED_FX_FLOOR, 0u, 0u, 0u } },
+			{ 3u,  { 153u, 0u, 0u, 0u } },
+			{ 5u,  { 255u, 0u, 0u, 0u } },
+			{ 12u, { 255u, 255u, 102u, 0u } },
+			{ 20u, { 255u, 255u, 255u, 255u } },
+		};
+		unsigned b;
+
+		for (b = 0; b < sizeof(bar) / sizeof(bar[0]); b++) {
+			make_playing(&in, between, 0u);
+			in.fx_open = true;
+			in.fx_target = 2u;
+			in.fx_param_show = true;
+			in.fx_param_value = bar[b].v;
+			st_led_mvp_decide(&in, &f);
+			CHECK(memcmp(&f.level[ST_LED_SIDE_FIRST], bar[b].s, 4) == 0,
+			      "parameter %u draws %u %u %u %u", bar[b].v,
+			      f.level[4], f.level[5], f.level[6], f.level[7]);
+		}
+	}
+
+	/* FX OUTRANKS SOLO while the overlay is open. */
+	make_playing(&in, between, 200u);
+	in.fx_open = true;
+	in.solo_mask = 0x0Fu;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[0] == 0u && f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
 	      "a solo mask does NOT light the track row while the overlay is open");
 
-	/* AND CLOSING IT RESTORES THE UNDERLYING MODE IMMEDIATELY. */
+	/* ---- OVERLAY SHUT ---- */
 	{
-		st_led_frame_t open_f, closed_f, never_f;
+		st_led_frame_t shut_f, never_f, latched_f;
 
-		make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
-		in.loop_state = ST_LED_LOOP_LATCHED;
-		in.fx_open = true;
-		in.fx_latched = 1u << 0;
-		in.fx_flash_on = true;
-		st_led_mvp_decide(&in, &open_f);
-
-		in.fx_open = false;
-		st_led_mvp_decide(&in, &closed_f);
-
-		make_playing(&in, 1u * fpb + (fpb * 3u) / 4u, 200u);
+		make_playing(&in, between, 77u);
 		in.loop_state = ST_LED_LOOP_LATCHED;
 		st_led_mvp_decide(&in, &never_f);
 
-		show("overlay open", &open_f);
-		show("overlay closed", &closed_f);
-		CHECK(memcmp(closed_f.level, never_f.level, ST_LED_COUNT) == 0,
-		      "closing the overlay gives EXACTLY the frame a device that "
-		      "never opened it would show -- the loop chase resumes at the "
-		      "correct musical phase because nothing here owns a clock");
-		CHECK(memcmp(open_f.level, closed_f.level, ST_LED_COUNT) != 0,
-		      "and the two really were different, so the check has teeth");
+		make_playing(&in, between, 77u);
+		in.loop_state = ST_LED_LOOP_LATCHED;
+		in.fx_open = false;
+		in.fx_target = 3u;                   /* the overlay's memory of itself */
+		in.fx_global = true;
+		st_led_mvp_decide(&in, &shut_f);
+		CHECK(memcmp(shut_f.level, never_f.level, ST_LED_COUNT) == 0,
+		      "shut with nothing engaged: EXACTLY the frame of a device that "
+		      "never opened it");
+
+		in.fx_latched = (1u << 0) | (1u << 3);
+		in.fx_live = (1u << 0) | (1u << 3);
+		in.fx_level_filter = 59u;
+		in.fx_stutter_state = ST_LED_STUT_REPEAT;
+		in.fx_stutter_phase = 2u;
+		st_led_mvp_decide(&in, &latched_f);
+		show("overlay shut, filter + stutter latched, loop latched", &latched_f);
+		CHECK(memcmp(latched_f.level, never_f.level, ST_LED_TRACK_COUNT) == 0 &&
+		      latched_f.level[ST_LED_S1] == never_f.level[ST_LED_S1] &&
+		      latched_f.level[ST_LED_S4] == never_f.level[ST_LED_S4],
+		      "shut with effects latched: the Track row, the loop marker and the "
+		      "beat are untouched");
+		CHECK(latched_f.level[ST_LED_S2] == fx_light_expect(59u, ST_LED_FX_FLOOR),
+		      "S2 carries the tone effects -- here the filter's level (%u)",
+		      latched_f.level[ST_LED_S2]);
+		CHECK(latched_f.level[ST_LED_S3] == ST_LED_FX_MAX,
+		      "S3 the time effects -- here the stutter's flash (%u)",
+		      latched_f.level[ST_LED_S3]);
+		in.fx_stutter_phase = 10u;
+		st_led_mvp_decide(&in, &latched_f);
+		CHECK(latched_f.level[ST_LED_S3] == 0u, "which goes out on the fragment's second half");
+	}
+
+	/* ---- BOUNDED: no input combination over-drives a light ---- */
+	{
+		uint32_t seed = 0x1234567u, n, worst_fx = 0u;
+
+		for (n = 0; n < 20000u; n++) {
+			unsigned j;
+
+			seed = seed * 1664525u + 1013904223u;
+			make_playing(&in, (seed >> 4) % (64u * fpb), 0u);
+			in.fx_open = true;
+			in.fx_momentary = (uint8_t)(seed >> 8) & 0xFu;
+			in.fx_latched = (uint8_t)(seed >> 12) & 0xFu;
+			in.fx_live = (uint8_t)(seed >> 16) & 0xFu;
+			in.fx_level_filter = (uint8_t)((seed >> 20) % 80u);
+			in.fx_level_echo = (uint8_t)((seed >> 3) % 80u);
+			in.fx_level_dirt = (uint8_t)((seed >> 7) % 80u);
+			in.fx_stutter_state = (uint8_t)((seed >> 26) & 3u);
+			in.fx_stutter_phase = (uint8_t)((seed >> 28) & 15u);
+			st_led_mvp_decide(&in, &f);
+			for (j = 0; j < 4u; j++) {
+				if (f.level[j] > worst_fx) worst_fx = f.level[j];
+			}
+		}
+		CHECK(worst_fx == ST_LED_FX_MAX,
+		      "20000 random rack states, levels beyond full scale included: no "
+		      "effect light ever exceeds the cap (worst %u)", (unsigned)worst_fx);
 	}
 }
 

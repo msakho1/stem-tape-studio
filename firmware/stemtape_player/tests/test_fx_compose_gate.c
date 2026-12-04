@@ -49,6 +49,7 @@
 #include "st_ctl.h"
 #include "st_ctl_pass.h"
 #include "st_fx_ctl.h"
+#include "st_beat_phase.h"
 #include "st_ladder.h"
 #include "st_led_mvp.h"
 #include "st_loop.h"
@@ -104,6 +105,8 @@ typedef struct {
 	st_ladder_t    fxlad;        /* the overlay's own ladder */
 	uint32_t       now;
 	uint32_t       frame;
+	uint32_t       play;         /* the playhead as the audio thread publishes it:
+				      * `frame`, wrapped inside a running loop */
 	int            ain1, ain0;
 	bool           fn;
 	/* what happened, accumulated */
@@ -141,6 +144,7 @@ static void rig_init(rig_t *r)
 	st_ctl_reset(&r->ctl);
 	st_ladder_reset(&r->fxlad);
 	r->frame = 1000000u;
+	r->play = r->frame;
 	r->ain1 = A_IDLE;
 	r->ain0 = T_IDLE;
 	r->cp_cand = VOL_NONE;
@@ -291,6 +295,15 @@ static void pass(rig_t *r)
 		const uint32_t dt = fn_branch ? PASS_FN_MS : PASS_MS;
 
 		r->frame += 48u * dt;
+		r->play += 48u * dt;
+		if (r->co.loop_active && r->co.loop_end > r->co.loop_start) {
+			if (r->play < r->co.loop_start) {
+				r->play = r->co.loop_start;
+			}
+			while (r->play >= r->co.loop_end) {
+				r->play -= r->co.loop_end - r->co.loop_start;
+			}
+		}
 		r->now += dt;
 	}
 }
@@ -344,9 +357,15 @@ static void led_frame(const rig_t *r, st_led_frame_t *f)
 {
 	st_led_inputs_t in;
 
+	st_beat_timing_t timing;
+
 	memset(&in, 0, sizeof(in));
 	in.song_selected = true;
 	in.playing       = true;
+	/* the same beat main.c's led_service() derives: this song's tempo,
+	 * the published playhead */
+	(void)st_beat_timing_init(&timing, (uint32_t)((48000ull * 60u * 256u) / FPB), 0u, 48000u);
+	st_beat_pulse(&timing, r->play, &in.beat);
 	in.loop_state    = r->co.loop_active
 			   ? (r->co.loop_latched ? ST_LED_LOOP_LATCHED
 						 : ST_LED_LOOP_MOMENTARY)
@@ -356,7 +375,7 @@ static void led_frame(const rig_t *r, st_led_frame_t *f)
 	in.fx_target    = r->fxo.target_stem;
 	in.fx_momentary = r->fxo.momentary_mask;
 	in.fx_latched   = r->fxo.latch_mask;
-	in.fx_flash_on  = true;
+	in.reverse_mask = r->reversed;
 	st_led_mvp_decide(&in, f);
 }
 
@@ -387,12 +406,26 @@ static void case_engage_inside_a_latched_loop(void)
 	CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_FILTER)) != 0u,
 	      "Track 1 engages the filter (active=0x%x)", r.fxo.active_mask);
 	led_frame(&r, &led);
-	CHECK(led.level[ST_LED_TRACK_FIRST + ST_FX_FILTER] == ST_LED_MAX,
+	CHECK(led.level[ST_LED_TRACK_FIRST + ST_FX_FILTER] >= ST_LED_FX_FLOOR,
 	      "its Track LED is lit");
 	CHECK(led.level[ST_LED_SIDE_FIRST + r.fxo.target_stem] == ST_LED_MAX,
 	      "and the targeted stem's side LED");
-	for (i = 1; i < ST_LED_TRACK_COUNT; i++) {
-		CHECK(led.level[i] == 0u, "Track LED %u, not sounding, is dark", i + 1u);
+	{
+		/* st70: the loop is still running, so its chase is still drawn.
+		 * Every other Track LED is either dark (its effect is off) or
+		 * the one chase LED at full. */
+		unsigned chase = 0, stray = 0;
+
+		for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
+			if (led.level[i] == ST_LED_MAX) {
+				chase++;
+			} else if (i != ST_FX_FILTER && led.level[i] != 0u) {
+				stray++;
+			}
+		}
+		CHECK(chase == 1u, "the latched loop's chase LED is still there (%u at full)",
+		      chase);
+		CHECK(stray == 0u, "and no effect that is not sounding is lit (%u)", stray);
 	}
 	CHECK(r.solo_seen == 0u, "the held button never reached the solo handler (0x%x)",
 	      r.solo_seen);
@@ -1124,6 +1157,85 @@ static void case_overlay_entry_and_exit_touch_nothing(void)
 }
 
 /*
+ * THE LOOP CHASE THROUGH FX MODE. Two devices given the same loop; one of
+ * them also opens the overlay, holds and latches effects, and closes it
+ * again. At every control pass the chase LED must be the same LED on both.
+ */
+#define CHASE_PASSES 1500
+static void chase_run(bool with_fx, int8_t *chase, uint8_t *open_at, uint32_t *play_at)
+{
+	rig_t r;
+	st_led_frame_t led;
+	int i, k;
+
+	rig_init(&r);
+	latch_loop(&r);
+	for (i = 0; i < CHASE_PASSES; i++) {
+		if (with_fx) {
+			/* a scripted performance, none of it on the loop's controls */
+			if (i == 100)  r.ain1 = A_BOTH;          /* open */
+			if (i == 120)  r.ain1 = A_IDLE;
+			if (i == 200)  r.ain0 = T_2;             /* hold the echo */
+			if (i == 420)  r.ain0 = T_IDLE;
+			if (i == 500)  r.ain0 = T_13;            /* filter + distortion */
+			if (i == 530)  r.ain1 = A_VUP;           /* ...and their parameter */
+			if (i == 560)  r.ain1 = A_IDLE;
+			if (i == 700)  r.ain0 = T_IDLE;
+			if (i == 800)  r.ain1 = A_BOTH;          /* close */
+			if (i == 820)  r.ain1 = A_IDLE;
+			if (i == 1000) r.ain1 = A_BOTH;          /* open again */
+			if (i == 1020) r.ain1 = A_IDLE;
+			if (i == 1100) r.ain0 = T_4;
+			if (i == 1300) r.ain0 = T_IDLE;
+		}
+		pass(&r);
+		led_frame(&r, &led);
+		chase[i] = -1;
+		for (k = 0; k < 4; k++) {
+			if (led.level[k] == ST_LED_MAX) {
+				chase[i] = (chase[i] < 0) ? (int8_t)k : (int8_t)-2;
+			}
+		}
+		open_at[i] = r.fxo.fx_open ? 1u : 0u;
+		play_at[i] = r.play;
+	}
+}
+
+static void case_loop_chase_through_fx_mode(void)
+{
+	static int8_t  chase_a[CHASE_PASSES], chase_b[CHASE_PASSES];
+	static uint8_t open_a[CHASE_PASSES], open_b[CHASE_PASSES];
+	static uint32_t play_a[CHASE_PASSES], play_b[CHASE_PASSES];
+	int i, differ = 0, none = 0, multi = 0, open_passes = 0, steps = 0, first_bad = -1;
+
+	CASE("the loop chase with the overlay opened, used and closed over it: the same "
+	     "LED, on every pass, as a device that never opened it");
+	chase_run(false, chase_a, open_a, play_a);
+	chase_run(true, chase_b, open_b, play_b);
+	for (i = 0; i < CHASE_PASSES; i++) {
+		if (chase_a[i] != chase_b[i] || play_a[i] != play_b[i]) {
+			differ++;
+			if (first_bad < 0) first_bad = i;
+		}
+		if (chase_b[i] == -1) none++;
+		if (chase_b[i] == -2) multi++;
+		if (open_b[i]) open_passes++;
+		if (i > 0 && chase_a[i] != chase_a[i - 1]) steps++;
+	}
+	CHECK(open_passes > 600, "setup: the overlay was open for %d of %d passes", open_passes,
+	      CHASE_PASSES);
+	CHECK(steps >= 12, "setup: the chase stepped %d times (12 s of loop)", steps);
+	CHECK(differ == 0,
+	      "the chase LED and the playhead are identical on all %d passes (%d differ, "
+	      "first at pass %d: LED %d vs %d)", CHASE_PASSES, differ, first_bad,
+	      first_bad >= 0 ? chase_a[first_bad] : 0, first_bad >= 0 ? chase_b[first_bad] : 0);
+	CHECK(none == 0, "there is a chase LED on every pass, overlay open or shut (%d "
+	      "without)", none);
+	CHECK(multi == 0, "and exactly one LED is at full brightness: the effects' lights "
+	      "stay under it (%d passes with two)", multi);
+}
+
+/*
  * EVERY COMBINATION of the four layers -- pitch moved, a loop latched, a stem
  * reversed, an effect latched -- and from each one, every capability the
  * contract names is exercised and must still do its one thing.
@@ -1275,6 +1387,7 @@ int main(void)
 	case_one_tap_latches_two_reverse();
 	case_target_walk_in_a_loop();
 	case_overlay_entry_and_exit_touch_nothing();
+	case_loop_chase_through_fx_mode();
 	case_every_combination();
 
 	printf("\n");

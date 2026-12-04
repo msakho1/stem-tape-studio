@@ -18,6 +18,13 @@
     "an image), and hardware reported crackle and slow-down with distortion",
     "and echo on.",
     "",
+    "st70 adds worst_visual_per_frame: st_fx_visual(), the once-a-block read",
+    "of rack state the LEDs are drawn from. It is the whole of what the audio",
+    "thread pays for audio-reactive lights: its worst CALL divided by the",
+    "block's 256 frames. 1.34 in a local build of the rack (342 cycles a",
+    "block); the ratchet is 2. The kernels' own figures above are unchanged",
+    "-- st70 does not touch them.",
+    "",
     "What this is NOT: a measurement on the device, the cost of the rest of",
     "the audio block, or a statement that the total fits beside the streamer."
   ],
@@ -31,6 +38,7 @@
     "all_four": 262,
     "all_four_dirt_hardest": 350,
     "worst_block": 590,
-    "worst_prepare_per_frame": 6
+    "worst_prepare_per_frame": 6,
+    "worst_visual_per_frame": 2
   }
 }
