@@ -984,6 +984,31 @@ static void case_reverse_gesture(void)
 	      "43. with fn_tap_resolves_on_release, letting FUNCTION go reports the single tap "
 	      "at once (%d)", g_fn_tap_seen);
 
+	/* ---- 10. a Track pressed under FUNCTION is never a solo (st70) -----
+	 * Overlay shut, nothing claimed: until st70 each tap of this very
+	 * gesture soloed its stem for as long as the button was down. */
+	g_rev_seen = 0; g_solo_seen = 0u; g_fn_tap_seen = 0;
+	rig_init(&r, 0u);
+	trk_press(&r, 0, true, 4, 4);
+	trk_press(&r, 0, true, 4, 4);
+	CHECK(g_rev_seen == 1 && g_solo_seen == 0u,
+	      "44. FUNCTION + double-tap with nothing claimed: a reverse, and no solo on "
+	      "either tap (solo=0x%x)", g_solo_seen);
+	g_solo_seen = 0u;
+	trk_press(&r, 0, false, 4, 4);
+	CHECK(g_solo_seen == 0x1u, "45. the same button WITHOUT FUNCTION is still a solo (0x%x)",
+	      g_solo_seen);
+
+	/* ---- 11. a single tap superseded by another button is reported ---- */
+	g_rev_seen = 0; g_fn_tap_seen = 0; g_fn_tap_track = 0xFF;
+	rig_init(&r, 0u);
+	trk_press(&r, 0, true, 4, 4);
+	trk_press(&r, 1, true, 4, 4);
+	CHECK(g_fn_tap_seen == 1 && g_fn_tap_track == 0u && g_rev_seen == 0,
+	      "46. Track 1 then Track 2 under FUNCTION: Track 1's single tap is reported when "
+	      "Track 2's replaces it, and it is not a reverse (taps=%d track=%u)", g_fn_tap_seen,
+	      (unsigned)g_fn_tap_track);
+
 	(void)rev_count;
 }
 

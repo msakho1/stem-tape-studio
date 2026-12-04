@@ -368,7 +368,7 @@ parameter-bar timer, and 5 bytes of new control state. No buffer.
 | `test_reverse_compose_gate.c` | that pass driving the real transport, stream, mailbox, reverse; tape-encoded samples | 4 / 508 | 6, all red |
 | `test_led_compose_gate.c` | the real rack driving the real LED decision | 6 / 612 | 15 (with the matrix), all red |
 | `test_st_led_mvp.c` | the LED decision's own rules | 12 / 234 | |
-| `test_ctl.c`, `test_fx_ctl.c`, `test_vol_route_gate.c` | each module | 195 / 98 / 56 checks | 7 (vol route), all red |
+| `test_ctl.c`, `test_fx_ctl.c`, `test_vol_route_gate.c` | each module | 198 / 98 / 56 checks | 7 (vol route), all red |
 | wiring check | `main.c` calls the pass once, with the real readings, in order; publishes and unpacks the LED word; reverse light from the heads | J-6, K-1, K-4 | |
 | every st69 gate | retained | 47 host builds in CI | 29 (rack), all red |
 
