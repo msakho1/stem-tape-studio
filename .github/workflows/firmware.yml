@@ -1021,6 +1021,14 @@ jobs:
                f && /^[0-9a-f]+ </{exit}
                f && /sub[ \t]+sp,/{print "stem_audio_block frame: " $0; exit}' \
             audit/objdump-d.txt | tee -a audit/rs-cursor-stack.txt
+          # st69: the FX rack is now ONE out-of-line function called once per
+          # run from stem_render_run(), with its four stages inlined into
+          # it. Its frame sits on top of the two above whenever an effect
+          # is running, on the same 3072-byte audio stack.
+          awk '/<st_fx_process_block>:/{f=1; next}
+               f && /^[0-9a-f]+ </{exit}
+               f && /sub[ \t]+sp,/{print "st_fx_process_block frame: " $0; exit}' \
+            audit/objdump-d.txt | tee -a audit/rs-cursor-stack.txt
           {
             echo '### Resampler-cursor codegen'
             echo '```text'
