@@ -2726,7 +2726,7 @@ jobs:
         # forward stems under every sequence listed; it says nothing about
         # what the device sounds like.
         #
-        # THE MUTATIONS EDIT PRODUCTION SOURCE. Each of the 18 re-introduces
+        # THE MUTATIONS EDIT PRODUCTION SOURCE. Each of the 25 re-introduces
         # one defect st67 removed (root causes A..I) in st_transport.h,
         # st_stem_stream.c or st_stem_bufmbox.c, must still COMPILE, and must
         # turn the gate red for a behavioural reason. Their failure text is
@@ -2761,19 +2761,67 @@ jobs:
                    'a stall that moves nothing, then a clean restart' \
                    'never decodes that buffer' \
                    'no amplification in a pitched loop' \
-                   'soak: random pitch, loops, resizes, reverse, switches and storage faults'; do
+                   'soak: random pitch, loops, resizes, reverse, switches and storage faults' \
+                   'grouped cursor: bit-identical to walking each lane on its own' \
+                   'pitched reverse: every stem, the whole range' \
+                   'pitched reverse inside short and long loops, switching, and a starved lane' \
+                   'loop released while the wrap fade is running'; do
             grep -qF "$Q" audit/transport-gate.txt || {
               echo "::error::the transport gate no longer runs: $Q"; exit 1; }
           done
           python3 .github/scripts/stemtape_player_transport_mutations.py \
             audit/transport-mutations.md | tee audit/transport-mut.txt
-          grep -q 'All 18 mutations compile and turn the gate red' audit/transport-mutations.md
+          grep -q 'All 25 mutations compile and turn the gate red' audit/transport-mutations.md
           {
             echo '### Stem Tape shared-transport gate (st67)'
             echo '```text'
             cat audit/transport-gate.txt
             echo '```'
             cat audit/transport-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape VOLUME ROUTING -- master volume moves only when someone meant it (st68)
+        # st67 HARDWARE: raising the pitch, or resizing a loop, randomly
+        # lowered the volume. The pitch rocker and the Volume buttons share
+        # one resistor ladder, and every rocker-up or Vol+ edge sweeps through
+        # the Vol- band. Every consumer of that rail debounced it except the
+        # FX overlay, which read one sample of Vol- as a quick tap and fired a
+        # master-volume step down. And a Volume press under the loop's
+        # modifier was withheld from the loop for the overlay's chord window,
+        # then fired as master volume. src/st_vol_route.h now decides who a
+        # press belongs to; this gate links it with the real st_fx_ctl.c,
+        # st_ctl.c and st_loop.c and drives them with ADC edges that cross
+        # the Vol- band. Modelled: the ADC. Not here: audio.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_ctl.c \
+            firmware/stemtape_player/src/st_loop.c \
+            firmware/stemtape_player/src/st_ladder.c \
+            firmware/stemtape_player/tests/test_vol_route_gate.c \
+            -o audit/test_vol_route_gate -lm
+          ./audit/test_vol_route_gate | tee audit/vol-route-gate.txt
+          grep -q 'VOLUME ROUTE GATE PASSED' audit/vol-route-gate.txt
+          for Q in 'pitch: unity -> minimum -> back up, every edge shape; volume never moves' \
+                   'loop resize (PLAY held, momentary)' \
+                   'loop resize (FUNCTION held, latched)' \
+                   'stays the loop' \
+                   'deliberate master volume' \
+                   'the FX chord still opens the overlay'; do
+            grep -qF "$Q" audit/vol-route-gate.txt || {
+              echo "::error::the volume route gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_vol_route_mutations.py \
+            audit/vol-route-mutations.md | tee audit/vol-route-mut.txt
+          grep -q 'All 7 mutations compile and turn the gate red' audit/vol-route-mutations.md
+          {
+            echo '### Stem Tape volume routing (st68)'
+            echo '```text'
+            cat audit/vol-route-gate.txt
+            echo '```'
+            cat audit/vol-route-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stem Tape ROCKER SEMITONES -- the Tape Looper's own pitch grid, reused

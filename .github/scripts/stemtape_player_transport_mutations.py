@@ -10,7 +10,7 @@ gate links that source. A red mutant is therefore a statement about the code
 the firmware runs. Each mutation re-introduces one of the defects st67
 removed, so the mutant's failure text doubles as the "before" measurement.
 
-Two mutations (T-10, T-16) are compile-time switches in the gate instead: the
+Three mutations (T-10, T-16, T-20) are compile-time switches in the gate instead: the
 lines they stand for live in main.c (the reverse-release block and
 stem_render_run()), which only the ARM toolchain can compile. The wiring check
 (.github/scripts/stemtape_player_stem_playback_wiring_check.py, J-3 and J-4)
@@ -37,6 +37,7 @@ DEPS = [f"{SRC}/st_stem_stream.c", f"{SRC}/st_stem_bufmbox.c", f"{SRC}/st_pitch.
 XP = f"{SRC}/st_transport.h"
 STREAM = f"{SRC}/st_stem_stream.c"
 MBOX = f"{SRC}/st_stem_bufmbox.c"
+CUR = f"{SRC}/st_rs_cursor.h"
 
 # (name, file or None, old, new, extra cflags, why)
 MUTATIONS = [
@@ -157,6 +158,58 @@ MUTATIONS = [
      "\tst->song_frame += count;\n", [],
      "st_stream_advance_frames()'s own rule, in the one primitive that exists "
      "so the shared position does not obey it."),
+    # ---- st68: pitched reverse, and the release fade -----------------------
+    ("T-19 a reversed stem asks for needed - refill again (st67: one sector per read)", XP,
+     "\t\tif (!resident) {\n\t\t\treturn b * refill;\n\t\t}\n"
+     "\t\treturn (b > 0u) ? (b - 1u) * refill : 0u;\n",
+     "\t\t(void)b;\n\t\tif (!resident) {\n\t\t\treturn needed;\n\t\t}\n"
+     "\t\treturn (needed >= refill) ? needed - refill : 0u;\n", [],
+     "The st67 reverse request: every sector the reversed stem walks back into "
+     "costs a whole read, fixed overhead and all."),
+
+    ("T-20 one reversed stem takes all four lanes off the shared cursor (st67)", None,
+     "", "", ["-DTG_NO_GROUP"],
+     "The st67 render path, switched on in the gate's transcription of "
+     "stem_render_run() (wiring J-7 pins main.c itself)."),
+
+    ("T-21 the group predicate never finds a group", CUR,
+     "\t\tif (n >= 2u) {\n\t\t\t*lead_out = lead;\n",
+     "\t\tif (n >= 5u) {\n\t\t\t*lead_out = lead;\n", [],
+     "The production predicate refusing every group: the same as st67, from "
+     "the header side."),
+
+    ("T-22 the group predicate ignores the fraction", CUR,
+     "\t\t\t    src_avail[sp]      == src_avail[lead]      &&\n"
+     "\t\t\t    frac[sp]           == frac[lead]           &&\n"
+     "\t\t\t    prev_valid[sp]     == prev_valid[lead]) {\n"
+     "\t\t\t\tmask |= 1u << sp;\n",
+     "\t\t\t    src_avail[sp]      == src_avail[lead]      &&\n"
+     "\t\t\t    prev_valid[sp]     == prev_valid[lead] && frac != NULL) {\n"
+     "\t\t\t\tmask |= 1u << sp;\n", [],
+     "Lanes at different sub-sample phases rendered as one cursor."),
+
+    ("T-23 the group walk decodes the lead's bytes for every member", CUR,
+     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (pidx == idx[sp]) {\n"
+     "\t\t\t\t\tprev->stem_l[sp] = nxt->stem_l[sp];\n"
+     "\t\t\t\t\tprev->stem_r[sp] = nxt->stem_r[sp];\n"
+     "\t\t\t\t} else {\n\t\t\t\t\tst_pl_decode_stem_inline(grp[sp], pidx,\n",
+     "\t\t\t\tsp = (uint32_t)__builtin_ctz(m);\n\t\t\t\tif (pidx == idx[sp]) {\n"
+     "\t\t\t\t\tprev->stem_l[sp] = nxt->stem_l[sp];\n"
+     "\t\t\t\t\tprev->stem_r[sp] = nxt->stem_r[sp];\n"
+     "\t\t\t\t} else {\n\t\t\t\t\tst_pl_decode_stem_inline(grp[lead], pidx,\n", [],
+     "Sharing the walk is only legitimate because the audio stays per lane."),
+
+    ("T-24 the grouped fetch reads every lane at lane 0's index", CUR,
+     "\t\tst_pl_decode_stem_inline(grp[sp], idx[sp], &nxt->stem_l[sp], &nxt->stem_r[sp]);\n",
+     "\t\tst_pl_decode_stem_inline(grp[sp], idx[0], &nxt->stem_l[sp], &nxt->stem_r[sp]);\n",
+     [],
+     "A reversed lane rendered at the forward stems' position."),
+
+    ("T-25 an abandoned wrap's fade is left to run down to silence (st67)", XP,
+     "\t\t*pend = 0u;\n\t\tst_seam_cancel(seam);\n",
+     "\t\t*pend = 0u;\n\t\t(void)seam;\n", [],
+     "The release dip: a loop released inside the last fade of a lap fades to "
+     "zero gain with no wrap at the bottom."),
 ]
 
 

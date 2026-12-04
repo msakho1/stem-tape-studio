@@ -169,6 +169,8 @@ static struct {
 	bool       pin_enabled, pin_just_loaded;
 	int64_t    slow_us[NS];       /* this stem's reads are slow while > 0 */
 	uint32_t   reads, stale, claim_lost;
+	uint64_t   read_blocks;
+	uint32_t   reads_stem[NS];
 } ST;
 
 /* observations */
@@ -177,7 +179,7 @@ static struct {
 	uint64_t audible[NS];
 	uint32_t silent_blocks_now[NS], silent_blocks_max[NS];
 	uint32_t runs_this_block, runs_max;
-	uint32_t h_unity, h_locked, h_indep;
+	uint32_t h_unity, h_locked, h_group, h_indep;
 	uint64_t master_src;            /* source frames the master consumed */
 	uint64_t lap_src;               /* ... since the last wrap           */
 	uint32_t laps, laps_exact, lap_short_max, lap_long_max;
@@ -187,6 +189,8 @@ static struct {
 	uint32_t post_boundary;         /* rendered frames at/after loop end  */
 	uint32_t ring_violations;       /* rendered from a buffer not holding `needed` */
 	uint32_t sample_bad, cross_bad, idx_bad;
+	uint32_t rev_checked, rev_bad;     /* reversed-lane rendered samples */
+	uint32_t orphan_fade;             /* frames faded down with no wrap pending */
 	uint32_t rev_seeked_by_wrap;
 	uint32_t block_spread_max, block_frac_bad;
 } O;
@@ -297,6 +301,7 @@ static void streamer_finish(void)
 		const uint32_t rq = st_stem_mbox_producer_requested_sector(&MB[in->stem]);
 
 		ST.reads++;
+		ST.reads_stem[in->stem]++;
 		if (in->first + in->n <= rq || in->first >= rq + SLOTS) {
 			ST.stale++;
 		}
@@ -370,7 +375,16 @@ static bool streamer_start(void)
 		in->slot = slot;
 		in->n = n;
 		in->fail = (ST.blackout_us[stem] > 0);
-		in->remain_us = ST.read_us[stem];
+		/* WHAT A READ COSTS. st_planar.h's hardware fit, us = 650 +
+		 * 159 * blocks (four blocks a group), scaled by the 1.43 the
+		 * same capture measured between a bench read and one taken
+		 * during live playback. A 3-group read costs 3657 us, a 1-group
+		 * read 1839 -- half of which is the fixed cost a reversed stem
+		 * used to pay once per sector. read_us[] above the typical
+		 * figure (a slow-card episode) scales the whole read. */
+		in->remain_us = ((int64_t)(650 + 636 * (int64_t)n) * 143 / 100) *
+				(int64_t)ST.read_us[stem] / (int64_t)ST_LAT_READ_TYP_US;
+		ST.read_blocks += 4u * n;
 		return true;
 	}
 	return false;
@@ -460,11 +474,21 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 	}
 	const bool unity = (rate_q16 == ST_RS_ONE) && rs_all_aligned() && together;
 	const bool locked = !unity && st_rs_cursor_locked(fig, dirs, src_avail, frac, PV);
+	uint32_t g_lead = 0u;
+#ifdef TG_NO_GROUP
+	const uint32_t group = 0u;
+#else
+	const uint32_t group = (!unity && !locked)
+			       ? st_rs_cursor_group(fig, dirs, src_avail, frac, PV, &g_lead)
+			       : 0u;
+#endif
 
 	if (unity) {
 		O.h_unity++;
 	} else if (locked) {
 		O.h_locked++;
+	} else if (group != 0u) {
+		O.h_group++;
 	} else {
 		O.h_indep++;
 	}
@@ -484,8 +508,16 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 		} else {
 			st11_audio_frame_t nxt;
 
-			st_rs_cursor_index(fig, dirs, src_avail, cur, idx, locked);
-			st_rs_cursor_fetch(grp, idx, &nxt, locked);
+			if (group != 0u) {
+				st_rs_cursor_index_g(fig, dirs, src_avail, cur, idx, group, g_lead);
+			} else {
+				st_rs_cursor_index(fig, dirs, src_avail, cur, idx, locked);
+			}
+			if (group != 0u) {
+				st_rs_cursor_fetch_g(grp, idx, &nxt);
+			} else {
+				st_rs_cursor_fetch(grp, idx, &nxt, locked);
+			}
 			for (sp = 0; sp < NS; sp++) {
 				abs_idx[sp] = needed[sp] * FPS + idx[sp];
 			}
@@ -499,8 +531,13 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 				frame.stem_r[sp] = pr + (int32_t)(((int64_t)(nxt.stem_r[sp] - pr) *
 								    (int32_t)frac[sp]) >> 16);
 			}
-			st_rs_cursor_advance(grp, fig, dirs, src_avail, idx, &nxt, rate_q16, frac,
-					      cur, &PREV, locked);
+			if (group != 0u) {
+				st_rs_cursor_advance_g(grp, fig, dirs, src_avail, idx, &nxt, rate_q16,
+						       frac, cur, &PREV, group, g_lead);
+			} else {
+				st_rs_cursor_advance(grp, fig, dirs, src_avail, idx, &nxt, rate_q16,
+						     frac, cur, &PREV, locked);
+			}
 		}
 
 		/* ---- THE AUDIO, CHECKED. Every audible stem's R is its own
@@ -515,9 +552,31 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 
 			if (!st_xport_ordinary(&S[sp])) {
 				/* an independent lane answers only for its own bytes */
-				if (resident[sp] && !skip_edge && dirs[sp] < 0 &&
-				    frame.stem_r[sp] != tape_r(sp)) {
-					O.sample_bad++;
+				/* A REVERSED lane answers for its own bytes AND for
+				 * the frame it is on: travelling backward, the frame
+				 * behind the cursor is the one AFTER it in the song,
+				 * so its blend lies between tape(a) and tape(a+1) --
+				 * or up to two frames further on for the one output
+				 * frame a sector join forces (st_rs_cursor.h). */
+				if (resident[sp] && !skip_edge && dirs[sp] < 0) {
+					const int32_t lr = frame.stem_l[sp];
+					const int32_t lo = tape_l(a);
+					const uint32_t am = a % TAPE_MOD;
+
+					O.rev_checked++;
+					if (frame.stem_r[sp] != tape_r(sp) ||
+					    (am > 2u && am < TAPE_MOD - 4u &&
+					     (lr < lo || lr - lo > (unity ? 0 : 2)))) {
+						O.rev_bad++;
+						if (O.rev_bad <= 3u) {
+							printf("    rev lane %u: a=%u l=%d tape=%d r=%d "
+							       "rate=%u unity=%d locked=%d\n",
+							       (unsigned)sp, (unsigned)a, (int)lr,
+							       (int)lo, (int)frame.stem_r[sp],
+							       (unsigned)rate_q16, (int)unity,
+							       (int)locked);
+						}
+					}
 				}
 				continue;
 			}
@@ -552,6 +611,14 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 				O.cross_bad++;
 			}
 		}
+		/* A FADE STILL GOING DOWN WITH NO WRAP AT THE BOTTOM OF IT is
+		 * an attenuation nobody asked for (the st67 release dip). The
+		 * one frame at the very bottom, just after the jump, is the
+		 * join itself and is not counted. */
+		if (SEAM.phase == ST_SEAM_DOWN && SEAM.step < ST_SEAM_FRAMES &&
+		    JUMP_PEND == 0u) {
+			O.orphan_fade++;
+		}
 		st_seam_tick(&SEAM);
 	}
 	O.out_frames += n;
@@ -565,7 +632,11 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 		}
 		return;
 	}
-	st_rs_cursor_finish(frac, cur, src_avail, FRAC, used_out, locked);
+	if (group != 0u) {
+		st_rs_cursor_finish_g(frac, cur, src_avail, FRAC, used_out, group, g_lead);
+	} else {
+		st_rs_cursor_finish(frac, cur, src_avail, FRAC, used_out, locked);
+	}
 	for (sp = 0; sp < NS; sp++) {
 		SETTLE[sp] = (SETTLE[sp] > used_out[sp]) ? SETTLE[sp] - used_out[sp] : 0u;
 	}
@@ -599,9 +670,7 @@ static void audio_block(void)
 	for (k = 0; k < NS; k++) {
 		block_resident[k] = true;
 	}
-	if (JUMP_PEND == JUMP_WRAP && !C.loop_active) {
-		JUMP_PEND = 0u;
-	}
+	st_xport_wrap_abandon(&JUMP_PEND, JUMP_WRAP, C.loop_active, &SEAM);
 	if (C.at_rest && rate_q16 == ST_RS_ONE && !rs_all_aligned()) {
 		rs_drop();
 	}
@@ -961,6 +1030,10 @@ static void check_invariants(const char *what)
 	      "hold the needed group", what, (unsigned)O.ring_violations);
 	CHECK(O.post_boundary == 0u, "%s: %u frames rendered at or past the loop end", what,
 	      (unsigned)O.post_boundary);
+	CHECK(O.rev_bad == 0u, "%s: %u rendered samples of a REVERSED stem were not the tape at "
+	      "its cursor", what, (unsigned)O.rev_bad);
+	CHECK(O.orphan_fade == 0u, "%s: %u output frames faded down with no wrap pending", what,
+	      (unsigned)O.orphan_fade);
 	CHECK(O.rev_seeked_by_wrap == 0u, "%s: the loop wrap moved a reversed stem %u time(s)",
 	      what, (unsigned)O.rev_seeked_by_wrap);
 	/* Every boundary in a block (sector end, arming frame, loop end, a
@@ -1513,6 +1586,334 @@ static void test_asymmetric_starvation(void)
 	}
 }
 
+/* ------------------------------------------------------- st68: pitch x reverse */
+
+/* THE GROUPED CURSOR IS THE PER-LANE WALK, bit for bit -- the production
+ * helpers against each other, on constructed specs: three forward lanes that
+ * are provably one cursor and one reversed lane, and specs where one forward
+ * lane differs in exactly one of the five conditions (which the predicate must
+ * then leave out of the group). */
+typedef struct {
+	uint32_t fig[NS], avail[NS], frac[NS];
+	int8_t   dirs[NS];
+	bool     pv[NS];
+	uint32_t rate, n;
+} cspec_t;
+
+typedef struct {
+	uint32_t hash, frac_io[NS], used[NS];
+	int32_t  pl[NS], pr[NS];
+} cres_t;
+
+static uint8_t CG[NS][ST_PL_GROUP_BYTES];
+
+static void cursor_walk(const cspec_t *c, bool grouped, cres_t *out, uint32_t *mask_out)
+{
+	const uint8_t *grp[NS];
+	uint32_t frac[NS], cur[NS], idx[NS], sp, k, lead = 0u, mask = 0u;
+	bool pv[NS];
+	st11_audio_frame_t prev;
+
+	memset(out, 0, sizeof(*out));
+	out->hash = 2166136261u;
+	for (sp = 0; sp < NS; sp++) {
+		grp[sp] = CG[sp];
+		frac[sp] = c->frac[sp];
+		cur[sp] = 0u;
+		pv[sp] = c->pv[sp];
+		prev.stem_l[sp] = 30001;
+		prev.stem_r[sp] = -30001;
+	}
+	if (grouped) {
+		mask = st_rs_cursor_group(c->fig, c->dirs, c->avail, frac, pv, &lead);
+	}
+	*mask_out = mask;
+	for (k = 0; k < c->n; k++) {
+		st11_audio_frame_t nxt, fr;
+
+		if (mask) {
+			st_rs_cursor_index_g(c->fig, c->dirs, c->avail, cur, idx, mask, lead);
+		} else {
+			st_rs_cursor_index(c->fig, c->dirs, c->avail, cur, idx, false);
+		}
+		if (mask) {
+			st_rs_cursor_fetch_g(grp, idx, &nxt);
+		} else {
+			st_rs_cursor_fetch(grp, idx, &nxt, false);
+		}
+		st_rs_cursor_prime(&nxt, &prev, pv, false);
+		for (sp = 0; sp < NS; sp++) {
+			fr.stem_l[sp] = prev.stem_l[sp] +
+				(int32_t)(((int64_t)(nxt.stem_l[sp] - prev.stem_l[sp]) *
+					    (int32_t)frac[sp]) >> 16);
+			fr.stem_r[sp] = prev.stem_r[sp] +
+				(int32_t)(((int64_t)(nxt.stem_r[sp] - prev.stem_r[sp]) *
+					    (int32_t)frac[sp]) >> 16);
+			out->hash = (out->hash ^ (uint32_t)fr.stem_l[sp]) * 16777619u;
+			out->hash = (out->hash ^ (uint32_t)fr.stem_r[sp]) * 16777619u;
+			out->hash = (out->hash ^ cur[sp]) * 16777619u;
+		}
+		if (mask) {
+			st_rs_cursor_advance_g(grp, c->fig, c->dirs, c->avail, idx, &nxt, c->rate,
+					       frac, cur, &prev, mask, lead);
+		} else {
+			st_rs_cursor_advance(grp, c->fig, c->dirs, c->avail, idx, &nxt, c->rate,
+					     frac, cur, &prev, false);
+		}
+	}
+	if (mask) {
+		st_rs_cursor_finish_g(frac, cur, c->avail, out->frac_io, out->used, mask, lead);
+	} else {
+		st_rs_cursor_finish(frac, cur, c->avail, out->frac_io, out->used, false);
+	}
+	for (sp = 0; sp < NS; sp++) {
+		out->pl[sp] = prev.stem_l[sp];
+		out->pr[sp] = prev.stem_r[sp];
+	}
+}
+
+static void test_grouped_cursor_is_per_lane(void)
+{
+	uint32_t seed = 0x5eed68u, i, sp, grouped = 0u, refused = 0u, bad = 0u, left_out = 0u;
+
+	CASE("grouped cursor: bit-identical to walking each lane on its own (production helpers)");
+	for (sp = 0; sp < NS; sp++) {
+		uint32_t f;
+
+		for (f = 0; f < FPS; f++) {
+			const uint32_t w = ((uint32_t)(uint16_t)(int16_t)((f * 331u + sp * 977u) %
+									    60000u - 30000)) |
+					   ((uint32_t)(uint16_t)(int16_t)((f * 811u + sp * 59u) %
+									    60000u - 30000) << 16);
+			memcpy(CG[sp] + st_pl_frame_off(f), &w, sizeof(w));
+		}
+	}
+	for (i = 0; i < 60000u; i++) {
+		cspec_t c;
+		cres_t a, b;
+		uint32_t ma, mb, rev, fig, avail, frac, lane_off, what;
+		int half;
+
+		seed = seed * 1664525u + 1013904223u;
+		half = ST_PITCH_MIN_HALF + (int)((seed >> 8) % (uint32_t)(ST_PITCH_MAX_HALF -
+								      ST_PITCH_MIN_HALF + 1));
+		c.rate = (seed & 0x80000000u) ? rate_for_half(half) : ST_RS_ONE;
+		fig = (seed >> 3) % FPS;
+		seed = seed * 1664525u + 1013904223u;
+		avail = 1u + (seed >> 7) % (FPS - fig);
+		frac = (seed & 1u) ? 0u : (seed >> 11) & 0xFFFFu;
+		rev = (seed >> 20) % (NS + 1u);             /* NS = none reversed */
+		for (sp = 0; sp < NS; sp++) {
+			c.fig[sp] = fig;
+			c.avail[sp] = avail;
+			c.frac[sp] = frac;
+			c.dirs[sp] = 1;
+			c.pv[sp] = (seed >> 25) & 1u;
+		}
+		if (rev < NS) {
+			c.dirs[rev] = -1;
+			c.fig[rev] = (seed >> 9) % FPS;
+			c.avail[rev] = c.fig[rev] + 1u;
+			c.frac[rev] = (seed >> 13) & 0xFFFFu;
+			c.pv[rev] = (seed >> 26) & 1u;
+		}
+		/* one in three: make one forward lane differ in exactly one
+		 * of the five conditions */
+		seed = seed * 1664525u + 1013904223u;
+		if ((seed >> 4) % 3u == 0u) {
+			lane_off = (seed >> 6) % NS;
+			if (lane_off == rev) {
+				lane_off = (lane_off + 1u) % NS;
+			}
+			what = (seed >> 10) % 4u;
+			if (what == 0u) {
+				c.fig[lane_off] = (c.fig[lane_off] + 1u) % FPS;
+				if (c.avail[lane_off] > FPS - c.fig[lane_off]) {
+					c.avail[lane_off] = FPS - c.fig[lane_off];
+				}
+			} else if (what == 1u) {
+				c.avail[lane_off] = (c.avail[lane_off] > 1u) ? c.avail[lane_off] - 1u : 2u;
+				if (c.avail[lane_off] > FPS - c.fig[lane_off]) {
+					c.avail[lane_off] = 1u;
+				}
+			} else if (what == 2u) {
+				c.frac[lane_off] = (c.frac[lane_off] + 1u) & 0xFFFFu;
+			} else {
+				c.pv[lane_off] = !c.pv[lane_off];
+			}
+		}
+		/* one in eight: every forward lane on its own fraction, so no
+		 * two lanes are one cursor and the predicate must refuse */
+		if ((seed >> 27) % 8u == 0u) {
+			for (sp = 0; sp < NS; sp++) {
+				c.frac[sp] = (c.frac[sp] + sp * 977u) & 0xFFFFu;
+			}
+		}
+		c.n = 1u + (seed >> 18) % 256u;
+		cursor_walk(&c, true, &a, &ma);
+		cursor_walk(&c, false, &b, &mb);
+		if (ma != 0u) {
+			grouped++;
+			for (sp = 0; sp < NS; sp++) {
+				if (c.dirs[sp] > 0 && !(ma & (1u << sp))) {
+					left_out++;
+					break;
+				}
+			}
+		} else {
+			refused++;
+		}
+		if (a.hash != b.hash || memcmp(a.frac_io, b.frac_io, sizeof(a.frac_io)) != 0 ||
+		    memcmp(a.used, b.used, sizeof(a.used)) != 0 ||
+		    memcmp(a.pl, b.pl, sizeof(a.pl)) != 0 || memcmp(a.pr, b.pr, sizeof(a.pr)) != 0) {
+			if (bad++ < 3u) {
+				printf("    spec %u: grouped (mask %x) != per-lane\n", (unsigned)i,
+				       (unsigned)ma);
+			}
+		}
+	}
+	CHECK(bad == 0u, "%u of 60000 specs: the grouped walk differed from the per-lane walk",
+	      (unsigned)bad);
+	CHECK(grouped > 20000u && refused > 3000u && left_out > 10000u, "the sweep did not "
+	      "exercise every side (%u grouped, %u with a forward lane left out, %u refused)",
+	      (unsigned)grouped, (unsigned)left_out, (unsigned)refused);
+	printf("    %u grouped (%u leaving a forward lane out), %u refused, 0 differences\n",
+	       (unsigned)grouped, (unsigned)left_out, (unsigned)refused);
+}
+
+static void test_pitched_reverse(void)
+{
+	static const int halves[] = { -24, -12, -5, -1, 0, 1, 3, 5 };
+	uint32_t h, k;
+
+	CASE("pitched reverse: every stem, the whole range -- samples, sync, cursor sharing, reads");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		for (k = 0; k < NS; k++) {
+			char what[48];
+			uint32_t p0, p1, rd0, g0, i0, sectors, rev_reads;
+
+			snprintf(what, sizeof(what), "rev stem %u half=%d", (unsigned)k, halves[h]);
+			machine_init(3000000u);
+			set_rate(rate_for_half(halves[h]));
+			step(300u);
+			C.reverse_req = k + 1u;
+			step(2u);
+			p0 = S[k].song_frame;
+			rd0 = ST.reads_stem[k];
+			g0 = O.h_group;
+			i0 = O.h_indep;
+			step(600u);
+			p1 = S[k].song_frame;
+			CHECK(S[k].reverse && p1 < p0, "%s: did not run backwards", what);
+			check_invariants(what);
+			CHECK(O.rev_checked > 10000u, "%s: the reversed lane was barely rendered (%u)",
+			      what, (unsigned)O.rev_checked);
+			/* THE FORWARD STEMS STAY ONE CURSOR */
+			CHECK(O.h_indep - i0 <= 2u, "%s: %u runs walked all four lanes on their own "
+			      "(want the forward group shared)", what, (unsigned)(O.h_indep - i0));
+			CHECK(O.h_group - g0 > 100u, "%s: the grouped path was not used (%u runs)", what,
+			      (unsigned)(O.h_group - g0));
+			/* AND THE REVERSED STEM READS WHOLE BATCHES */
+			sectors = (p0 - p1) / FPS + 1u;
+			rev_reads = ST.reads_stem[k] - rd0;
+			CHECK(rev_reads <= sectors / REFILL + 3u, "%s: %u reads for %u sectors walked "
+			      "back (want about one per %u)", what, (unsigned)rev_reads,
+			      (unsigned)sectors, (unsigned)REFILL);
+			CHECK(O.stalled_blocks <= 3u, "%s: %llu stalled blocks", what,
+			      (unsigned long long)O.stalled_blocks);
+			/* release: integer AND fraction back on the master */
+			C.reverse_req = k + 1u;
+			step(1u);
+			CHECK(!S[k].reverse && S[k].song_frame == S[TRANSPORT].song_frame &&
+			      FRAC[k] == FRAC[TRANSPORT], "%s: release did not rejoin frame and "
+			      "fraction", what);
+			step(100u);
+			check_invariants(what);
+			check_all_audible(what);
+		}
+	}
+
+	CASE("pitched reverse inside short and long loops, switching, and a starved lane");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		static const uint32_t lens[] = { 1800u, 9000u, 60000u };
+		uint32_t l;
+
+		for (l = 0; l < 3u; l++) {
+			char what[64];
+			uint32_t guard = 0u;
+
+			snprintf(what, sizeof(what), "loop len %u half=%d", (unsigned)lens[l],
+				 halves[h]);
+			machine_init(3000000u);
+			set_rate(rate_for_half(halves[h]));
+			step(200u);
+			loop_on(master() + 1000u, master() + 1000u + lens[l]);
+			while (D.wraps < 2u && guard++ < 30000u) {
+				step(1u);
+			}
+			C.reverse_req = 2u;                   /* bass reversed */
+			step(150u);
+			C.reverse_req = 4u;                   /* switch to instrument */
+			step(150u);
+			CHECK(!S[1].reverse && S[3].reverse, "%s: switch did not take", what);
+			CHECK(S[1].song_frame == master(), "%s: outgoing stem not on the master",
+			      what);
+			ST.blackout_us[3] = 60000;            /* the reversed lane starves */
+			step(80u);
+			ST.blackout_us[0] = 60000;            /* then the master does */
+			step(120u);
+			CHECK(S[3].song_frame >= C.lp_lo && S[3].song_frame < C.lp_hi,
+			      "%s: reversed lane left the loop", what);
+			check_invariants(what);
+			C.reverse_req = 4u;
+			step(1u);
+			CHECK(S[3].song_frame == master() && FRAC[3] == FRAC[TRANSPORT],
+			      "%s: release inside the loop did not rejoin frame and fraction", what);
+			step(200u);
+			check_invariants(what);
+			check_all_audible(what);
+			loop_off();
+			step(100u);
+			CHECK(SEAM.phase == ST_SEAM_IDLE, "%s: the seam had not recovered after "
+			      "release", what);
+		}
+	}
+}
+
+/* A RELEASE INSIDE THE LAST FADE OF A LAP. The wrap is armed and the gain is
+ * on its way down; the loop goes away. The fade must turn round, not finish. */
+static void test_release_during_armed_fade(void)
+{
+	static const int halves[] = { -12, 0, 5 };
+	uint32_t h, off;
+
+	CASE("loop released while the wrap fade is running: the gain comes back, it does not dip");
+	for (h = 0; h < 3u; h++) {
+		for (off = 0; off < 6u; off++) {
+			uint32_t guard = 0u, i;
+			char what[48];
+
+			snprintf(what, sizeof(what), "armed release half=%d off=%u", halves[h],
+				 (unsigned)off);
+			machine_init(900000u);
+			set_rate(rate_for_half(halves[h]));
+			step(200u);
+			loop_on(master() + 900u, master() + 900u + 4000u + off * 37u);
+			while (JUMP_PEND == 0u && guard++ < 4000u) {
+				step(1u);
+			}
+			CHECK(JUMP_PEND != 0u, "%s: never armed", what);
+			loop_off();
+			for (i = 0; i < 4u; i++) {
+				step(1u);
+			}
+			check_invariants(what);
+			CHECK(SEAM.phase == ST_SEAM_IDLE && st_seam_gain(&SEAM) == ST_SEAM_GAIN_UNITY,
+			      "%s: gain not back to unity", what);
+		}
+	}
+}
+
 /* ROOT CAUSE G, CONSTRUCTED: a head turns round and re-enters the sector
  * behind it while the producer is rewriting that very slot. */
 static void test_reentry_during_refill(void)
@@ -1671,6 +2072,9 @@ int main(void)
 	test_lone_seek_onto_held_slot();
 	test_asymmetric_starvation();
 	test_reentry_during_refill();
+	test_grouped_cursor_is_per_lane();
+	test_pitched_reverse();
+	test_release_during_armed_fade();
 	test_storage_demand();
 	test_soak();
 
