@@ -418,3 +418,38 @@ unless stated.
 * **The parameter gesture is new** and has not been felt on the device.
 * **Overload is not proven fixed.** The model says the rack costs under half
   what it did; only §8A says whether that is enough.
+
+## 10. st69 hardware result — a validated FX DSP checkpoint
+
+**st69 (`3f00538`, 126,128 bytes, SHA-256
+`f8b51ff42864883196eca1bed91df8334447daf5da3fdf956fd62a6c4cb7b7cd`) passed
+hardware testing for FX performance and sound. It is a recoverable,
+hardware-validated FX DSP checkpoint. It is NOT composition-validated.**
+
+Confirmed on the device:
+
+* Performance — distortion for 20 s, echo for 20 s, both together, all four
+  together, and all four at +2 semitones: no crackle, no slow-down, no
+  disappearing stem. §1A's overload question is answered: the rack fits.
+* Filter — a smooth audible sweep over the full range; clean engage and
+  release.
+* Echo — the source stays audible; repeats are musical and in time; the
+  parameter works; the tail fades naturally after release.
+* Distortion — intentional distortion, not static; expressive drive; no
+  excessive level change; stable at maximum drive.
+* Stutter — repeats real fragments; the subdivisions work; clean; release
+  returns to the current position. Mono capture is acceptable.
+* Transport regression — ordinary playback in sync, full-range pitch,
+  pitched loops, loop release keeping the position, power controls.
+
+Found on the device, and the subject of st70 (`docs/stem-tape-composition.md`):
+
+* FX could not be engaged in ordinary playback without first latching a
+  loop.
+* A reverse double-press in FX mode made the LED above the button flash and
+  did not reverse the stem.
+* The loop animation disappears in FX mode; the LEDs show one mode at a
+  time.
+
+Recoverable checkpoints: st69 `3f00538` (FX DSP, hardware-validated), st68
+`a4901aa` (transport, hardware-confirmed 24/24), st67 `b221d61`.
