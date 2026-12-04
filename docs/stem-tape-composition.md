@@ -338,16 +338,26 @@ and st70 rack sources are built identically.
 
 The LEDs cost the audio thread one call per block.
 
-| | st69 | st70 |
-|---|---|---|
-| `st_fx_process_block`, all four (image, modelled) | 242.2 cyc/frame | see CI row below |
-| `st_fx_visual` | — | see CI row below |
-| per-sample LED work | none | none |
-| new audio buffers | — | none |
-| storage reads, ADC conversions per pass | — | unchanged |
+Candidate: **st70, `0731bad`**, CI run 47448946807, all four jobs green.
+128,060 bytes, SHA-256
+`8512f46e3616cb829fb5ca46e784948bb693f10034eb81c386b8287ed0e0d2b7`.
 
-CI figures for the st70 image are in the delivery report (they are produced
-by the workflow from the linked ELF, not hand-entered here).
+| From the linked image | st69 (`3f00538`) | st70 (`0731bad`) |
+|---|---:|---:|
+| Rack, all four (modelled cyc/frame) | 242.2 | 242.2 |
+| Rack, all four, distortion hardest | 322.2 | 322.2 |
+| Rack, worst single block | 541.8 | 541.8 |
+| filter / echo / distortion / stutter | 46.4 / 65.2 / 118.6 / 12.6 | 46.4 / 65.2 / 118.6 / 12.6 |
+| `st_fx_visual` (the LEDs' whole audio-thread cost) | — | 342 cycles per block = 1.34 per frame, 0.10 % of the core |
+| FLASH | 126,128 B | 128,060 B (+1,932) |
+| RAM used / free (linker) | 224,350 / 37,794 | 224,350 / 37,794 |
+| Above the 32,768 B floor | 5,026 B | 5,026 B |
+| Stack frames: render run / audio block / rack | 236 / 332 / 100 | 228 / 332 / 100 |
+
+The cycle figures are a model priced from the linked ELF, not a measurement
+on the device. The linker's RAM figure did not move: the few tens of bytes of
+new state fit inside existing section alignment. No per-sample LED work, no
+new audio buffer, no added storage read or ADC conversion.
 
 What the audio thread gained: `st_fx_visual()` (11 loads, 3 CLZ, a short
 loop of 8 delay-line taps), one atomic store for its word, one for the
