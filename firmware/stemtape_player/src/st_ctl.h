@@ -253,6 +253,7 @@ typedef struct {
 	int8_t   rev_tap_trk;      /* -1 = no first tap pending */
 	uint32_t rev_tap_ms;
 	bool     rev_fn_held;
+	uint8_t  fn_trk;           /* st70: Track bits pressed under FUNCTION -- never a solo */
 
 	bool     seeded;
 } st_ctl_t;

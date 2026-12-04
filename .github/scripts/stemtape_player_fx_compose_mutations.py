@@ -4,9 +4,9 @@ stemtape_player_fx_compose_mutations.py -- prove tests/test_fx_compose_gate.c
 goes red when FX / loop / volume composition is broken, one way at a time
 (st69).
 
-Each mutation edits PRODUCTION SOURCE (src/st_fx_ctl.c, src/st_led_mvp.c) --
-except FC-9 and FC-10, compile-time switches for the two inputs main.c feeds
-the overlay, which the wiring check (K-1) pins. Every mutant must COMPILE and
+Each mutation edits PRODUCTION SOURCE (src/st_fx_ctl.c, src/st_ctl.c,
+src/st_ctl_pass.h, src/st_led_mvp.c) -- except FC-21, a compile-time switch
+for one line of main.c's FUNCTION branch, which the wiring check (K-1) pins. Every mutant must COMPILE and
 fail for a behavioural reason; one that does not build proves nothing and is
 a hole.
 
@@ -85,6 +85,61 @@ MUTATIONS = [
      "\t\t} else if (now_down) {\n", [],
      "A held effect also solos its stem."),
 
+    ("FC-13 reverse is detected on the mask the overlay has claimed from (st69)", CTL,
+     "\t\tconst uint8_t trk = st_ladder_mask(&c->ladder);\n",
+     "\t\tconst uint8_t trk = out->track_mask;\n", [],
+     "THE st69 HARDWARE DEFECT: with the overlay open, FUNCTION + a double tap "
+     "reverses nothing."),
+
+    ("FC-14 the latch toggles on the FUNCTION press edge (st69)", FXC,
+     "\t\t\t\ts->fn_press |= bit;\n",
+     "\t\t\t\ts->latch ^= bit;\n\t\t\t\ts->fn_press |= bit;\n", [],
+     "The other half of it: a reverse double-tap in FX mode toggles that "
+     "button's effect (the flashing light)."),
+
+    ("FC-15 a Track pressed under FUNCTION solos its stem (st68)", CTL,
+     "\t\tout->track_mask &= (uint8_t)~c->fn_trk;\n", "", [],
+     "Each tap of a reverse double-tap cuts the other three stems out."),
+
+    ("FC-16 a single tap superseded by another button is dropped", CTL,
+     "\t\t\t\t\tif (c->rev_tap_trk >= 0) {\n\t\t\t\t\t\tout->fn_tap = true;\n",
+     "\t\t\t\t\tif (c->rev_tap_trk >= 99) {\n\t\t\t\t\t\tout->fn_tap = true;\n", [],
+     "Track 1 then Track 2 under one FUNCTION hold latches only the second."),
+
+    ("FC-17 a latch tap waits out the double-tap window after FUNCTION is lifted", PASS,
+     "\tci.fn_tap_resolves_on_release = p->fxo->fx_open;\n", "", [],
+     "A latch lands 450 ms after the tap instead of when FUNCTION is released."),
+
+    ("FC-18 the dispatcher's single-tap verdict does not reach the overlay", PASS,
+     "\tfi.fn_tap_mask      = fn_tap;\n", "\tfi.fn_tap_mask      = (uint8_t)(fn_tap & 0u);\n", [],
+     "Nothing can be latched at all."),
+
+    ("FC-19 a rocker press the overlay took is not consumed", PASS,
+     "\tif (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed ||\n\t    p->fxo->rocker_consumed) {\n",
+     "\tif (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed) {\n", [],
+     "A target walk is also a loop chop in the FUNCTION branch, and a pitch "
+     "step if FUNCTION is lifted first."),
+
+    ("FC-20 the rocker's target walk is not held to its release", FXC,
+     "\t\ttarget_walk(s, out, ru);\n\t\ts->rocker_hold = true;\n",
+     "\t\ttarget_walk(s, out, ru);\n\t\ts->rocker_hold = false;\n", [],
+     "Same leak, from the overlay's side."),
+
+    ("FC-21 a FUNCTION press the overlay used is not spent in main.c's branch", None, "", "",
+     ["-DFXC_FN_NOT_SPENT"],
+     "A quick FUNCTION + chord or FUNCTION + rocker is also a tap-tempo tap "
+     "(the wiring check, K-1, pins the main.c line)."),
+
+    ("FC-22 the rocker's target walk defers to a loop", FXC,
+     "\tif (here && ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {\n",
+     "\tif (here && !in->loop_owns_volume &&\n\t    ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {\n", [],
+     "st69's limitation: with a loop running the FX target cannot be moved."),
+
+    ("FC-23 the rocker does not reach the overlay", PASS,
+     "\tfi.rocker_up_down   = (st_vdeb == VOL_TEMPO_UP);\n\tfi.rocker_down_down = (st_vdeb == VOL_TEMPO_DOWN);\n",
+     "", [],
+     "FUNCTION + rocker walks nothing."),
+
     ("FC-12 the LED frame ignores the overlay", LED,
      "\tif (in->fx_open) {\n\t\tdecide_fx(in, out);\n",
      "\tif (in->fx_open && in->loop_state == ST_LED_LOOP_NONE) {\n\t\tdecide_fx(in, out);\n", [],
@@ -117,7 +172,7 @@ def build_and_run(root: str, cflags: list[str]) -> tuple[str, str]:
 
 def main() -> int:
     root = os.getcwd()
-    for path in (FXC, LED, GATE):
+    for path in (FXC, LED, CTL, PASS, GATE):
         if not os.path.exists(os.path.join(root, path)):
             print(f"FATAL: {path} not found (run from the repository root)", file=sys.stderr)
             return 1

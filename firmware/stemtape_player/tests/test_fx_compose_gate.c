@@ -110,8 +110,20 @@ typedef struct {
 	int            master_steps, master_events;
 	int            resizes, loop_enters, loop_latches, loop_exits;
 	int            play_taps, reverse_toggles;
-	uint8_t        reversed;     /* the toggles, applied: bit k = stem k reversed */
+	uint8_t        reversed;     /* the toggles, applied as the audio thread
+				      * applies them: at most one stem reversed */
 	int            fn_taps;
+	/* main.c's FUNCTION branch, the part a gesture could leak into */
+	bool           fnb_open;     /* press_start >= 0 */
+	uint32_t       fnb_start;
+	bool           combo_seen;
+	int            bj_cand, bj_cnt;
+	enum vol_btn   cp_cand;
+	int            cp_cnt;
+	int            legacy_chops;      /* loop-chop commits (FUNCTION + Vol/rocker) */
+	int            legacy_tap_tempo;  /* FUNCTION releases read as a tap-tempo tap */
+	int            legacy_bank_jumps; /* FUNCTION + Track bank commits (inert with a
+					   * stem song: no storage, no audio) */
 	int            pitch_up, pitch_down;
 	int            opens, closes, target_changes;
 	int            macro_steps[ST_FX_COUNT];
@@ -131,6 +143,7 @@ static void rig_init(rig_t *r)
 	r->frame = 1000000u;
 	r->ain1 = A_IDLE;
 	r->ain0 = T_IDLE;
+	r->cp_cand = VOL_NONE;
 }
 
 /* ONE control pass: the production one. */
@@ -167,8 +180,13 @@ static void pass(rig_t *r)
 	if (r->co.play_tap)       r->play_taps++;
 	if (r->co.fn_tap)         r->fn_taps++;
 	if (r->co.reverse_toggle) {
+		const uint8_t bit = (uint8_t)(1u << (r->co.reverse_track & 3u));
+
+		/* stem_audio_block(): a toggle on a forward stem reverses it
+		 * and returns any other to the master; on the reversed stem it
+		 * releases it. */
 		r->reverse_toggles++;
-		r->reversed ^= (uint8_t)(1u << (r->co.reverse_track & 3u));
+		r->reversed = (r->reversed & bit) ? 0u : bit;
 	}
 	r->solo_seen |= r->co.track_mask;
 
@@ -188,6 +206,63 @@ static void pass(rig_t *r)
 	 * pass before master volume and the rocker are serviced at all, and
 	 * sleeps 25 ms. */
 	fn_branch = r->fn && !r->co.function_consumed;
+	if (fn_branch) {
+		/* TRANSCRIBED from main.c's FUNCTION branch: only its commit
+		 * counters and the flag that spends the press. */
+		if (!r->fnb_open) {
+			r->fnb_open = true;
+			r->fnb_start = r->now;
+		}
+#ifndef FXC_FN_NOT_SPENT
+		if (r->fxo.function_consumed) {
+			r->combo_seen = true;          /* st70 */
+		}
+#endif
+		if (r->ain0 > 1600) {
+			r->combo_seen = true;          /* FUNCTION + PLAY */
+		} else if (r->ain0 >= 110 && r->ain0 < 1500) {
+			if (r->ain0 == r->bj_cand) {
+				r->bj_cnt++;
+			} else {
+				r->bj_cand = r->ain0;
+				r->bj_cnt = 1;
+			}
+			if (r->bj_cnt == 3) {
+				r->combo_seen = true;
+				r->legacy_bank_jumps++;
+			}
+		} else {
+			r->bj_cand = 0;
+			r->bj_cnt = 0;
+			if (st_vraw == VOL_BOTH || st_vraw == VOL_NONE) {
+				r->cp_cand = VOL_NONE;
+				r->cp_cnt = 0;
+			} else {
+				if (st_vraw == r->cp_cand) {
+					r->cp_cnt++;
+				} else {
+					r->cp_cand = st_vraw;
+					r->cp_cnt = 1;
+				}
+				if (r->cp_cnt == 3) {
+					r->combo_seen = true;
+					r->legacy_chops++;
+				}
+			}
+		}
+	} else if (r->fnb_open) {
+		/* "just released" -- which main.c also reaches with FUNCTION
+		 * still down, the pass a dispatcher consumes it. */
+		if (!r->combo_seen && (r->now - r->fnb_start) < 600u) {
+			r->legacy_tap_tempo++;
+		}
+		r->fnb_open = false;
+		r->combo_seen = false;
+		r->bj_cand = 0;
+		r->bj_cnt = 0;
+		r->cp_cand = VOL_NONE;
+		r->cp_cnt = 0;
+	}
 	if (!fn_branch) {
 		const int step = st_vol_route_master(
 			&r->vr, st_vraw, st_vol_decode(st_vol_raw) == VOL_NONE,
@@ -683,6 +758,505 @@ static void case_rocker_is_always_pitch(void)
 	      "the held effect and the loop are both still there");
 }
 
+/* ======================================================================== */
+/* st70                                                                      */
+/* ======================================================================== */
+
+static const int T_BTN[4] = { T_1, T_2, T_3, T_4 };
+
+/* A Track tap, as a finger does it: 100 ms down, 100 ms up. */
+static void trk_tap(rig_t *r, unsigned k)
+{
+	r->ain0 = T_BTN[k];
+	run(r, 100u);
+	r->ain0 = T_IDLE;
+	run(r, 100u);
+}
+
+/* FUNCTION + a double tap of Track k+1: the reverse gesture. */
+static void reverse_gesture(rig_t *r, unsigned k)
+{
+	r->fn = true;
+	run(r, 80u);
+	trk_tap(r, k);
+	trk_tap(r, k);
+	r->fn = false;
+	run(r, 160u);
+}
+
+/* FUNCTION + ONE tap of Track k+1: the latch gesture. */
+static void latch_gesture(rig_t *r, unsigned k)
+{
+	r->fn = true;
+	run(r, 80u);
+	trk_tap(r, k);
+	r->fn = false;
+	run(r, 160u);
+}
+
+static void rocker_click(rig_t *r, int level)
+{
+	vol_tap(r, level, 80u);
+}
+
+static void case_fx_without_a_loop(void)
+{
+	rig_t r;
+	unsigned k;
+
+	CASE("ordinary playback, no loop at any point: the chord opens the overlay "
+	     "and every effect engages, releases and latches");
+	rig_init(&r);
+	fx_chord(&r);
+	CHECK(r.opens == 1 && r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_STEM,
+	      "the chord alone opens the overlay, STEM scope (opens=%d)", r.opens);
+	for (k = 0; k < 4u; k++) {
+		r.ain0 = T_BTN[k];
+		run(&r, 120u);
+		CHECK(r.fxo.active_mask == ST_FX_BIT(k),
+		      "Track %u held engages effect %u and only it (active=0x%x)", k + 1u, k,
+		      r.fxo.active_mask);
+		r.ain0 = T_IDLE;
+		run(&r, 120u);
+		CHECK(r.fxo.active_mask == 0u, "and releasing it disengages it");
+	}
+	for (k = 0; k < 4u; k++) {
+		latch_gesture(&r, k);
+		CHECK((r.fxo.latch_mask & ST_FX_BIT(k)) != 0u &&
+		      (r.fxo.active_mask & ST_FX_BIT(k)) != 0u,
+		      "FUNCTION + one tap of Track %u latches effect %u (latch=0x%x)", k + 1u,
+		      k, r.fxo.latch_mask);
+	}
+	CHECK(r.fxo.latch_mask == 0xFu, "all four latched together (0x%x)", r.fxo.latch_mask);
+	CHECK(r.loop_enters == 0 && r.loop_latches == 0 && !r.co.loop_active,
+	      "no loop was ever entered or latched (%d, %d)", r.loop_enters, r.loop_latches);
+	CHECK(r.solo_seen == 0u && r.play_taps == 0 && r.reverse_toggles == 0,
+	      "nothing soloed, the transport was not tapped, nothing reversed "
+	      "(solo=0x%x taps=%d rev=%d)", r.solo_seen, r.play_taps, r.reverse_toggles);
+	CHECK(r.master_events == 0 && r.pitch_up == 0 && r.pitch_down == 0,
+	      "no master-volume or pitch step (%d, %d, %d)", r.master_events, r.pitch_up,
+	      r.pitch_down);
+	CHECK(r.legacy_chops == 0 && r.legacy_tap_tempo == 0,
+	      "and nothing reached the legacy FUNCTION gestures (chop=%d tap=%d)",
+	      r.legacy_chops, r.legacy_tap_tempo);
+
+	/* GLOBAL entry with no loop: FUNCTION held, so the chord is decoded at
+	 * the FUNCTION branch's 25 ms cadence */
+	rig_init(&r);
+	r.fn = true;
+	run(&r, 100u);
+	fx_chord(&r);
+	r.fn = false;
+	run(&r, 200u);
+	CHECK(r.opens == 1 && r.fxo.scope == ST_FX_SCOPE_GLOBAL,
+	      "FUNCTION + the chord, no loop: GLOBAL scope (opens=%d)", r.opens);
+	r.ain0 = T_3;
+	run(&r, 120u);
+	CHECK(r.fxo.active_mask == ST_FX_BIT(ST_FX_DIRT), "and an effect engages there too");
+	r.ain0 = T_IDLE;
+	run(&r, 120u);
+	CHECK(r.legacy_tap_tempo == 0 && r.legacy_chops == 0 && r.master_events == 0,
+	      "the FUNCTION press was spent on the chord: no tap-tempo tap, no chop, "
+	      "no volume (%d, %d, %d)", r.legacy_tap_tempo, r.legacy_chops, r.master_events);
+}
+
+static void case_a_loop_released_leaves_fx_alone(void)
+{
+	rig_t r;
+
+	CASE("an effect latched and one held, then a loop entered, latched and "
+	     "released: both effects are untouched throughout");
+	rig_init(&r);
+	fx_chord(&r);
+	latch_gesture(&r, ST_FX_ECHO);
+	r.watch = ST_FX_BIT(ST_FX_ECHO);
+	r.watch_dropouts = 0;
+
+	latch_loop(&r);
+	CHECK(loop_latched(&r), "setup: a loop latched with the echo already latched");
+	r.ain0 = T_PLAY;                /* PLAY releases a latched loop */
+	run(&r, 160u);
+	r.ain0 = T_IDLE;
+	run(&r, 200u);
+	CHECK(r.loop_exits == 1 && !r.co.loop_active, "PLAY released the loop");
+	CHECK(r.watch_dropouts == 0 && (r.fxo.latch_mask & ST_FX_BIT(ST_FX_ECHO)) != 0u,
+	      "the latched echo never dropped out and is still latched (%d passes)",
+	      r.watch_dropouts);
+	CHECK(r.fxo.fx_open, "and the overlay is still open");
+
+	/* a momentary loop, with an effect held under it */
+	r.ain0 = T_1;
+	run(&r, 120u);
+	r.watch = ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_FILTER);
+	r.watch_dropouts = 0;
+	r.ain0 = T_PLAY;
+	run(&r, 700u);
+	CHECK(r.co.loop_active, "PLAY held: a momentary loop");
+	r.ain0 = T_1;                   /* PLAY lifted, finger still on Track 1 */
+	run(&r, 200u);
+	CHECK(!r.co.loop_active && r.loop_exits == 2, "PLAY lifted: the loop is released");
+	CHECK(r.watch_dropouts == 0,
+	      "the held filter and the latched echo both stayed engaged (%d passes)",
+	      r.watch_dropouts);
+	r.ain0 = T_IDLE;
+	run(&r, 160u);
+	CHECK(r.fxo.active_mask == ST_FX_BIT(ST_FX_ECHO),
+	      "lifting Track 1 releases only the filter (active=0x%x)", r.fxo.active_mask);
+}
+
+static void case_reverse_inside_fx_mode(void)
+{
+	rig_t r;
+
+	CASE("FX mode open: FUNCTION + a double tap of a Track reverses that stem, "
+	     "and latches nothing");
+	rig_init(&r);
+	fx_chord(&r);
+	latch_gesture(&r, ST_FX_FILTER);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_FILTER), "setup: the filter latched");
+
+	reverse_gesture(&r, 1u);
+	CHECK(r.reverse_toggles == 1 && r.reversed == 0x2u,
+	      "FUNCTION + Track 2 twice: stem 2 is asked to reverse (toggles=%d "
+	      "reversed=0x%x)", r.reverse_toggles, r.reversed);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_FILTER),
+	      "the echo on that button was NOT latched, and the filter still is "
+	      "(latch=0x%x)", r.fxo.latch_mask);
+	CHECK(r.fxo.momentary_mask == 0u && r.fxo.active_mask == ST_FX_BIT(ST_FX_FILTER),
+	      "nor engaged for a moment (active=0x%x)", r.fxo.active_mask);
+
+	reverse_gesture(&r, 2u);
+	CHECK(r.reverse_toggles == 2 && r.reversed == 0x4u,
+	      "the same gesture on Track 3 switches the reverse to stem 3 (0x%x)",
+	      r.reversed);
+	reverse_gesture(&r, 2u);
+	CHECK(r.reverse_toggles == 3 && r.reversed == 0u,
+	      "and again on Track 3 releases it (0x%x)", r.reversed);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_FILTER) && r.fxo.fx_open,
+	      "the overlay and its latch are exactly as they were (latch=0x%x)",
+	      r.fxo.latch_mask);
+	CHECK(r.solo_seen == 0u, "no Track press soloed (0x%x)", r.solo_seen);
+	CHECK(r.loop_enters == 0 && r.play_taps == 0 && r.master_events == 0 &&
+	      r.pitch_up == 0 && r.pitch_down == 0 && r.target_changes == 0,
+	      "no loop, transport, volume, pitch or target side effect");
+	CHECK(r.legacy_tap_tempo == 0 && r.legacy_chops == 0,
+	      "and no legacy FUNCTION gesture (tap=%d chop=%d)", r.legacy_tap_tempo,
+	      r.legacy_chops);
+
+	/* with a loop latched as well */
+	latch_loop(&r);
+	reverse_gesture(&r, 0u);
+	CHECK(r.reverse_toggles == 4 && r.reversed == 0x1u,
+	      "with a loop latched too: stem 1 reverses (0x%x)", r.reversed);
+	CHECK(loop_latched(&r) && r.resizes == 0 && r.loop_exits == 0 && r.loop_latches == 1,
+	      "and the loop is untouched (resizes=%d exits=%d latches=%d)", r.resizes,
+	      r.loop_exits, r.loop_latches);
+	reverse_gesture(&r, 0u);
+	CHECK(r.reversed == 0u && r.fxo.latch_mask == ST_FX_BIT(ST_FX_FILTER),
+	      "released again; the latch never moved");
+}
+
+static void case_one_tap_latches_two_reverse(void)
+{
+	rig_t r;
+
+	CASE("FUNCTION + Track in FX mode: one tap is the latch, two are the reverse, "
+	     "and the two are never both");
+	rig_init(&r);
+	fx_chord(&r);
+
+	/* one tap, FUNCTION lifted straight after: the latch lands at once */
+	r.fn = true;
+	run(&r, 80u);
+	trk_tap(&r, 2u);
+	CHECK(r.fxo.latch_mask == 0u,
+	      "while FUNCTION is still down and the window open, nothing is decided yet");
+	r.fn = false;
+	run(&r, 60u);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_DIRT),
+	      "FUNCTION lifted: the latch lands within 60 ms (latch=0x%x)", r.fxo.latch_mask);
+	CHECK(r.reverse_toggles == 0, "and it is not a reverse");
+
+	/* one tap, FUNCTION kept down: the latch lands when the window closes */
+	r.fn = true;
+	run(&r, 80u);
+	trk_tap(&r, 3u);
+	run(&r, 250u);
+	CHECK((r.fxo.latch_mask & ST_FX_BIT(ST_FX_STUTTER)) == 0u,
+	      "FUNCTION held, 350 ms after the tap: still open");
+	run(&r, 250u);
+	CHECK((r.fxo.latch_mask & ST_FX_BIT(ST_FX_STUTTER)) != 0u,
+	      "by 600 ms the window has closed and the stutter is latched");
+	/* a tap after that is a NEW first tap, not the second of a pair */
+	trk_tap(&r, 3u);
+	r.fn = false;
+	run(&r, 160u);
+	CHECK((r.fxo.latch_mask & ST_FX_BIT(ST_FX_STUTTER)) == 0u && r.reverse_toggles == 0,
+	      "a later tap unlatches it; it did not pair with the first into a reverse "
+	      "(latch=0x%x rev=%d)", r.fxo.latch_mask, r.reverse_toggles);
+
+	/* two taps: reverse, and the latch on that button does not move */
+	reverse_gesture(&r, 2u);
+	CHECK(r.reverse_toggles == 1 && r.fxo.latch_mask == ST_FX_BIT(ST_FX_DIRT),
+	      "two taps of Track 3: a reverse, the distortion's latch untouched "
+	      "(rev=%d latch=0x%x)", r.reverse_toggles, r.fxo.latch_mask);
+
+	/* two DIFFERENT buttons under one FUNCTION hold: two latches */
+	r.fn = true;
+	run(&r, 80u);
+	trk_tap(&r, 0u);
+	trk_tap(&r, 1u);
+	r.fn = false;
+	run(&r, 160u);
+	CHECK((r.fxo.latch_mask & (ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_ECHO))) ==
+	      (ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_ECHO)) && r.reverse_toggles == 1,
+	      "Track 1 then Track 2 under one FUNCTION hold: both latched, no reverse "
+	      "(latch=0x%x rev=%d)", r.fxo.latch_mask, r.reverse_toggles);
+
+	/* overlay shut: FUNCTION + one tap is not a latch (and is not a solo) */
+	fx_chord(&r);
+	{
+		const uint8_t latch0 = r.fxo.latch_mask;
+
+		latch_gesture(&r, 3u);
+		CHECK(r.fxo.latch_mask == latch0,
+		      "overlay shut: FUNCTION + one tap latches nothing (0x%x)",
+		      r.fxo.latch_mask);
+	}
+	CHECK(r.master_events == 0 && r.legacy_chops == 0,
+	      "no volume step or chop anywhere in this");
+}
+
+static void case_target_walk_in_a_loop(void)
+{
+	rig_t r;
+	uint8_t idx0;
+
+	CASE("a loop latched and the overlay open: FUNCTION + rocker walks the FX "
+	     "target, FUNCTION + Volume still resizes the loop");
+	rig_init(&r);
+	latch_loop(&r);
+	fx_chord(&r);
+	r.ain0 = T_1;                   /* an effect held throughout */
+	run(&r, 120u);
+	r.watch = ST_FX_BIT(ST_FX_FILTER);
+	r.watch_dropouts = 0;
+	idx0 = r.ctl.loop.length_index;
+
+	r.fn = true;
+	run(&r, 100u);
+	rocker_click(&r, A_RUP);
+	rocker_click(&r, A_RUP);
+	CHECK(r.target_changes == 2 && r.fxo.target_stem == 2u,
+	      "two rocker-up clicks under FUNCTION: target stem 1 -> 3 (changes=%d "
+	      "target=%u)", r.target_changes, (unsigned)r.fxo.target_stem);
+	rocker_click(&r, A_RDOWN);
+	CHECK(r.target_changes == 3 && r.fxo.target_stem == 1u,
+	      "one rocker-down: back to stem 2 (target=%u)", (unsigned)r.fxo.target_stem);
+	vol_tap(&r, A_VDOWN, 100u);
+	CHECK(r.resizes == 1 && r.ctl.loop.length_index + 1u == idx0,
+	      "FUNCTION + Vol- in the same hold: the loop halves, once (resizes=%d)",
+	      r.resizes);
+	CHECK(r.target_changes == 3, "and the target does not move with it");
+
+	/* FUNCTION let go while the rocker is still down */
+	r.ain1 = A_RUP;
+	run(&r, 100u);
+	r.fn = false;
+	run(&r, 400u);
+	r.ain1 = A_IDLE;
+	run(&r, 200u);
+	CHECK(r.target_changes == 4, "a fourth walk (changes=%d)", r.target_changes);
+	CHECK(r.pitch_up == 0 && r.pitch_down == 0,
+	      "no rocker press used for the target became a pitch step, even with "
+	      "FUNCTION released first (up=%d down=%d)", r.pitch_up, r.pitch_down);
+	CHECK(r.legacy_chops == 0 && r.legacy_tap_tempo == 0,
+	      "nor a loop chop or tap-tempo tap in the FUNCTION branch (chop=%d tap=%d)",
+	      r.legacy_chops, r.legacy_tap_tempo);
+	CHECK(r.master_events == 0 && r.macro_steps[ST_FX_FILTER] == 0,
+	      "nor master volume, nor the held effect's parameter");
+	CHECK(r.watch_dropouts == 0 && loop_latched(&r),
+	      "the held effect and the loop are both still there");
+
+	/* GLOBAL scope has no target: the rocker under FUNCTION is not taken */
+	rig_init(&r);
+	r.fn = true;
+	run(&r, 100u);
+	fx_chord(&r);
+	r.fn = false;
+	run(&r, 200u);
+	rocker_click(&r, A_RUP);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.pitch_up == 1 && r.target_changes == 0,
+	      "GLOBAL scope: the bare rocker is still pitch (up=%d)", r.pitch_up);
+}
+
+static void case_overlay_entry_and_exit_touch_nothing(void)
+{
+	rig_t r;
+	int i;
+
+	CASE("opening and closing the overlay six times over a latched loop, a "
+	     "reversed stem and a moved pitch changes none of them");
+	rig_init(&r);
+	latch_loop(&r);
+	reverse_gesture(&r, 3u);
+	rocker_click(&r, A_RUP);
+	CHECK(loop_latched(&r) && r.reversed == 0x8u && r.pitch_up == 1,
+	      "setup: loop latched, stem 4 reversed, pitch up one");
+	{
+		const uint8_t idx0 = r.ctl.loop.length_index;
+		const int rev0 = r.reverse_toggles;
+
+		for (i = 0; i < 6; i++) {
+			fx_chord(&r);
+		}
+		CHECK(r.opens == 3 && r.closes == 3, "three opens, three closes (%d, %d)",
+		      r.opens, r.closes);
+		CHECK(loop_latched(&r) && r.ctl.loop.length_index == idx0 && r.resizes == 0 &&
+		      r.loop_exits == 0,
+		      "the loop: still latched, same length");
+		CHECK(r.reverse_toggles == rev0 && r.reversed == 0x8u, "the reverse: untouched");
+		CHECK(r.pitch_up == 1 && r.pitch_down == 0, "the pitch: untouched");
+		CHECK(r.play_taps == 0 && r.master_events == 0 && r.solo_seen == 0u,
+		      "no transport tap, no volume step, no solo (%d, %d, 0x%x)", r.play_taps,
+		      r.master_events, r.solo_seen);
+	}
+}
+
+/*
+ * EVERY COMBINATION of the four layers -- pitch moved, a loop latched, a stem
+ * reversed, an effect latched -- and from each one, every capability the
+ * contract names is exercised and must still do its one thing.
+ */
+static void case_every_combination(void)
+{
+	unsigned combo;
+
+	CASE("all 16 combinations of pitch / loop / reverse / FX: from each, every "
+	     "control still does exactly its own thing");
+	for (combo = 0; combo < 16u; combo++) {
+		const bool with_pitch = (combo & 1u) != 0u;
+		const bool with_loop  = (combo & 2u) != 0u;
+		const bool with_rev   = (combo & 4u) != 0u;
+		const bool with_fx    = (combo & 8u) != 0u;
+		rig_t r;
+		int ev;
+
+		rig_init(&r);
+		if (with_pitch) {
+			rocker_click(&r, A_RDOWN);
+		}
+		if (with_loop) {
+			latch_loop(&r);
+		}
+		if (with_rev) {
+			reverse_gesture(&r, 1u);
+		}
+		if (with_fx) {
+			fx_chord(&r);
+			latch_gesture(&r, ST_FX_ECHO);
+			fx_chord(&r);                /* shut again: the latch stays */
+		}
+		CHECK(r.pitch_down == (with_pitch ? 1 : 0) && loop_latched(&r) == with_loop &&
+		      r.reversed == (with_rev ? 0x2u : 0u) &&
+		      r.fxo.latch_mask == (with_fx ? ST_FX_BIT(ST_FX_ECHO) : 0u) &&
+		      !r.fxo.fx_open && r.master_events == 0 && r.solo_seen == 0u,
+		      "combo %u: setup is exactly pitch=%d loop=%d rev=%d fx=%d", combo,
+		      with_pitch, with_loop, with_rev, with_fx);
+
+		/* 1. pitch */
+		ev = r.pitch_up;
+		rocker_click(&r, A_RUP);
+		CHECK(r.pitch_up == ev + 1, "combo %u: the rocker is a pitch step", combo);
+
+		/* 2. master volume, overlay shut */
+		ev = r.master_events;
+		vol_tap(&r, A_VUP, 64u);
+		CHECK(r.master_events == ev + 1 && r.resizes == 0,
+		      "combo %u: Vol+ alone is one master step", combo);
+
+		/* 3. reverse, overlay shut: switch to stem 4, then release */
+		reverse_gesture(&r, 3u);
+		CHECK(r.reversed == 0x8u, "combo %u: reverse engages / switches (0x%x)", combo,
+		      r.reversed);
+		reverse_gesture(&r, 3u);
+		CHECK(r.reversed == 0u, "combo %u: and releases", combo);
+
+		/* 4. the overlay, and everything inside it */
+		fx_chord(&r);
+		CHECK(r.fxo.fx_open, "combo %u: the chord opens the overlay", combo);
+		r.ain0 = T_1;
+		run(&r, 120u);
+		CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_FILTER)) != 0u,
+		      "combo %u: Track 1 engages the filter", combo);
+		ev = r.macro_steps[ST_FX_FILTER];
+		vol_tap(&r, A_VUP, 64u);
+		CHECK(r.macro_steps[ST_FX_FILTER] == ev + 1,
+		      "combo %u: effect + Vol+ is its parameter", combo);
+		r.ain0 = T_IDLE;
+		run(&r, 120u);
+		CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_FILTER)) == 0u,
+		      "combo %u: and it releases", combo);
+		latch_gesture(&r, ST_FX_DIRT);
+		CHECK((r.fxo.latch_mask & ST_FX_BIT(ST_FX_DIRT)) != 0u,
+		      "combo %u: FUNCTION + one tap latches", combo);
+		reverse_gesture(&r, 0u);
+		CHECK(r.reversed == 0x1u, "combo %u: reverse engages with the overlay open",
+		      combo);
+		ev = r.target_changes;
+		r.fn = true;
+		run(&r, 100u);
+		rocker_click(&r, A_RUP);
+		r.fn = false;
+		run(&r, 160u);
+		CHECK(r.target_changes == ev + 1, "combo %u: FUNCTION + rocker walks the target",
+		      combo);
+		ev = r.pitch_up;
+		rocker_click(&r, A_RUP);
+		CHECK(r.pitch_up == ev + 1, "combo %u: the bare rocker is still pitch", combo);
+
+		/* 5. the loop, with the overlay open */
+		if (with_loop) {
+			ev = r.resizes;
+			r.fn = true;
+			run(&r, 100u);
+			vol_tap(&r, A_VDOWN, 100u);
+			r.fn = false;
+			run(&r, 160u);
+			CHECK(r.resizes == ev + 1, "combo %u: FUNCTION + Vol- resizes the loop",
+			      combo);
+			r.ain0 = T_PLAY;
+			run(&r, 160u);
+			r.ain0 = T_IDLE;
+			run(&r, 200u);
+			CHECK(!r.co.loop_active, "combo %u: PLAY releases the loop", combo);
+		} else {
+			latch_loop(&r);
+			CHECK(loop_latched(&r), "combo %u: a loop can be entered and latched",
+			      combo);
+			ev = r.resizes;
+			r.ain0 = T_PLAY;
+			run(&r, 200u);
+			r.ain0 = T_IDLE;
+			run(&r, 200u);
+			CHECK(!r.co.loop_active && r.resizes == ev,
+			      "combo %u: and released", combo);
+		}
+
+		/* what must have survived all of that */
+		CHECK(r.fxo.fx_open && r.reversed == 0x1u &&
+		      (r.fxo.latch_mask & ST_FX_BIT(ST_FX_DIRT)) != 0u &&
+		      ((r.fxo.latch_mask & ST_FX_BIT(ST_FX_ECHO)) != 0u) == with_fx,
+		      "combo %u: overlay open, stem 1 reversed, both latches as left "
+		      "(latch=0x%x rev=0x%x)", combo, r.fxo.latch_mask, r.reversed);
+		CHECK(r.master_events == 1 && r.solo_seen == 0u && r.legacy_chops == 0 &&
+		      r.pitch_down == (with_pitch ? 1 : 0),
+		      "combo %u: exactly the one intended volume step; no solo, no chop, no "
+		      "stray pitch (events=%d solo=0x%x chop=%d down=%d)", combo,
+		      r.master_events, r.solo_seen, r.legacy_chops, r.pitch_down);
+	}
+}
+
 int main(void)
 {
 	printf("== FX / loop / reverse / volume composition ==\n");
@@ -695,6 +1269,13 @@ int main(void)
 	case_volume_alone_is_still_master_volume();
 	case_parameter_gesture();
 	case_rocker_is_always_pitch();
+	case_fx_without_a_loop();
+	case_a_loop_released_leaves_fx_alone();
+	case_reverse_inside_fx_mode();
+	case_one_tap_latches_two_reverse();
+	case_target_walk_in_a_loop();
+	case_overlay_entry_and_exit_touch_nothing();
+	case_every_combination();
 
 	printf("\n");
 	if (g_failures != 0) {

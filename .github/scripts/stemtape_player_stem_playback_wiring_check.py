@@ -1675,6 +1675,14 @@ def main() -> int:
         "the rocker reaches the overlay, and a press it took is consumed (st70)":
             re.search(r"fi\.rocker_up_down\s*=\s*\(st_vdeb\s*==\s*VOL_TEMPO_UP\)", pass_code) and
             re.search(r"p->fxo->rocker_consumed", pass_code),
+        "a FUNCTION press the overlay used is spent in main()'s FUNCTION branch (st70)":
+            re.search(r"if\s*\(g_stem_fx_out\.function_consumed\)\s*\{\s*combo_seen\s*=\s*1;",
+                      main_code) and
+            0 <= main_code.find("!g_stem_ctl_out.function_consumed")
+            < main_code.find("if (g_stem_fx_out.function_consumed)")
+            < main_code.find("decode_tracks(fraw)"),
+        "the audio thread publishes which stems are actually reversed (st70)":
+            re.search(r"atomic_set\(&g_stem_reverse_pub,", open(main_c_path, errors="ignore").read()),
         "the parameters are published to the audio thread":
             re.search(r"s_fx_macro\[fxe\]\s*=\s*g_stem_fx_out\.macro\[fxe\]", main_code),
         "the overlay is reset at boot (its parameters are not all-zero)":

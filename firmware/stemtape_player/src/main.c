@@ -1928,6 +1928,11 @@ static atomic_t g_stem_loop_enter_req = ATOMIC_INIT(0);
  * exchange doing what its atomic_cas does.
  */
 static atomic_t g_stem_reverse_req = ATOMIC_INIT(0);
+/* st70: WHICH STEMS THE AUDIO ENGINE IS ACTUALLY PLAYING BACKWARDS, bit k =
+ * stem k, written by the audio thread once per block from the heads
+ * themselves. This -- not the request above, and not anything the control
+ * thread believes -- is what the reverse LED shows. */
+static atomic_t g_stem_reverse_pub = ATOMIC_INIT(0);
 /* THE exit target: loop_end, the first frame after the looped section. */
 static atomic_t g_stem_loop_exit_req  = ATOMIC_INIT(0);
 /* Latched vs momentary, for the LED marker only -- never a decision input. */
@@ -2100,6 +2105,7 @@ static bool stem_streams_init(uint32_t song_start_block, uint32_t song_block_cou
 	}
 	s_stem_transport = 0u;
 	atomic_set(&g_stem_reverse_req, 0);
+	atomic_set(&g_stem_reverse_pub, 0);
 	/* A NEW SONG HAS NOT ENDED. A latch left over from the previous song
 	 * would gate the audio branch off against a transport that is nowhere
 	 * near its end -- so it is cleared HERE, in the one function that owns
@@ -2842,6 +2848,50 @@ static st_fx_t   g_stem_fx;
  * no longer called from inside the frame loop -- st_fx_insert.h says why --
  * so the loop parks what it will process here. Audio thread only. */
 static st_fx_ins_t g_stem_fx_ins;
+
+/*
+ * st70: WHAT THE FX CONTROLS DID, counted from boot ("STFX" in the diag).
+ *
+ * For the hardware report that FX could not be engaged without a latched
+ * loop, which no host gate reproduces: read after the fact, exactly like the
+ * XPORT lines, these say which link was missing -- the chord never opened the
+ * overlay (opens), it opened but no effect became active (eng), an effect was
+ * active but the rack never ran (runs), or all three happened and the answer
+ * is in what was audible. Plain increments on values already in hand; the two
+ * run counters are the audio thread's, everything else the control thread's.
+ */
+static struct {
+	uint16_t opens, closes;       /* overlay chord resolved open / shut */
+	uint16_t engages;             /* an effect's active bit rose */
+	uint16_t engages_noloop;      /* ...with no loop running */
+	uint16_t latches;             /* FUNCTION single taps reported (latch) */
+	uint16_t target_moves;
+	uint16_t param_steps;
+	uint16_t reverse_toggles;
+	uint8_t  prev_active;
+	uint8_t  prev_latch;
+} g_stem_fx_cdiag;
+static uint32_t g_stem_fx_runs_stem;    /* runs the rack processed, STEM scope */
+static uint32_t g_stem_fx_runs_global;  /* ...GLOBAL scope */
+
+static void stem_fx_diag_note(const st_fx_out_t *fo, const st_ctl_out_t *co)
+{
+	const uint8_t rose = (uint8_t)(fo->active_mask & ~g_stem_fx_cdiag.prev_active);
+	const uint8_t lat  = (uint8_t)(fo->latch_mask ^ g_stem_fx_cdiag.prev_latch);
+
+	if (fo->opened)         g_stem_fx_cdiag.opens++;
+	if (fo->closed)         g_stem_fx_cdiag.closes++;
+	if (rose != 0u) {
+		g_stem_fx_cdiag.engages++;
+		if (!co->loop_active) g_stem_fx_cdiag.engages_noloop++;
+	}
+	if (lat != 0u)          g_stem_fx_cdiag.latches++;
+	if (fo->target_changed) g_stem_fx_cdiag.target_moves++;
+	if (fo->macro_stepped)  g_stem_fx_cdiag.param_steps++;
+	if (co->reverse_toggle) g_stem_fx_cdiag.reverse_toggles++;
+	g_stem_fx_cdiag.prev_active = fo->active_mask;
+	g_stem_fx_cdiag.prev_latch  = fo->latch_mask;
+}
 static uint8_t   s_fx_target;         /* 0..3, STEM scope */
 /*
  * WHERE THE RACK IS INSERTED -- and NOT whether the overlay happens to be
@@ -3309,6 +3359,11 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	 * volume and the seam. */
 	if (fx_ins != ST_FX_INS_OFF) {
 		st_fx_ins_run(&g_stem_fx_ins, &g_stem_fx, n);
+		if (fx_ins == ST_FX_INS_STEM) {
+			g_stem_fx_runs_stem++;
+		} else {
+			g_stem_fx_runs_global++;
+		}
 
 		for (uint32_t k = 0; k < n; k++) {
 			const uint32_t f = f0 + k;
@@ -3863,6 +3918,13 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			}
 		}
 	}
+
+	/* st70: publish what the heads are doing, after the toggle above. */
+	atomic_set(&g_stem_reverse_pub,
+		   (atomic_val_t)((g_stem_stream[0].reverse ? 1u : 0u) |
+				  (g_stem_stream[1].reverse ? 2u : 0u) |
+				  (g_stem_stream[2].reverse ? 4u : 0u) |
+				  (g_stem_stream[3].reverse ? 8u : 0u)));
 
 	const uint32_t xp_runs0 = s_xp_diag.runs;
 
@@ -8515,6 +8577,33 @@ static void controls_diag(void)
 	       (unsigned)atomic_get(&g_stem_diag_read_stale),
 	       (unsigned)g_audio_over_cnt, (unsigned)g_audio_us_max);
 	diag_breathe();
+	/* THE FX CONTROL LINE (st70) -- see g_stem_fx_cdiag.
+	 *   open scope tgt  the overlay now: open, S(tem)/G(lobal), target stem
+	 *   mom lat act     momentary / latched / active effect bits (T1..T4)
+	 *   par             the four parameters, 0..20
+	 *   opens closes    chords resolved open / shut since boot
+	 *   eng             times an effect became active; nl = of those, with
+	 *                   NO loop running
+	 *   lt tg pm rv     latch toggles, target moves, parameter steps,
+	 *                   reverse toggles
+	 *   runs=s,g        audio runs the rack processed in STEM / GLOBAL scope
+	 *   rev             stems actually reversed in the audio engine (bits) */
+	printk("STFX open=%u scope=%c tgt=%u mom=%x lat=%x act=%x par=%u,%u,%u,%u "
+	       "opens=%u closes=%u eng=%u nl=%u lt=%u tg=%u pm=%u rv=%u runs=%u,%u rev=%x\n",
+	       g_stem_fx_out.fx_open ? 1u : 0u,
+	       g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL ? 'G' : 'S',
+	       (unsigned)g_stem_fx_out.target_stem,
+	       (unsigned)g_stem_fx_out.momentary_mask, (unsigned)g_stem_fx_out.latch_mask,
+	       (unsigned)g_stem_fx_out.active_mask,
+	       (unsigned)g_stem_fx_out.macro[0], (unsigned)g_stem_fx_out.macro[1],
+	       (unsigned)g_stem_fx_out.macro[2], (unsigned)g_stem_fx_out.macro[3],
+	       (unsigned)g_stem_fx_cdiag.opens, (unsigned)g_stem_fx_cdiag.closes,
+	       (unsigned)g_stem_fx_cdiag.engages, (unsigned)g_stem_fx_cdiag.engages_noloop,
+	       (unsigned)g_stem_fx_cdiag.latches, (unsigned)g_stem_fx_cdiag.target_moves,
+	       (unsigned)g_stem_fx_cdiag.param_steps, (unsigned)g_stem_fx_cdiag.reverse_toggles,
+	       (unsigned)g_stem_fx_runs_stem, (unsigned)g_stem_fx_runs_global,
+	       (unsigned)atomic_get(&g_stem_reverse_pub));
+	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],
 	       (unsigned)s_xp_diag.silent_runs[2], (unsigned)s_xp_diag.silent_runs[3],
@@ -10578,6 +10667,7 @@ int main(void)
 			 * master volume and the pitch rocker: VOL_NONE if the
 			 * overlay took the press. */
 			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
+			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out);
 
 			/* PUBLISH THE OVERLAY TO THE AUDIO THREAD.
 			 * NO fx_open TERM. The overlay decides which effects
@@ -10607,6 +10697,25 @@ int main(void)
 			ctl_flush = 1;
 			if (press_start < 0)
 				press_start = k_uptime_get();
+#if SP1_XFER_ENABLE
+			/* st70: A FUNCTION PRESS THE FX OVERLAY USED IS SPENT.
+			 *
+			 * FUNCTION + the Volume chord (GLOBAL entry), FUNCTION +
+			 * rocker or Volume (the target walk) and FUNCTION + a
+			 * Track (latch / reverse) are the overlay's gestures. The
+			 * overlay takes the Volume or rocker press itself, so the
+			 * chop surface below never sees it -- but nothing told
+			 * THIS branch the FUNCTION press was used, and a hold
+			 * under 600 ms then fell out of its release path as a
+			 * tap-tempo tap: four target steps in rhythm retimed the
+			 * classic grid. combo_seen is the flag this branch already
+			 * has for "this press did something; its release does
+			 * nothing". It does not touch the shutdown, which
+			 * power_hold_service() decides on its own clock. */
+			if (g_stem_fx_out.function_consumed) {
+				combo_seen = 1;
+			}
+#endif
 
 			/* MODE TOGGLE — FUNCTION + PLAY held together ~0.7 s flips the
 			 * fixed/variable loop-length mode. The normal ladder decode below

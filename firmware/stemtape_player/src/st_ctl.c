@@ -154,6 +154,19 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 			c->rev_fn_held = false;
 		}
 
+		/* st70: A TRACK PRESSED UNDER FUNCTION IS A GESTURE, NOT A SOLO.
+		 * Until st70 each tap of a reverse double-tap also soloed its
+		 * stem for as long as the button was down -- the other three
+		 * stems cut out twice on the way into every reverse. The press
+		 * is marked on its down edge and stays marked until the button
+		 * is released, so lifting FUNCTION first cannot turn the rest
+		 * of it into a solo either. */
+		if (in->function_down) {
+			c->fn_trk |= down_edges;
+		}
+		c->fn_trk &= trk;
+		out->track_mask &= (uint8_t)~c->fn_trk;
+
 		if (up_edges != 0u && c->rev_fn_held) {
 			/* Exactly one bit, or it is a chord and not a tap. */
 			const bool single = (up_edges & (uint8_t)(up_edges - 1u)) == 0u;
@@ -181,6 +194,18 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 					 * reach the loop's own FN gestures. */
 					c->fn_consumed = true;
 				} else {
+					/* A FIRST TAP. If one was already pending
+					 * -- another button, or this one too long
+					 * ago to pair -- that one is now known to
+					 * have been a single tap, and is reported
+					 * before this one takes its place. (st70:
+					 * without this, Track 1 then Track 2 under
+					 * one FUNCTION hold latched only the
+					 * second.) */
+					if (c->rev_tap_trk >= 0) {
+						out->fn_tap = true;
+						out->fn_tap_track = (uint8_t)c->rev_tap_trk;
+					}
 					c->rev_tap_trk = (int8_t)k;
 					c->rev_tap_ms  = in->now_ms;
 				}
@@ -206,7 +231,7 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 		 * ever, which was harmless while nothing wanted to know; the FX
 		 * overlay's latch now does. With fn_tap_resolves_on_release it
 		 * also resolves when FUNCTION is let go with the button up. */
-		if (c->rev_tap_trk >= 0 && trk == 0u &&
+		if (!out->fn_tap && c->rev_tap_trk >= 0 && trk == 0u &&
 		    ((in->now_ms - c->rev_tap_ms) > ST_CTL_REVERSE_DBLTAP_MS ||
 		     (in->fn_tap_resolves_on_release && !in->function_down))) {
 			out->fn_tap       = true;
