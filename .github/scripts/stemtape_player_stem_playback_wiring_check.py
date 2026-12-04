@@ -1482,7 +1482,8 @@ def main() -> int:
     blk_code = code_only(fast_body)
 
     # J-1. Every transport decision is made by the shared module, in order.
-    order = ["st_xport_converge", "st_xport_loop_end", "st_xport_wrap_arm",
+    order = ["st_xport_wrap_abandon", "st_xport_converge", "st_xport_loop_end",
+             "st_xport_wrap_arm",
              "st_xport_wrap_due", "st_xport_wrap_jump", "st_xport_adopt",
              "st_xport_settle", "st_xport_want", "st_xport_policy",
              "st_xport_bounds", "st_xport_arm_clamp", "stem_render_run",
@@ -1548,6 +1549,55 @@ def main() -> int:
     else:
         report.append("- **MISSING/BAD**: the unity path leaves "
                        "`s_rs_prev_valid[]` set over history it does not maintain")
+        fail = True
+
+    # J-6. (st68) WHO A VOLUME-RAIL PRESS BELONGS TO. main.c's control pass
+    #      must make st_vol_route.h's three decisions in the order
+    #      tests/test_vol_route_gate.c transcribes, feed the FX overlay the
+    #      DEBOUNCED reading (the raw one is what turned a rocker-up edge into
+    #      a master-volume step down), and change master volume in exactly one
+    #      place, from the route's verdict.
+    main_code = code_only(substrings_in_function(lines, func_of_line, "main"))
+    vr_order = ["st_vol_route_overlay_in(", "st_fx_ctl_service(", "st_vol_route_loop_tap(",
+                "st_ctl_service(", "st_vol_route_master("]
+    vr_pos = [main_code.find(n) for n in vr_order]
+    vr_ok = all(q >= 0 for q in vr_pos) and vr_pos == sorted(vr_pos)
+    fed_deb = (re.search(r"fi\.vol_minus_down\s*=\s*chord\s*\|\|\s*\(st_vdeb\s*==\s*VOL_DOWN\)",
+                         main_code) and
+               re.search(r"fi\.vol_plus_down\s*=\s*chord\s*\|\|\s*\(st_vdeb\s*==\s*VOL_UP\)",
+                         main_code) and
+               re.search(r"bool\s+chord\s*=\s*\(st_vdeb\s*==\s*VOL_BOTH\)", main_code))
+    n_master = len(re.findall(r"\bg_master_vol_q8\s*=", main_code))
+    if vr_ok and fed_deb and n_master == 1 and "ci.vol_tap_dir" in main_code:
+        report.append("- present: the control pass routes every Volume-rail press "
+                       "through `st_vol_route.h` (overlay_in -> overlay -> loop_tap "
+                       "-> dispatcher -> master), feeds the overlay the debounced "
+                       "reading, hands a loop-owned tap to the dispatcher, and "
+                       "writes master volume in exactly one place")
+    else:
+        why = []
+        if not vr_ok:
+            why.append("the route calls are missing or out of order")
+        if not fed_deb:
+            why.append("the FX overlay is not fed the debounced reading")
+        if n_master != 1:
+            why.append("master volume is written in %d places (want 1)" % n_master)
+        if "ci.vol_tap_dir" not in main_code:
+            why.append("a loop-owned tap is not handed to the dispatcher")
+        report.append("- **MISSING/BAD**: volume routing: " + "; ".join(why))
+        fail = True
+
+    # J-7. (st68) A reversed stem does not take the forward stems off the
+    #      shared cursor: stem_render_run() uses the grouped helpers.
+    g_names = ["st_rs_cursor_group(", "st_rs_cursor_index_g(", "st_rs_cursor_fetch_g(",
+               "st_rs_cursor_advance_g(", "st_rs_cursor_finish_g("]
+    if all(n in render_code for n in g_names):
+        report.append("- present: `stem_render_run()` shares the forward stems' "
+                       "cursor while one stem is reversed (all five grouped "
+                       "helpers)")
+    else:
+        report.append("- **MISSING/BAD**: `stem_render_run()` does not use "
+                       + ", ".join("`%s)`" % n for n in g_names if n not in render_code))
         fail = True
 
     # J-5. The streamer claims a ring slot before the first byte goes into it,

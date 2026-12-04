@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st67-VOLCAL"
+#define ST_BUILD_TAG "st68-VOLCAL"
 #else
-#define ST_BUILD_TAG "st67"
+#define ST_BUILD_TAG "st68"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -358,6 +358,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_resample.h"
 #include "st_rs_cursor.h"
 #include "st_transport.h"
+#include "st_vol_route.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
 #include "st_ctl.h"
@@ -2886,6 +2887,13 @@ static uint8_t   s_fx_active_mask;    /* momentary | latch, button order */
 static uint8_t   s_fx_track_claim;    /* Track bits the overlay owns this pass */
 static st_fx_ctl_t g_stem_fx_ctl;
 static st_fx_out_t g_stem_fx_out;
+/* WHO A VOLUME-RAIL PRESS BELONGS TO (st_vol_route.h). Control thread only. */
+static st_vol_route_t s_vol_route = {
+	.deb_cand = VOL_NONE, .deb = VOL_NONE, .vcommit = VOL_NONE,
+	.vbefore = VOL_NONE, .vcand = VOL_NONE, .vrep_t = -1,
+};
+/* This pass's withheld tap routed to the loop (-1, 0, +1). */
+static int s_vol_tap __attribute__((unused));
 
 static uint32_t  s_stem_jump_to;     /* song frame to land on */
 static uint32_t  s_stem_seam_lo;     /* window latched at arm time... */
@@ -3072,10 +3080,26 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 						  frac, s_rs_prev_valid);
 
 	/* Which path this run took (XPORT u=/l=/i=). One increment per RUN. */
+	/*
+	 * AND WHEN ONE STEM IS REVERSED (st68): the forward stems are still one
+	 * cursor -- the shared transport gives each of them the master's
+	 * frame_in_group, direction, run bound and fraction -- so they walk
+	 * once, on their lowest lane, and only the reversed lane walks on its
+	 * own. st_rs_cursor.h's grouped helpers, bit-identical to walking each
+	 * lane separately. Off whenever all four are already locked.
+	 */
+	uint32_t g_lead = 0u;
+	const uint32_t group = (!unity && !locked)
+			       ? st_rs_cursor_group(frame_in_group, dirs, src_avail,
+						    frac, s_rs_prev_valid, &g_lead)
+			       : 0u;
+
 	if (unity) {
 		s_xp_diag.unity_runs++;
 	} else if (locked) {
 		s_xp_diag.locked_runs++;
+	} else if (group != 0u) {
+		s_xp_diag.group_runs++;
 	} else {
 		s_xp_diag.indep_runs++;
 	}
@@ -3116,8 +3140,18 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			 * it; see that file's own comment for why bit-identity
 			 * needed a testable boundary. Four independent cursors,
 			 * exactly as before. */
-			st_rs_cursor_index(frame_in_group, dirs, src_avail, cur, idx, locked);
-			st_rs_cursor_fetch(grp, idx, &nxt, locked);
+			if (group != 0u) {
+				st_rs_cursor_index_g(frame_in_group, dirs, src_avail, cur,
+						     idx, group, g_lead);
+			} else {
+				st_rs_cursor_index(frame_in_group, dirs, src_avail, cur,
+						   idx, locked);
+			}
+			if (group != 0u) {
+				st_rs_cursor_fetch_g(grp, idx, &nxt);
+			} else {
+				st_rs_cursor_fetch(grp, idx, &nxt, locked);
+			}
 			st_rs_cursor_prime(&nxt, &s_rs_prev, s_rs_prev_valid, locked);
 			for (sp = 0; sp < ST11_STEM_COUNT; sp++) {
 				const int32_t pl = s_rs_prev.stem_l[sp];
@@ -3134,8 +3168,15 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			 * output frame's worth of source per lane, each in its own
 			 * direction, carrying `prev` to the frame behind its own new
 			 * cursor. Moved unchanged; still four independent walks. */
-			st_rs_cursor_advance(grp, frame_in_group, dirs, src_avail, idx,
-					      &nxt, rate_q16, frac, cur, &s_rs_prev, locked);
+			if (group != 0u) {
+				st_rs_cursor_advance_g(grp, frame_in_group, dirs, src_avail,
+						       idx, &nxt, rate_q16, frac, cur,
+						       &s_rs_prev, group, g_lead);
+			} else {
+				st_rs_cursor_advance(grp, frame_in_group, dirs, src_avail,
+						     idx, &nxt, rate_q16, frac, cur,
+						     &s_rs_prev, locked);
+			}
 		}
 
 		/* ---- THE FX RACK, STEM SCOPE ------------------------------
@@ -3323,7 +3364,12 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		}
 		return;
 	}
-	st_rs_cursor_finish(frac, cur, src_avail, frac_io, used_out, locked);
+	if (group != 0u) {
+		st_rs_cursor_finish_g(frac, cur, src_avail, frac_io, used_out,
+				      group, g_lead);
+	} else {
+		st_rs_cursor_finish(frac, cur, src_avail, frac_io, used_out, locked);
+	}
 }
 #endif /* SP1_XFER_ENABLE */
 
@@ -3493,13 +3539,11 @@ static void stem_audio_block(int16_t *s, int32_t m0, int32_t md, int32_t mv)
 	static uint32_t s_stem_underrun_shadow;
 
 	/* A WRAP armed against a window that has since been cancelled would
-	 * seek into a loop that no longer exists. Drop it and let the gain ramp
-	 * back; an ENTER or an EXIT stays valid because both name an absolute
+	 * seek into a loop that no longer exists. Drop it and turn the fade
+	 * around (st68: it used to run on to silence first); an ENTER or an EXIT stays valid because both name an absolute
 	 * frame that is still correct. */
-	if (s_stem_jump_pend == ST_SEAM_JUMP_WRAP &&
-	    atomic_get(&g_stem_loop_active) == 0) {
-		s_stem_jump_pend = 0u;
-	}
+	st_xport_wrap_abandon(&s_stem_jump_pend, ST_SEAM_JUMP_WRAP,
+			      atomic_get(&g_stem_loop_active) != 0, &s_stem_seam);
 	/* BEAT PULSE: largest absolute sample magnitude each stem produced in
 	 * THIS block, in the stored domain (ST11_PCM_BIT_DEPTH bits signed).
 	 * Block-local until the single publication at the end. */
@@ -8443,7 +8487,8 @@ static void controls_diag(void)
 	 * lines once. Reading them while a song plays is the st64 mistake.
 	 *
 	 *   blk run runmx   blocks, render runs, most runs in one block
-	 *   u l i           runs on the unity / shared-lane / per-lane path
+	 *   u l g i         runs on the unity / shared-lane / forward-group
+	 *                   (one stem reversed) / per-lane path
 	 *   stall all stallmx  stalled blocks, of which nothing-resident, and
 	 *                   the longest single stall in blocks
 	 *   degr            runs played with a forward stem silent
@@ -8457,10 +8502,11 @@ static void controls_diag(void)
 	 *   over ausmx      audio blocks over the 5333 us budget, worst block us
 	 *   sil silmx       per stem: runs rendered silent, longest silent streak
 	 */
-	printk("XPORT blk=%u run=%u runmx=%u u=%u l=%u i=%u stall=%u all=%u stallmx=%u degr=%u\n",
+	printk("XPORT blk=%u run=%u runmx=%u u=%u l=%u g=%u i=%u stall=%u all=%u stallmx=%u degr=%u\n",
 	       (unsigned)s_xp_diag.blocks, (unsigned)s_xp_diag.runs,
 	       (unsigned)s_xp_diag.runs_max, (unsigned)s_xp_diag.unity_runs,
-	       (unsigned)s_xp_diag.locked_runs, (unsigned)s_xp_diag.indep_runs,
+	       (unsigned)s_xp_diag.locked_runs, (unsigned)s_xp_diag.group_runs,
+	       (unsigned)s_xp_diag.indep_runs,
 	       (unsigned)s_xp_diag.stall_blocks, (unsigned)s_xp_diag.stall_all,
 	       (unsigned)s_xp_diag.stall_max, (unsigned)s_xp_diag.degraded_runs);
 	diag_breathe();
@@ -10491,7 +10537,15 @@ int main(void)
 #if SP1_XFER_ENABLE
 		{
 			st_fx_in_t fi;
-			bool chord = st_vol_is_chord(st_vol_raw);
+			/* st68: the overlay is fed the DEBOUNCED reading every
+			 * other consumer of this rail already used. Fed the raw
+			 * decode, it read the rail sweeping through the Vol-
+			 * band on a rocker-up or Vol+ press or release as a
+			 * quick Vol- tap, and fired a master-volume step down
+			 * (st_vol_route.h). */
+			const enum vol_btn st_vdeb = st_vol_route_overlay_in(
+				&s_vol_route, st_vraw, g_stem_ctl_out.vol_owned);
+			bool chord = (st_vdeb == VOL_BOTH);
 
 			memset(&fi, 0, sizeof(fi));
 			/* A ladder reports ONE state, so a real chord arrives as
@@ -10499,8 +10553,8 @@ int main(void)
 			 * flags are raised together and the arrival window sees
 			 * a zero-gap chord, which is the same-scan case the
 			 * overlay's state machine already handles. */
-			fi.vol_minus_down = chord || (st_vraw == VOL_DOWN);
-			fi.vol_plus_down  = chord || (st_vraw == VOL_UP);
+			fi.vol_minus_down = chord || (st_vdeb == VOL_DOWN);
+			fi.vol_plus_down  = chord || (st_vdeb == VOL_UP);
 			fi.function_down  = pwr_pressed();
 			/* From the overlay's OWN ladder, fed the true raw above.
 			 * NOT g_stem_ctl_out.track_mask: that is derived from the
@@ -10511,6 +10565,12 @@ int main(void)
 			fi.now_ms         = (uint32_t)k_uptime_get();
 
 			st_fx_ctl_service(&g_stem_fx_ctl, &fi, &g_stem_fx_out);
+			/* A tap the overlay withheld while the loop owns Volume is
+			 * the loop's resize, not master volume (st_vol_route.h). */
+			s_vol_tap = st_vol_route_loop_tap(&s_vol_route,
+							   g_stem_fx_out.vol_minus_fire,
+							   g_stem_fx_out.vol_plus_fire,
+							   g_stem_ctl_out.vol_owned);
 
 			s_fx_target       = g_stem_fx_out.target_stem;
 			/* NO fx_open TERM. The overlay decides which effects
@@ -10553,6 +10613,7 @@ int main(void)
 			 * control and must never resize a loop. */
 			ci.vol_dir        = (st_vraw == VOL_DOWN) ? -1
 					     : (st_vraw == VOL_UP) ? 1 : 0;
+			ci.vol_tap_dir    = (int8_t)s_vol_tap;
 			ci.function_down  = pwr_pressed();
 			ci.stem_song      = stem_ctl;
 			ci.playing        = (g_playing != 0);
@@ -11498,115 +11559,31 @@ int main(void)
 			/* VOL ladder (master vol buttons + FWD/RWD varispeed rocker), DEBOUNCED
 			 * the same sticky way as the tracks — it sits on the same noisy rail and
 			 * single raw reads were causing spurious volume/tempo jumps. */
-			static enum vol_btn vcommit = VOL_NONE, vcand = VOL_NONE;
-			static int vcnt;
-			/* The pass's ONE reading of this rail (taken at the top,
-			 * where the dispatcher could also see it). No second
-			 * conversion. */
-			enum vol_btn vraw = st_vraw;
-			enum vol_btn vbefore = vcommit;
-			if (vraw == vcommit)       { vcnt = 0; }
-			else if (vraw == vcand)    { if (++vcnt >= 3) { vcommit = vraw; vcnt = 0; } }
-			else                       { vcand = vraw; vcnt = 1; }
-
-			/* master volume: one perceptual (~3 dB) step per fresh press, along
-			 * g_vol_table[] — gradual from full (256) down to fully muted (0).
-			 * Hold to repeat for a quick sweep. */
+			/* st68: the debounce, the hold-to-repeat and the decision
+			 * whether a press may step master volume at all live in
+			 * st_vol_route.h, which the control-surface gate links. A
+			 * press the LOOP owns -- resized by it, tapped into it, or
+			 * still held from either -- never steps master volume.
+			 * vcommit, the committed reading, is still what the pitch
+			 * rocker below reads. */
 			{
-				static int64_t vrep_t = -1, vrep_last;
-				/* True once the overlay's edge has already stepped
-				 * this press, so the level path below does not step
-				 * it a second time. Cleared when the rail returns to
-				 * idle. */
-				static bool vfired;
-				int vdir = (vcommit == VOL_UP) ? 1 : (vcommit == VOL_DOWN) ? -1 : 0;
+				const int vstep = st_vol_route_master(
+					&s_vol_route, st_vraw,
+					st_vol_decode(st_vol_raw) == VOL_NONE,
+					g_stem_fx_out.vol_minus_fire,
+					g_stem_fx_out.vol_plus_fire,
+					g_stem_ctl_out.vol_consumed,
+					k_uptime_get());
 
-				/* A Volume press the loop is using as a division
-				 * change is NOT also a master-volume change. One
-				 * press does one thing. */
-				if (g_stem_ctl_out.vol_consumed) {
-					vdir = 0;
-				}
-				int vstep = 0;
-				int64_t tnow = k_uptime_get();
-
-				/* ---- ONE CLICK, ONE STEP ---------------------------
-				 * A TAP MUST WORK. Volume shares its buttons with the
-				 * FX entry chord, so every press is withheld for the
-				 * 120 ms arrival window while the overlay decides
-				 * whether a second button is joining it. A press
-				 * released inside that window -- an ordinary quick
-				 * click -- therefore never reaches the level-based
-				 * path below at all: by the time the rail is handed
-				 * back the button is already up.
-				 *
-				 * That is why volume behaved like a slider you had to
-				 * HOLD. The overlay always emitted the right signal
-				 * for it (vol_*_fire, "this was an ordinary press,
-				 * act on it once") and main.c simply never read it.
-				 *
-				 * Read now, as one step, with no debounce of its own:
-				 * st_fx_ctl.c has already resolved the gesture, and
-				 * re-debouncing a decision would just delay it. */
-				{
-					int fdir = 0;
-
-					if (g_stem_fx_out.vol_plus_fire)  fdir = 1;
-					if (g_stem_fx_out.vol_minus_fire) fdir = -1;
-					if (fdir != 0 && !g_stem_ctl_out.vol_consumed) {
-						g_vol_idx += fdir;
-						if (g_vol_idx < 0) g_vol_idx = 0;
-						if (g_vol_idx > VOL_STEPS) g_vol_idx = VOL_STEPS;
-						g_master_vol_q8 = g_vol_table[g_vol_idx];
-						/* Hold-to-repeat starts from HERE, so a held
-						 * press sweeps after the usual delay without
-						 * the level path re-stepping it first. */
-						vfired = true;
-						vrep_t = tnow;
-						vrep_last = tnow;
-					}
-				}
-
-				if (vdir != 0) {
-					if (vcommit != vbefore) {
-						/* Fresh commit. Step unless the overlay's
-						 * edge already did it for this press. */
-						if (!vfired) { vstep = 1; vrep_t = tnow; vrep_last = tnow; }
-					} else if (tnow - vrep_t >= 500 && tnow - vrep_last >= 110) {
-						vstep = 1; vrep_last = tnow;
-					}
-				} else { vrep_t = -1; }
-				/* Armed again only when the button is PHYSICALLY up.
-				 * Tested against the raw rail, not st_vraw: the
-				 * overlay sets st_vraw to VOL_NONE whenever it claims
-				 * a press, so using it here would re-arm mid-hold and
-				 * let the level path fire a second step for the same
-				 * click. */
-				if (st_vol_decode(st_vol_raw) == VOL_NONE) {
-					vfired = false;
-				}
-				/* ---- LOOP DIVISION vs MASTER VOLUME ----------------
-				 * The division change is st_ctl_service()'s: it sees
-				 * the same rail sample this block does, debounces it
-				 * to one edge per press, and reports back through
-				 * vol_consumed (applied to `vdir` above) whether it
-				 * took the press. There is no second edge flag and no
-				 * one-pass hand-off between blocks -- the st15 pair of
-				 * g_stem_loop_vol_*_edge globals is gone.
-				 *
-				 * The rule the dispatcher implements: a Volume press
-				 * resizes the loop only while a modifier is physically
-				 * held -- PLAY during a momentary loop, FUNCTION once
-				 * it is latched. A bare Volume press is always master
-				 * volume, which is the behaviour a player relies on
-				 * constantly. */
-				if (vstep) {
-					g_vol_idx += vdir;
+				if (vstep != 0) {
+					g_vol_idx += vstep;
 					if (g_vol_idx < 0) g_vol_idx = 0;
 					if (g_vol_idx > VOL_STEPS) g_vol_idx = VOL_STEPS;
 					g_master_vol_q8 = g_vol_table[g_vol_idx];
 				}
 			}
+			const enum vol_btn vcommit = s_vol_route.vcommit;
+			const enum vol_btn vbefore = s_vol_route.vbefore;
 			/* FWD/RWD rocker -> tempo, 1 BPM PER CLICK for fine control (the old
 			 * version ramped ~37 BPM/s — way too coarse). Holding repeats slowly
 			 * (~12 BPM/s) after 600 ms so big jumps don't need 40 clicks. Speed is
