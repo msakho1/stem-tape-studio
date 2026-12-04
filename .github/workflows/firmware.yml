@@ -2054,27 +2054,66 @@ jobs:
             -o audit/test_fx_wiring_gate
           ./audit/test_fx_wiring_gate | tee audit/fx-wiring.txt
           grep -q 'FX WIRING GATE PASSED' audit/fx-wiring.txt
-          # THE GATE COPIES main.c's INSERTION ARITHMETIC, because a host
-          # file cannot call main.c's static render function. That copy is
-          # only worth anything while the original still exists and still
-          # looks like it, so assert the real call sites directly. Counted,
-          # not merely present: exactly two st_fx_process() sites (one per
-          # scope) and one st_fx_prepare(). A third would mean the rack is
-          # being applied somewhere this gate does not model.
+          # THE GATE TRANSCRIBES main.c's CALL ORDER, because a host file
+          # cannot call main.c's static render function. (The insertion
+          # arithmetic itself is no longer a copy: st_fx_insert.h is
+          # included by both.) That transcription is only worth anything
+          # while the original still exists and still looks like it, so
+          # assert the real call sites directly. Counted, not merely
+          # present: one PUT and one GET per scope, the rack run exactly
+          # once, one st_fx_prepare(). A second run site would mean the
+          # rack is being applied somewhere this gate does not model.
           M=firmware/stemtape_player/src/main.c
-          NPROC="$(grep -c 'st_fx_process(&g_stem_fx' "$M" || true)"
-          NPREP="$(grep -c 'st_fx_prepare(&g_stem_fx' "$M" || true)"
-          echo "main.c FX insertion sites: st_fx_process=${NPROC} st_fx_prepare=${NPREP}"
-          if [ "$NPROC" -ne 2 ]; then
-            echo "FAIL: expected exactly 2 st_fx_process() call sites in main.c, found ${NPROC}"
-            grep -n 'st_fx_process' "$M" || true
+          count() { grep -c "$1" "$M" || true; }
+          NRUN="$(count 'st_fx_ins_run(&g_stem_fx_ins, &g_stem_fx')"
+          NPREP="$(count 'st_fx_prepare(&g_stem_fx')"
+          NPUTS="$(count 'st_fx_ins_put_stem(&g_stem_fx_ins')"
+          NPUTG="$(count 'st_fx_ins_put_global(&g_stem_fx_ins')"
+          NGETS="$(count 'st_fx_ins_get_stem(&g_stem_fx_ins')"
+          NGETG="$(count 'st_fx_ins_get_global(&g_stem_fx_ins')"
+          NDIRECT="$(count 'st_fx_process_block(')"
+          echo "main.c FX sites: prepare=${NPREP} run=${NRUN} put=${NPUTS}/${NPUTG} get=${NGETS}/${NGETG} direct=${NDIRECT}"
+          for pair in "prepare:${NPREP}" "run:${NRUN}" "put_stem:${NPUTS}" \
+                      "put_global:${NPUTG}" "get_stem:${NGETS}" "get_global:${NGETG}"; do
+            if [ "${pair#*:}" -ne 1 ]; then
+              echo "FAIL: expected exactly 1 ${pair%%:*} site in main.c, found ${pair#*:}"
+              grep -n 'st_fx_' "$M" || true
+              exit 1
+            fi
+          done
+          if [ "$NDIRECT" -ne 0 ]; then
+            echo "FAIL: main.c calls st_fx_process_block() directly; the rack"
+            echo "      must be reached through st_fx_insert.h, which the gate links"
             exit 1
           fi
-          if [ "$NPREP" -ne 1 ]; then
-            echo "FAIL: expected exactly 1 st_fx_prepare() call site in main.c, found ${NPREP}"
-            grep -n 'st_fx_prepare' "$M" || true
-            exit 1
-          fi
+          # THE RACK IS GIVEN SAMPLES, NEVER THE TRANSPORT. Its two entry
+          # points take a tempo, a rate, a mask, the parameters and a
+          # buffer. None of the things that own position may appear in the
+          # arguments of any st_fx_ call in main.c -- that is the whole of
+          # "an effect cannot move a head", checked as text because it is
+          # a property of the call sites.
+          python3 - "$M" <<'PY'
+          import re, sys
+          src = open(sys.argv[1], encoding="utf-8").read()
+          src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+          bad = []
+          for m in re.finditer(r"\bst_fx_(?:prepare|running|ins_\w+)\s*\(", src):
+              depth, i = 1, m.end()
+              while depth and i < len(src):
+                  depth += (src[i] == "(") - (src[i] == ")")
+                  i += 1
+              args = src[m.end():i - 1]
+              for word in ("heads", "song_frame", "g_stem_stream", "cur[", "dirs",
+                           "frame_in_group", "g_stem_loop", "s_stem_transport",
+                           "st_stream_", "st_xport_"):
+                  if word in args:
+                      bad.append((m.group(0), word, " ".join(args.split())))
+          for call, word, args in bad:
+              print(f"FAIL: {call}...) is handed '{word}': {args}")
+          if bad:
+              sys.exit(1)
+          print("FX call sites take no head, position, direction, stream or loop state")
+          PY
           # And that the mask the overlay publishes is what prepare receives
           # -- the link mutation B in the wiring gate simulates breaking.
           if ! grep -q 's_fx_active_mask' "$M"; then
@@ -2104,7 +2143,7 @@ jobs:
             grep -nE 's_fx_(stem|global)_scope[[:space:]]*=' "$M"
             exit 1
           fi
-          echo "FX production wiring: 2 process sites, 1 prepare site, mask published, insertion not gated on fx_open"
+          echo "FX production wiring: 1 prepare, 1 run, PUT/GET per scope, mask published, insertion not gated on fx_open"
           {
             echo '### Stem Tape FX production wiring'
             echo '```text'

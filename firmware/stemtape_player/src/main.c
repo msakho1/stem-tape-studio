@@ -361,6 +361,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_vol_route.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
+#include "st_fx_insert.h"
 #include "st_ctl.h"
 #include "st_loop.h"
 #include "st_stix.h"
@@ -2836,6 +2837,10 @@ static st_inertia_t       s_stem_inertia;
  * predictable branch each, and so "no scope" costs nothing at all.
  */
 static st_fx_t   g_stem_fx;
+/* st69: one run's worth of samples on their way through the rack. The rack is
+ * no longer called from inside the frame loop -- st_fx_insert.h says why --
+ * so the loop parks what it will process here. Audio thread only. */
+static st_fx_ins_t g_stem_fx_ins;
 static uint8_t   s_fx_target;         /* 0..3, STEM scope */
 /*
  * WHERE THE RACK IS INSERTED -- and NOT whether the overlay happens to be
@@ -3016,6 +3021,11 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	/* Hoisted out of the 48 kHz loop: with the overlay never opened this is
 	 * false and the whole rack costs one test per block. */
 	const bool fx_on = st_fx_running(&g_stem_fx);
+	/* st69: HOW the rack is in this run, decided once. The rack itself runs
+	 * after the frame loop, over the whole run (st_fx_insert.h). */
+	const st_fx_ins_mode_t fx_ins =
+		st_fx_ins_mode(fx_on, s_fx_stem_scope, s_fx_global_scope, n);
+	const uint32_t fx_target = s_fx_target;
 	/*
 	 * THE TRANSPORT IS AT NOMINAL SPEED almost always -- inertia bends it
 	 * only for the few hundred milliseconds of a spin-up or spin-down. That
@@ -3191,50 +3201,6 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			}
 		}
 
-		/* ---- THE FX RACK, STEM SCOPE ------------------------------
-		 * Before the mix, so it lands where the contract puts it:
-		 *   decoded stem -> RACK -> stem fader -> solo -> stem mix.
-		 * One rack, one stem: g_stem_fx_target names it, and moving the
-		 * target moves this same rack, which is why the stem it leaves
-		 * returns to dry with nothing to tear down. The decoder's Q23
-		 * domain is the rack's domain, so nothing is scaled here. */
-		if (s_fx_stem_scope && fx_on) {
-			/* INTO THE RACK'S OWN DOMAIN, AND BACK.
-			 *
-			 * The rack is Q23 throughout (ST_FX_SHIFT) -- the
-			 * distortion's curve is indexed against 2^23 full
-			 * scale, and the filter's and the echo's coefficients
-			 * are all fixed point against it. A v1.2
-			 * stem sample WAS Q23, so the stem-scope insertion could
-			 * hand it over untouched; a v1.3 sample is Q15, which is
-			 * 256x smaller.
-			 *
-			 * Handing that straight to the rack would not fail
-			 * loudly. It would work, quietly and wrongly: every
-			 * sample lands in the bottom 1/256 of the shaper's
-			 * curve, where tanh is indistinguishable from a
-			 * straight line, so "distortion" would become a gain
-			 * stage that does nothing. The GLOBAL scope below has
-			 * always done this shift, because the mixer has always
-			 * handed it int16 -- v1.3 simply makes both insertion
-			 * points the same shape. */
-			int32_t fl = frame.stem_l[s_fx_target] << ST_FX_STEM_SHIFT;
-			int32_t fr = frame.stem_r[s_fx_target] << ST_FX_STEM_SHIFT;
-
-			/* SAMPLES IN, SAMPLES OUT. The rack is handed this
-			 * stem's audio and nothing about where it came from:
-			 * not a position, not a direction, not a stream. So
-			 * it is the same call whether the stem is forward,
-			 * reversed, pitched or inside a loop, and there is
-			 * nothing in it that could move a head. */
-			st_fx_process(&g_stem_fx, &fl, &fr);
-			/* st_fx_process() clamps its output to the Q23 range, so
-			 * the shift back cannot exceed the stored sample's own
-			 * range and needs no second saturation. */
-			frame.stem_l[s_fx_target] = fl >> ST_FX_STEM_SHIFT;
-			frame.stem_r[s_fx_target] = fr >> ST_FX_STEM_SHIFT;
-		}
-
 		/* INLINE, from st_stem_mix.h -- the last out-of-line
 		 * cross-translation-unit call this loop made. The decode
 		 * (st45) and the seam were already inline; what was left was
@@ -3297,32 +3263,28 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		 * prepared() has already saturated into int16 range and master
 		 * volume only attenuates (Q8 unity = 256 is its clamped
 		 * maximum), so the product cannot leave int16 range. */
-		/* ---- THE FX RACK, GLOBAL SCOPE ----------------------------
-		 * After the audible stem mix -- so it carries every stem, the
-		 * faders and the solo result the contract already ordered -- and
-		 * before the master-volume/seam output stage. The SAME rack
-		 * instance as the stem path above; only its insertion point
-		 * differs, which is what "one rack" means.
+		/* ---- THE FX RACK: PARK THIS FRAME FOR IT -----------------
+		 * The rack is not called here. When it is in this run, the
+		 * samples it will process are put aside and this frame's
+		 * output is held back until the rack has run over the whole
+		 * run, just below the loop.
 		 *
-		 * The mixer hands back int16; the rack works in Q23, so the pair
-		 * is shifted up 8 and saturated back. Two shifts, no scaling
-		 * decision, one processing path for both scopes. */
-		if (s_fx_global_scope && fx_on) {
-			int32_t gl = (int32_t)stem_l << 8;
-			int32_t gr = (int32_t)stem_r << 8;
-
-			st_fx_process(&g_stem_fx, &gl, &gr);
-			gl >>= 8;
-			gr >>= 8;
-			if (gl > INT16_MAX) gl = INT16_MAX;
-			if (gl < INT16_MIN) gl = INT16_MIN;
-			if (gr > INT16_MAX) gr = INT16_MAX;
-			if (gr < INT16_MIN) gr = INT16_MIN;
-			stem_l = (int16_t)gl;
-			stem_r = (int16_t)gr;
-		}
-
-		{
+		 * STEM scope: the mixer above ran on the UNTOUCHED frame, so
+		 * the meters and the other three stems saw what they always
+		 * see; what is parked is the target stem's own samples and
+		 * the mix with that stem taken back out. GLOBAL scope: the
+		 * finished mix. Neither is told where the samples came from
+		 * (st_fx_insert.h, "nothing here knows about the transport").
+		 *
+		 * With no effect running this is one compare per frame and
+		 * the frame goes straight out, exactly as before. */
+		if (fx_ins == ST_FX_INS_STEM) {
+			st_fx_ins_put_stem(&g_stem_fx_ins, k, frame.stem_l[fx_target],
+					    frame.stem_r[fx_target],
+					    prep->gain_q8[fx_target], stem_l, stem_r);
+		} else if (fx_ins == ST_FX_INS_GLOBAL) {
+			st_fx_ins_put_global(&g_stem_fx_ins, k, stem_l, stem_r);
+		} else {
 			const int32_t m = md ? (m0 + ((md * (int32_t)(f + 1)) >> 8)) : mv;
 			/* THE SEAM, applied exactly where the base SP-1 applies
 			 * its BOUNDARY FADE: one more Q8 multiply on a value the
@@ -3334,8 +3296,38 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 
 			s[2 * f]     = (int16_t)(((((int32_t)stem_l * m) >> 8) * sg) >> 8);
 			s[2 * f + 1] = (int16_t)(((((int32_t)stem_r * m) >> 8) * sg) >> 8);
+			st_seam_tick(seam);
 		}
-		st_seam_tick(seam);
+	}
+
+	/* ---- THE FX RACK, ONCE FOR THE WHOLE RUN ----------------------
+	 * One call, n frames, then each parked frame goes through the SAME
+	 * master-volume and seam stage as above -- the seam ticked once per
+	 * frame, in order, so a loop wrap's fade lands on the same frames
+	 * whether or not an effect is running.
+	 *
+	 * Insertion order is unchanged from st68: STEM scope before the stem
+	 * fader and the mix, GLOBAL scope after the mix and before master
+	 * volume and the seam. */
+	if (fx_ins != ST_FX_INS_OFF) {
+		st_fx_ins_run(&g_stem_fx_ins, &g_stem_fx, n);
+
+		for (uint32_t k = 0; k < n; k++) {
+			const uint32_t f = f0 + k;
+			const int32_t m = md ? (m0 + ((md * (int32_t)(f + 1)) >> 8)) : mv;
+			const int32_t sg = (int32_t)st_seam_gain(seam);
+			int16_t stem_l, stem_r;
+
+			if (fx_ins == ST_FX_INS_STEM) {
+				st_fx_ins_get_stem(&g_stem_fx_ins, k, prep->gain_q8[fx_target],
+						    &stem_l, &stem_r);
+			} else {
+				st_fx_ins_get_global(&g_stem_fx_ins, k, &stem_l, &stem_r);
+			}
+			s[2 * f]     = (int16_t)(((((int32_t)stem_l * m) >> 8) * sg) >> 8);
+			s[2 * f + 1] = (int16_t)(((((int32_t)stem_r * m) >> 8) * sg) >> 8);
+			st_seam_tick(seam);
+		}
 	}
 
 	/* The SOURCE frames this run actually consumed, PER STEM, which is what

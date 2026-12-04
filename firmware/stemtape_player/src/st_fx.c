@@ -1078,14 +1078,3 @@ void st_fx_process_block(st_fx_t *fx, int32_t *io, uint32_t n)
 		fx->glide_left = (uint16_t)((fx->glide_left > n) ? fx->glide_left - n : 0u);
 	}
 }
-
-void st_fx_process(st_fx_t *fx, int32_t *l, int32_t *r)
-{
-	int32_t io[2];
-
-	io[0] = *l;
-	io[1] = *r;
-	st_fx_process_block(fx, io, 1u);
-	*l = io[0];
-	*r = io[1];
-}

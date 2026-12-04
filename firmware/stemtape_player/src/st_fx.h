@@ -240,9 +240,6 @@ bool st_fx_running(const st_fx_t *fx);
  */
 void st_fx_process_block(st_fx_t *fx, int32_t *io, uint32_t n);
 
-/* One frame: st_fx_process_block() with n = 1. */
-void st_fx_process(st_fx_t *fx, int32_t *l, int32_t *r);
-
 /* ---- exposed for the gates -------------------------------------------- */
 /* The saturation curve at a given drive (Q26) and trim (Q25): Q23 -> Q23. */
 int32_t st_fx_shape_dirt(int32_t x_q23, int32_t drive_q26, int32_t trim_q25);

@@ -1,33 +1,28 @@
 /*
  * test_fx_wiring_gate.c -- does the FX rack actually reach the audio?
  *
- * WHY THIS FILE EXISTS. tests/test_fx_gate.c proves the arithmetic and says so
- * itself, in its own last line: "host arithmetic only. Not production-linked
- * and not heard." tests/test_fx_ctl.c proves the button grammar, equally
- * standalone. Neither touches main.c. So the rack could have been correct
- * maths sitting in a function nothing called, and every gate in this
- * repository would still have been green -- the runtime symbol gate did not
- * even require st_fx_process() to survive linking.
+ * WHY THIS FILE EXISTS. tests/test_fx_gate.c proves the rack's arithmetic and
+ * says so in its own last lines; tests/test_fx_ctl.c proves the button
+ * grammar, equally standalone. Neither touches the render path. So the rack
+ * could have been correct maths sitting in a function nothing called, and
+ * both would still have been green.
  *
  * That gap is what this closes. It renders REAL decoded four-stem audio from
- * the frozen fixture through the SAME insertion arithmetic main.c performs,
- * at both of its two insertion points, and asserts the rack changes the
- * samples -- and, just as importantly, that it changes NOTHING when no effect
- * is held.
+ * the frozen fixture through the firmware's own insertion, at both of its
+ * scopes, and asserts the rack changes the samples -- and, just as
+ * importantly, that it changes NOTHING when no effect is held.
  *
  * WHAT MAKES IT A WIRING GATE RATHER THAN A SECOND DSP TEST. It never asserts
- * a sample value produced by st_fx_process(). Every expectation is a property
- * this file measures for itself out of the two rendered buffers -- energy
- * above a frequency, runs of exact silence, signal persisting after the input
- * stops. That keeps it honest about the one question it asks (is the rack in
- * the path, and does it do the kind of thing its name claims) without
- * re-deriving expected audio from the function under test, which would prove
- * nothing.
+ * a sample value produced by the rack. Every expectation is a property this
+ * file measures for itself out of the rendered buffers -- energy above a
+ * frequency, exact periodicity, signal persisting after the input stops, or
+ * exact equality with the render that had no rack in it.
  *
- * THE INSERTION ARITHMETIC IS COPIED FROM main.c DELIBERATELY, and the CI step
- * that runs this also greps main.c to prove those call sites still exist and
- * still look like this. A host file cannot call main.c's static render
- * function, so the alternative to copying is not testing it at all.
+ * THE INSERTION IS THE FIRMWARE'S OWN since st69: src/st_fx_insert.h is
+ * included here and by main.c. What this file still transcribes is the ORDER
+ * main.c calls it in (see render()), and the CI step that runs this greps
+ * main.c to prove those call sites still exist. A host file cannot call
+ * main.c's static render function.
  *
  * Build (from the repo root, which is where the fixture path resolves):
  *   cc -std=c11 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
@@ -49,6 +44,7 @@
 #include "st_stem_mix.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
+#include "st_fx_insert.h"
 
 static int g_checks, g_failures;
 
@@ -97,11 +93,22 @@ static void load_fixture(void)
 }
 
 /* ---------------------------------------------------------------------- *
- * THE RENDER. This mirrors main.c's stem_render_run(): decode, optional
- * STEM-scope rack in the decoder's own Q23 domain, the real prepared mixer,
- * then the optional GLOBAL-scope rack with the shift-up/saturate-back pair.
- * Master volume and the loop seam are deliberately left at unity so nothing
- * but the rack can move a sample.
+ * THE RENDER.
+ *
+ * WHAT IS REAL: the decode (st_sector_v11.c), the prepared mixer
+ * (st_stem_mix.c), the rack (st_fx.c), and -- since st69 -- the insertion
+ * itself: st_fx_insert.h is the file main.c's stem_render_run() includes, so
+ * what goes into the rack and how it comes back out is the firmware's own
+ * arithmetic here, not a copy of it.
+ *
+ * WHAT IS TRANSCRIBED from stem_render_run() and stem_audio_block(), and
+ * pinned against main.c by the workflow's text checks: the ORDER -- prepare
+ * once per 256-frame block; per frame decode, mix, PUT; after the run, the
+ * rack once, then GET per frame.
+ *
+ * Master volume and the loop seam are left at unity so nothing but the rack
+ * can move a sample. A block is split into runs the way the transport splits
+ * it (a sector boundary, a loop wrap), with lengths from g_run_len.
  * ---------------------------------------------------------------------- */
 /* Every parameter at its boot default: what the device plays if the player
  * never touches one. */
@@ -114,6 +121,13 @@ static const uint8_t k_macro[ST_FX_COUNT] = {
 
 /* What render() hands st_fx_prepare(); a case may point it elsewhere. */
 static const uint8_t *g_render_macro = k_macro;
+/* Stem gains for the prepared mixer; unity unless a case says otherwise. */
+static int32_t g_render_gain[ST11_STEM_COUNT] = { 256, 256, 256, 256 };
+/* Run length inside a block: 0 = one run per block, otherwise a repeating
+ * pattern seeded from this value. */
+static uint32_t g_run_len;
+/* When true the rack is NOT run between PUT and GET: the insertion alone. */
+static bool g_skip_rack;
 
 #define SCOPE_NONE   0
 #define SCOPE_STEM   1
@@ -124,90 +138,101 @@ static void render(int scope, uint8_t mask, uint32_t target_stem,
 		   int16_t *out_l, int16_t *out_r, bool silence_input_after,
 		   uint32_t silence_from)
 {
+	static st_fx_t fx;
+	static st_fx_ins_t ins;
 	st_stem_mix_channel_t ch[ST11_STEM_COUNT];
 	st_stem_mix_prepared_t prep;
-	st_fx_t fx;
-	uint32_t s, k;
+	uint32_t s, done = 0u, lcg = g_run_len * 2654435761u + 1u;
 
 	for (s = 0; s < ST11_STEM_COUNT; s++) {
-		ch[s].gain_q8 = 256;   /* unity: no fader colouring the result */
+		ch[s].gain_q8 = g_render_gain[s];
 		ch[s].mute = false;
 		ch[s].solo = false;
 	}
 	st_stem_mix_prepare(ch, &prep);
-
 	st_fx_reset(&fx);
-	/* 120 BPM at 48 kHz: 24000 frames per beat, downbeat at frame 0. The
-	 * exact tempo does not matter to a wiring question, but it must be a
-	 * real one -- st_fx_prepare() fails the tempo-locked effects CLOSED
-	 * when frames_per_beat is zero, and a gate that silently tested the
-	 * closed path would prove nothing. */
-	st_fx_prepare(&fx, 24000u, ST_FX_RATE_ONE, mask, g_render_macro);
 
-	for (k = 0; k < n; k++) {
-		/* THE FRAME COUNTER IS MONOTONIC, THE FIXTURE READ WRAPS.
-		 * The frozen fixture is 43 sectors -- 14,620 frames, about
-		 * 0.3 s -- which is shorter than a single beat at any musical
-		 * tempo, so a gate that ran only to the end of it could not
-		 * observe an echo repeat or a gate cycle at all. Reading it
-		 * modulo its length yields as much real fixture audio as the
-		 * test needs, while `f` keeps counting so the tempo-locked
-		 * effects see the continuous song position they would see in
-		 * production. The wrap puts one waveform discontinuity per lap
-		 * into the material; that is irrelevant to whether the rack is
-		 * in the path, and this file makes no seam claims. */
-		uint32_t f = first_frame + k;
-		uint32_t src = f % g_fix_frames;
-		uint32_t sec = src / ST11_FRAMES_PER_SECTOR;
-		uint32_t fis = src % ST11_FRAMES_PER_SECTOR;
-		st11_audio_frame_t frame;
-		int16_t stem_l, stem_r;
+	while (done < n) {
+		const uint32_t in_block = done % ST_FX_BLOCK_FRAMES;
+		uint32_t run = ST_FX_BLOCK_FRAMES - in_block;
+		st_fx_ins_mode_t mode;
+		uint32_t k;
 
-		st11_sector_decode_frame(g_fix + (size_t)sec * ST11_SECTOR_BYTES,
-					 fis, &frame);
-
-		/* For the echo test: cut the source dead partway through, so
-		 * anything still audible afterwards came from the rack. */
-		if (silence_input_after && k >= silence_from) {
-			memset(frame.stem_l, 0, sizeof(frame.stem_l));
-			memset(frame.stem_r, 0, sizeof(frame.stem_r));
+		/* ---- stem_audio_block(): the rack, once per block ----------
+		 * 120 BPM at 48 kHz, unity pitch. The exact tempo does not
+		 * matter to a wiring question, but it must be a real one: with
+		 * no tempo the two tempo-locked effects pass their input, and
+		 * a gate that tested that path would prove nothing. */
+		if (in_block == 0u) {
+			st_fx_prepare(&fx, 24000u, ST_FX_RATE_ONE, mask, g_render_macro);
+		}
+		if (g_run_len != 0u) {
+			lcg = lcg * 1664525u + 1013904223u;
+			run = 1u + (lcg >> 16) % g_run_len;
+			if (run > ST_FX_BLOCK_FRAMES - in_block) {
+				run = ST_FX_BLOCK_FRAMES - in_block;
+			}
+		}
+		if (run > n - done) {
+			run = n - done;
 		}
 
-		/* ---- main.c:1956-1963, STEM SCOPE ---- */
-		if (scope == SCOPE_STEM && st_fx_running(&fx)) {
-			/* Into the rack's Q23 domain and back -- see main.c's
-			 * own comment at this insertion point. A v1.3 stem
-			 * sample is Q15; handing it over unshifted would put
-			 * every sample in the linear bottom of the distortion
-			 * curve and the rack would quietly do almost nothing. */
-			int32_t fl = frame.stem_l[target_stem] << ST_FX_STEM_SHIFT;
-			int32_t fr = frame.stem_r[target_stem] << ST_FX_STEM_SHIFT;
+		/* ---- stem_render_run() ------------------------------------ */
+		mode = st_fx_ins_mode(st_fx_running(&fx), scope == SCOPE_STEM,
+				      scope == SCOPE_GLOBAL, run);
+		for (k = 0; k < run; k++) {
+			/* THE FIXTURE READ WRAPS. The frozen fixture is 43
+			 * sectors -- 14,620 frames, about 0.3 s -- shorter than
+			 * a beat, so it is read modulo its length. The wrap
+			 * puts one waveform discontinuity per lap into the
+			 * material; that is irrelevant to whether the rack is
+			 * in the path, and this file makes no seam claims. */
+			const uint32_t f = first_frame + done + k;
+			const uint32_t src = f % g_fix_frames;
+			const uint32_t sec = src / ST11_FRAMES_PER_SECTOR;
+			const uint32_t fis = src % ST11_FRAMES_PER_SECTOR;
+			st11_audio_frame_t frame;
+			int16_t stem_l, stem_r;
 
-			st_fx_process(&fx, &fl, &fr);
-			frame.stem_l[target_stem] = fl >> ST_FX_STEM_SHIFT;
-			frame.stem_r[target_stem] = fr >> ST_FX_STEM_SHIFT;
+			st11_sector_decode_frame(g_fix + (size_t)sec * ST11_SECTOR_BYTES,
+						 fis, &frame);
+
+			/* For the echo test: cut the source dead partway
+			 * through, so anything still audible afterwards came
+			 * from the rack. */
+			if (silence_input_after && done + k >= silence_from) {
+				memset(frame.stem_l, 0, sizeof(frame.stem_l));
+				memset(frame.stem_r, 0, sizeof(frame.stem_r));
+			}
+
+			st_stem_mix_frame_prepared_inline(&frame, &prep, &stem_l, &stem_r);
+
+			if (mode == ST_FX_INS_STEM) {
+				st_fx_ins_put_stem(&ins, k, frame.stem_l[target_stem],
+						    frame.stem_r[target_stem],
+						    prep.gain_q8[target_stem], stem_l, stem_r);
+			} else if (mode == ST_FX_INS_GLOBAL) {
+				st_fx_ins_put_global(&ins, k, stem_l, stem_r);
+			} else {
+				out_l[done + k] = stem_l;
+				out_r[done + k] = stem_r;
+			}
 		}
-
-		st_stem_mix_frame_prepared(&frame, &prep, &stem_l, &stem_r);
-
-		/* ---- main.c:2010-2023, GLOBAL SCOPE ---- */
-		if (scope == SCOPE_GLOBAL && st_fx_running(&fx)) {
-			int32_t gl = (int32_t)stem_l << 8;
-			int32_t gr = (int32_t)stem_r << 8;
-
-			st_fx_process(&fx, &gl, &gr);
-			gl >>= 8;
-			gr >>= 8;
-			if (gl > INT16_MAX) gl = INT16_MAX;
-			if (gl < INT16_MIN) gl = INT16_MIN;
-			if (gr > INT16_MAX) gr = INT16_MAX;
-			if (gr < INT16_MIN) gr = INT16_MIN;
-			stem_l = (int16_t)gl;
-			stem_r = (int16_t)gr;
+		if (mode != ST_FX_INS_OFF) {
+			if (!g_skip_rack) {
+				st_fx_ins_run(&ins, &fx, run);
+			}
+			for (k = 0; k < run; k++) {
+				if (mode == ST_FX_INS_STEM) {
+					st_fx_ins_get_stem(&ins, k, prep.gain_q8[target_stem],
+							    &out_l[done + k], &out_r[done + k]);
+				} else {
+					st_fx_ins_get_global(&ins, k, &out_l[done + k],
+							      &out_r[done + k]);
+				}
+			}
 		}
-
-		out_l[k] = stem_l;
-		out_r[k] = stem_r;
+		done += run;
 	}
 }
 
@@ -433,27 +458,42 @@ static void t_echo_reaches_audio(void)
  * ====================================================================== */
 static void t_stem_scope_reaches_audio(void)
 {
-	uint32_t diff_stem, diff_global;
+	static const uint8_t closed[ST_FX_COUNT] = {
+		[ST_FX_FILTER]  = 16u,
+		[ST_FX_ECHO]    = ST_FX_MACRO_DEFAULT_ECHO,
+		[ST_FX_DIRT]    = ST_FX_MACRO_DEFAULT_DIRT,
+		[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER,
+	};
+	double hf_dry, hf_stem, hf_global;
+	uint32_t diff_stem;
 
 	printf("\n-- STEM scope reaches the mix through one stem only\n");
 	render(SCOPE_NONE, 0, 0, 0, N, dry_l, dry_r, false, 0);
+	hf_dry = hf_energy(dry_l, N);
 
+	g_render_macro = closed;
 	render(SCOPE_STEM, ST_FX_BIT(ST_FX_FILTER), 0, 0, N,
 	       wet_l, wet_r, false, 0);
 	diff_stem = differing_samples(dry_l, wet_l, N);
+	hf_stem = hf_energy(wet_l, N);
 	CHECK(diff_stem > N / 10u,
 	      "STEM-scope filter changed only %u of %u samples", diff_stem, N);
 
 	render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_FILTER), 0, 0, N,
 	       wet_l, wet_r, false, 0);
-	diff_global = differing_samples(dry_l, wet_l, N);
+	hf_global = hf_energy(wet_l, N);
+	g_render_macro = k_macro;
 
-	CHECK(diff_global >= diff_stem,
-	      "filtering the whole mix (%u changed) moved less than filtering "
-	      "one stem (%u) -- the insertion points look swapped",
-	      diff_global, diff_stem);
-	printf("     samples changed: one stem %u, whole mix %u, of %u\n",
-	       diff_stem, diff_global, N);
+	/* Filtering one stem of four must take away SOME of the mix's highs,
+	 * and filtering the whole mix must take away more. (st68 compared
+	 * counts of changed samples, which stopped discriminating once both
+	 * renders changed nearly every sample.) */
+	CHECK(hf_stem < hf_dry && hf_global < hf_stem,
+	      "HF energy dry %.1f, one stem filtered %.1f, whole mix filtered %.1f "
+	      "-- the insertion points look swapped or missing",
+	      hf_dry, hf_stem, hf_global);
+	printf("     HF energy: dry %.1f, one stem filtered %.1f, whole mix %.1f\n",
+	       hf_dry, hf_stem, hf_global);
 }
 
 /* ======================================================================
@@ -621,9 +661,10 @@ static void t_latch_outlives_the_overlay(void)
 				       held ? ST_FX_BIT(ST_FX_FILTER) : 0u, k_macro);
 		}
 		if (st_fx_running(&fx)) {
-			int32_t r = frame.stem_r[0];
+			int32_t io[2] = { wet, frame.stem_r[0] };
 
-			st_fx_process(&fx, &wet, &r);
+			st_fx_process_block(&fx, io, 1u);
+			wet = io[0];
 		}
 
 		if (held && k > ST_FX_ENGAGE_FRAMES) {
@@ -683,11 +724,116 @@ static void t_latch_outlives_the_overlay(void)
 	       settled ? (unsigned)(settled - release_at) : 0u);
 }
 
+/* ======================================================================
+ * st69. THE INSERTION ALONE CHANGES NOTHING. With the rack skipped between
+ * PUT and GET, what comes back out must be the mixer's output, bit for bit:
+ * for every stem as the target, at unity and at reduced gains, and with the
+ * mix driven into the mixer's clamp. That identity is what the stutter's
+ * first pass and every engage ramp stand on.
+ * ====================================================================== */
+static void t_insertion_alone_is_the_identity(void)
+{
+	static const int32_t gains[3][ST11_STEM_COUNT] = {
+		{ 256, 256, 256, 256 }, { 181, 256, 37, 128 }, { 256, 0, 256, 256 },
+	};
+	uint32_t g, s, clipped = 0u, k;
+
+	printf("\n-- PUT then GET with no rack between them is the mixer's output\n");
+	g_skip_rack = true;
+	for (g = 0; g < 3u; g++) {
+		memcpy(g_render_gain, gains[g], sizeof(g_render_gain));
+		render(SCOPE_NONE, 0, 0, 0, N, dry_l, dry_r, false, 0);
+		for (k = 0; k < N; k++) {
+			if (dry_l[k] == INT16_MAX || dry_l[k] == INT16_MIN) clipped++;
+		}
+		for (s = 0; s < ST11_STEM_COUNT; s++) {
+			/* an effect "held", so the insertion is active */
+			render(SCOPE_STEM, ST_FX_BIT(ST_FX_FILTER), s, 0, N, wet_l, wet_r, false, 0);
+			CHECK(differing_samples(dry_l, wet_l, N) == 0u &&
+			      differing_samples(dry_r, wet_r, N) == 0u,
+			      "gain set %u, target stem %u: STEM-scope PUT/GET altered %u samples",
+			      g, s, differing_samples(dry_l, wet_l, N));
+		}
+		render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_FILTER), 0, 0, N, wet_l, wet_r, false, 0);
+		CHECK(differing_samples(dry_l, wet_l, N) == 0u &&
+		      differing_samples(dry_r, wet_r, N) == 0u,
+		      "gain set %u: GLOBAL-scope PUT/GET altered %u samples", g,
+		      differing_samples(dry_l, wet_l, N));
+	}
+	g_skip_rack = false;
+	memcpy(g_render_gain, gains[0], sizeof(g_render_gain));
+	printf("     3 gain sets x (4 targets + GLOBAL), %u frames each; %u of the "
+	       "reference samples sat on the mixer's clamp\n", N, clipped);
+}
+
+/* ======================================================================
+ * st69. THE STUTTER'S FIRST PASS, THROUGH THE REAL INSERTION, IS THE DRY MIX.
+ * In STEM scope the rack returns the target stem untouched for one fragment;
+ * the mix that leaves must then be the mix that would have left with no rack
+ * at all -- the other three stems, the fader and the clamp included.
+ * ====================================================================== */
+static void t_stutter_first_pass_is_the_dry_mix_in_stem_scope(void)
+{
+	const uint32_t L = 6000u;
+	uint32_t s;
+
+	printf("\n-- STEM scope: a stutter's first fragment leaves the mix untouched\n");
+	render(SCOPE_NONE, 0, 0, 0, N, dry_l, dry_r, false, 0);
+	for (s = 0; s < ST11_STEM_COUNT; s++) {
+		uint32_t later;
+
+		render(SCOPE_STEM, ST_FX_BIT(ST_FX_STUTTER), s, 0, N, wet_l, wet_r, false, 0);
+		CHECK(differing_samples(dry_l, wet_l, L) == 0u &&
+		      differing_samples(dry_r, wet_r, L) == 0u,
+		      "target %u: %u of the first %u frames differ from the dry mix", s,
+		      differing_samples(dry_l, wet_l, L), L);
+		later = differing_samples(dry_l + 2u * L, wet_l + 2u * L, N - 2u * L);
+		CHECK(later > (N - 2u * L) / 20u,
+		      "target %u: after it, only %u frames differ -- the repeats are not "
+		      "reaching the mix", s, later);
+	}
+}
+
+/* ======================================================================
+ * st69. HOW THE TRANSPORT SPLITS A BLOCK INTO RUNS MUST NOT MATTER. A sector
+ * boundary or a loop wrap ends a run mid-block; the rack is then called for
+ * each piece. The audio must be the same as if the block were one run.
+ * ====================================================================== */
+static void t_run_boundaries_are_inaudible(void)
+{
+	static int16_t one_l[N], one_r[N];
+	const uint8_t all = ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_ECHO) |
+			    ST_FX_BIT(ST_FX_DIRT) | ST_FX_BIT(ST_FX_STUTTER);
+	static const uint32_t pattern[] = { 1u, 7u, 61u, 200u };
+	uint32_t p;
+
+	printf("\n-- splitting a block into runs changes no sample\n");
+	g_run_len = 0u;
+	render(SCOPE_STEM, all, 2, 0, N, one_l, one_r, false, 0);
+	for (p = 0; p < 4u; p++) {
+		g_run_len = pattern[p];
+		render(SCOPE_STEM, all, 2, 0, N, wet_l, wet_r, false, 0);
+		CHECK(differing_samples(one_l, wet_l, N) == 0u &&
+		      differing_samples(one_r, wet_r, N) == 0u,
+		      "STEM scope, runs of up to %u: %u samples differ", pattern[p],
+		      differing_samples(one_l, wet_l, N));
+	}
+	g_run_len = 0u;
+	render(SCOPE_GLOBAL, all, 0, 0, N, one_l, one_r, false, 0);
+	g_run_len = 61u;
+	render(SCOPE_GLOBAL, all, 0, 0, N, wet_l, wet_r, false, 0);
+	CHECK(differing_samples(one_l, wet_l, N) == 0u &&
+	      differing_samples(one_r, wet_r, N) == 0u,
+	      "GLOBAL scope, runs of up to 61: %u samples differ",
+	      differing_samples(one_l, wet_l, N));
+	g_run_len = 0u;
+}
+
 int main(void)
 {
 	printf("== Stem Tape FX PRODUCTION WIRING gate ==\n");
-	printf("real four-stem fixture audio, through main.c's own insertion\n");
-	printf("arithmetic at both scopes. Properties are measured here; no\n");
+	printf("real four-stem fixture audio, through the firmware's own insertion\n");
+	printf("(st_fx_insert.h) at both scopes. Properties are measured here; no\n");
 	printf("expected sample is taken from the function under test.\n");
 
 	load_fixture();
@@ -702,6 +848,9 @@ int main(void)
 	t_every_stem_target_is_reachable();
 	t_global_shift_roundtrip_is_identity();
 	t_latch_outlives_the_overlay();
+	t_insertion_alone_is_the_identity();
+	t_stutter_first_pass_is_the_dry_mix_in_stem_scope();
+	t_run_boundaries_are_inaudible();
 
 	printf("\n%d checks, %d failures\n", g_checks, g_failures);
 	if (g_failures) {

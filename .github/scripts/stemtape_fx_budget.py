@@ -1,168 +1,115 @@
 #!/usr/bin/env python3
 """
-stemtape_fx_budget.py — the FX resource calculator for the ONE-RACK contract.
+stemtape_fx_budget.py -- the FX RAM arithmetic for the ONE-RACK contract (st69).
 
-SUPERSEDES the five-rack/twelve-algorithm analysis. That study answered a
-question the product decision then removed: it priced four stem racks plus a
-global rack, each with four banks of three selectable algorithms, and found
-676,140 B in mono against ~110,000 B of projected free RAM. Five racks are not
-part of the product, so that figure is no longer a constraint on anything. It
-is kept only in git history.
+Exactly ONE DSP rack exists. It is inserted either on one selected stem (STEM
+scope) or over the complete audible mix (GLOBAL scope), and moving the target
+moves the same rack. Four effects, one parameter each (0..20).
 
-WHAT THE PRODUCT ACTUALLY IS. Exactly ONE DSP rack exists. It is inserted
-either on one selected stem (STEM scope) or over the complete audible mix
-(GLOBAL scope), and moving the target moves the same rack — the previously
-targeted stem returns to dry. Four fixed effects, no algorithm selection, no
-user macro, no per-algorithm macro storage.
+  Filter      swept lowpass, 18 kHz .. 180 Hz, Q 1.25        state only
+  Distortion  tanh saturation, drive x1.5 .. x24             state only
+  Echo        repeats under the source, 1/4 .. 3/4 beat      a delay line
+  Stutter     a captured fragment retriggered, 1/8 .. 1/64   a capture buffer
 
-Fixed musical settings are the committed reference defaults from
-src/machine/fx12.ts, evaluated through src/audio/fx/banks.ts:
+TWO BUFFERS HOLD AUDIO ACROSS TIME, and they are the whole cost. Both are
+sized by musical time, so each is a statement about the slowest tempo at which
+a division still fits -- and when one does not fit, the firmware halves it
+(st_fx_echo_frames(), st_fx_stutter_frames()) rather than failing.
 
-  Filter      macro 0.50  -> lowpass 1800 Hz, Q 0.9        (banks.ts:104)
-  Delay/Echo  macro 0.50  -> 0.375 beat, feedback 0.43     (banks.ts:460-463)
-  Distortion  macro 0.35  -> tanh k=15, trim 0.8425        (banks.ts:202,228)
-  Gate        macro 0.50  -> 4 cycles/beat (1/16), 50% duty (banks.ts:391-397)
-
-All four have an explicit committed default. Nothing was invented.
-
-THE ONLY LARGE ALLOCATION IS THE ECHO DELAY LINE, and it is sized by musical
-time: 0.375 beat at the slowest admitted tempo. MIN_BPM is therefore a real
-decision and is stated here rather than buried.
+This script is arithmetic, not a measurement: the linked image is what
+stemtape_player_ram_inventory.py measures, against the `fx` category cap.
 """
 
 SR = 48000                  # Hz, fixed by the I2S path
-FREE_RAM_BEFORE_FX = 67618  # measured, commit 37a24f3 (st18)
+RAM_TOTAL = 262144
+MIN_FREE = 32768            # stemtape_player_ram_budgets.json min_free_bytes
 
-# ---------------------------------------------------------------------------
-# THE TWO DECISIONS THAT SIZE THE ECHO
-# ---------------------------------------------------------------------------
-# The slowest song the firmware admits. No BPM clamp exists in the firmware
-# today (st_beat_phase.c:9-30 accepts any nonzero bpm_q8), so this becomes the
-# clamp. 60 BPM is a genuine musical floor and a round number; the reference
-# song is 93.71 BPM, so this is comfortably below anything in use.
-MIN_BPM = 65.9
+# st68, measured from the linked image (a4901aa): 203,742 B used, of which the
+# st68 rack was 32,952 B.
+ST68_USED = 203742
+ST68_RACK = 32952
 
-# Delay storage is MONO Q15. The dry path stays fully stereo — only the echo's
-# wet return is summed to mono, which halves the one allocation that matters
-# and centres the repeats. A stereo line at this division and MIN_BPM would be
-# 72,000 B, more than the whole free-RAM budget before the cache rework.
-ECHO_CHANNELS = 1
-ECHO_BYTES_PER_SAMPLE = 2   # Q15 int16
+ECHO_FRAMES = 16384         # ST_FX_ECHO_MAX_FRAMES, mono Q15
+STUTTER_FRAMES = 8192       # ST_FX_STUTTER_FRAMES, mono Q15
+STUTTER_SPLICE = 128        # ST_FX_STUTTER_SPLICE
+BLOCK_FRAMES = 256          # ST_FX_BLOCK_FRAMES
+RACK_STRUCT = 49364         # sizeof(st_fx_t); tests/test_fx_gate.c prints it
+INSERT_SCRATCH = 2 * (2 * BLOCK_FRAMES) * 4     # st_fx_ins_t: work + rest, int32
 
-ECHO_DIVISION_BEATS = 0.375   # banks.ts:460 ratios[2] at macro 0.5
-ECHO_FEEDBACK = 0.43          # banks.ts:463 0.18 + 0.5 * 0.5
-ECHO_FEEDBACK_CLAMP = 0.72    # contract ceiling
+ECHO_DIVISIONS = [("3/4 beat", 0.75), ("1/2 beat", 0.5), ("3/8 beat", 0.375), ("1/4 beat", 0.25)]
+STUTTER_DIVISIONS = [("1/8", 2), ("1/8T", 3), ("1/16", 4), ("1/16T", 6), ("1/32", 8),
+                     ("1/32T", 12), ("1/64", 16)]
 
 
-def frames_per_beat(bpm):
-    return SR * 60.0 / bpm
-
-
-# Rounded DOWN to a power of two: masks instead of modulo in the 48 kHz
-# loop, and 32,768 B instead of 36,000 B, which is what keeps the image
-# above the free-RAM floor. MIN_BPM is the consequence, not the input.
-ECHO_MAX_FRAMES = 16384
-ECHO_BUFFER_BYTES = ECHO_MAX_FRAMES * ECHO_CHANNELS * ECHO_BYTES_PER_SAMPLE
-
-# ---------------------------------------------------------------------------
-# Persistent state, per effect. Stereo where the effect is stereo.
-# ---------------------------------------------------------------------------
-STATE = {
-    "filter": dict(
-        bytes=2 * 4 * 4 + 5 * 4,
-        note="biquad LP: 2 ch x (x1,x2,y1,y2) int32 + 5 Q14 coeffs"),
-    "distortion": dict(
-        bytes=2 * 4 * 4 + 5 * 4 + 8,
-        note="tame LP biquad (2 ch) + coeffs + trim/drive"),
-    "gate": dict(
-        bytes=4 + 4 + 4 + 4,
-        note="phase accumulator, step, current gain, div"),
-    "echo": dict(
-        bytes=4 + 4 + 2 * 4 + 4 + 4,
-        note="write index, length, damp LP state (mono), feedback, delay frames"),
-}
-
-RACK_STATE = dict(
-    bytes=4 * 4 + 4 + 4 + 4 + 4,
-    note="4 x engage ramp (phase+step), scope, target stem, latch mask, momentary mask")
-
-# Alignment: each block is 4-byte aligned; the echo buffer is int16 so it needs
-# 2-byte alignment but is placed on a 4-byte boundary with the rest.
-ALIGN = 4
-
-
-def align_up(n, a=ALIGN):
-    return (n + a - 1) // a * a
+def slowest_bpm(frames_available, beats):
+    """The slowest tempo at which `beats` of a beat still fits."""
+    return SR * 60.0 * beats / frames_available
 
 
 def main():
     print(__doc__)
+    echo_bytes = ECHO_FRAMES * 2
+    stutter_bytes = STUTTER_FRAMES * 2
+    state = RACK_STRUCT - echo_bytes - stutter_bytes
 
     print("=" * 78)
-    print("ECHO DELAY LINE — the only large allocation")
+    print("ECHO DELAY LINE")
     print("=" * 78)
-    print(f"  fixed tempo division      : {ECHO_DIVISION_BEATS} beat "
-          f"(banks.ts:460 ratios[2] at the committed default macro 0.5)")
-    print(f"  minimum admitted BPM      : {MIN_BPM:g}")
-    print(f"  frames per beat @ MIN_BPM : {frames_per_beat(MIN_BPM):,.0f}")
-    print(f"  maximum delay frames      : {ECHO_MAX_FRAMES:,}")
-    print(f"  sample format             : Q15 int16, "
-          f"{'mono' if ECHO_CHANNELS == 1 else 'stereo'} wet return")
-    print(f"  exact delay-buffer bytes  : {ECHO_BUFFER_BYTES:,}")
-    print(f"  feedback at default       : {ECHO_FEEDBACK} "
-          f"(contract clamp {ECHO_FEEDBACK_CLAMP})")
-    print(f"  a STEREO line would be    : {ECHO_MAX_FRAMES * 2 * 2:,} B  -- rejected")
+    print(f"  {ECHO_FRAMES:,} frames, mono Q15 = {echo_bytes:,} B  (341 ms)")
+    for name, beats in ECHO_DIVISIONS:
+        print(f"    {name:<9} fits down to {slowest_bpm(ECHO_FRAMES - 1, beats):6.1f} BPM")
+    print("  below that tempo the division is halved until it fits.")
+    print(f"  a STEREO line would be {echo_bytes * 2:,} B -- rejected.")
+
+    print()
+    print("=" * 78)
+    print("STUTTER CAPTURE")
+    print("=" * 78)
+    usable = STUTTER_FRAMES - STUTTER_SPLICE
+    print(f"  {STUTTER_FRAMES:,} frames, mono Q15 = {stutter_bytes:,} B  "
+          f"({usable:,} of fragment + {STUTTER_SPLICE} of splice)")
+    for name, per_beat in STUTTER_DIVISIONS:
+        print(f"    {name:<6} note fits down to {slowest_bpm(usable, 1.0 / per_beat):6.1f} BPM")
+    print("  below that tempo the division is halved until it fits.")
+    print()
+    print("  WHY MONO. A stereo capture of the same length is another "
+          f"{stutter_bytes:,} B:")
+    for label, extra in (("mono (chosen)", 0), ("stereo, same length", stutter_bytes)):
+        used = ST68_USED - ST68_RACK + RACK_STRUCT + INSERT_SCRATCH + extra
+        free = RAM_TOTAL - used
+        print(f"    {label:<22} free RAM {free:>7,} B   "
+              f"{'above' if free >= MIN_FREE else 'BELOW'} the {MIN_FREE:,} B floor "
+              f"by {abs(free - MIN_FREE):,} B")
+    print("  and a stereo capture that fits (4,096 frames) cannot hold a 1/16 note")
+    print(f"  below {slowest_bpm(4096 - STUTTER_SPLICE, 0.25):.0f} BPM. So: mono, and a stuttered stem or mix is centred")
+    print("  while it repeats.")
 
     print()
     print("=" * 78)
     print("ONE-RACK RAM")
     print("=" * 78)
-    print(f"{'component':<16}{'bytes':>10}   note")
-    total_state = 0
-    for k, v in STATE.items():
-        total_state += v["bytes"]
-        print(f"{k:<16}{v['bytes']:>10,}   {v['note']}")
-    total_state += RACK_STATE["bytes"]
-    print(f"{'rack':<16}{RACK_STATE['bytes']:>10,}   {RACK_STATE['note']}")
-    print(f"{'':<16}{'-' * 10}")
-    print(f"{'persistent':<16}{total_state:>10,}   (all four effects + rack)")
-    print(f"{'echo buffer':<16}{ECHO_BUFFER_BYTES:>10,}")
-
-    scratch = 0
-    print(f"{'scratch':<16}{scratch:>10,}   none: every effect processes the "
-          f"output block in place")
-
-    fx_total = align_up(total_state) + align_up(ECHO_BUFFER_BYTES) + scratch
-    pad = fx_total - (total_state + ECHO_BUFFER_BYTES + scratch)
-    print(f"{'alignment pad':<16}{pad:>10,}")
-    print(f"{'':<16}{'=' * 10}")
-    print(f"{'TOTAL FX RAM':<16}{fx_total:>10,}")
+    rows = [("echo line", echo_bytes, "16,384 frames mono Q15"),
+            ("stutter capture", stutter_bytes, "8,192 frames mono Q15"),
+            ("rack state", state, "ramps, filter, distortion, echo, stutter, tempo"),
+            ("insertion scratch", INSERT_SCRATCH,
+             "one run through the rack: 256 frames x (Q23 pair + mix remainder)")]
+    for name, b, note in rows:
+        print(f"{name:<18}{b:>9,}   {note}")
+    total = RACK_STRUCT + INSERT_SCRATCH
+    print(f"{'':<18}{'=' * 9}")
+    print(f"{'TOTAL FX RAM':<18}{total:>9,}")
 
     print()
     print("=" * 78)
-    print("AGAINST THE IMAGE")
+    print("AGAINST THE IMAGE (projected from st68's measured 203,742 B used)")
     print("=" * 78)
-    after = FREE_RAM_BEFORE_FX - fx_total
-    print(f"  free RAM before FX (st18, 37a24f3) : {FREE_RAM_BEFORE_FX:>9,} B")
-    print(f"  FX cost                            : {fx_total:>9,} B")
-    print(f"  free RAM after FX (projected)      : {after:>9,} B")
-    print(f"  verdict                            : "
-          f"{'FITS' if after > 0 else 'DOES NOT FIT'}")
-    print()
-    print("  No new permanent 8 KiB sector buffer is added for FX.")
-    print("  The unified playback-cache and stale-memory cleanup continue")
-    print("  independently; the RAM they reclaim is NOT spent here.")
-
-    print()
-    print("=" * 78)
-    print("REMOVED FROM SCOPE — no memory is reserved for any of these")
-    print("=" * 78)
-    for name in ("Reel Flange", "Formant Shift", "Pitch Echo", "Granular Scatter",
-                 "Reverb", "Shimmer", "Spectral Freeze", "Exciter"):
-        print(f"    {name}")
-    print("  There are no per-bank arenas, no algorithm arrays and no macro")
-    print("  arrays: the four effects are fixed, so nothing is sized for a")
-    print("  member that cannot be selected.")
+    used = ST68_USED - ST68_RACK + total
+    print(f"  st68 used, less its 32,952 B rack : {ST68_USED - ST68_RACK:>9,} B")
+    print(f"  st69 FX                           : {total:>9,} B  (+{total - ST68_RACK:,})")
+    print(f"  projected used                    : {used:>9,} B")
+    print(f"  projected free                    : {RAM_TOTAL - used:>9,} B  "
+          f"(floor {MIN_FREE:,}, margin {RAM_TOTAL - used - MIN_FREE:,})")
+    print("  The linked image's real figure is the RAM inventory's, not this line.")
 
 
 if __name__ == "__main__":
