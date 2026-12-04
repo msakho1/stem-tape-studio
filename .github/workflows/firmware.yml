@@ -2868,6 +2868,92 @@ jobs:
             cat audit/vol-route-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape FX COMPOSITION -- FX, loop, volume and pitch on the same buttons (st69)
+        # Reverified against the source rather than the old diagnosis:
+        # engaging an effect inside a latched loop already worked in st68.
+        # Two things did not, and this gate built against st68 fails on
+        # both: with the overlay open, FUNCTION + Volume walked the FX
+        # target instead of resizing the latched loop; and a PLAY press
+        # (PLAY hides the Track buttons on their shared ladder) dropped a
+        # held effect for as long as PLAY was down. It also holds st69's
+        # parameter gesture -- an effect held + Volume -- to one meaning.
+        #
+        # REAL: st_fx_ctl.c, st_ctl.c, st_loop.c, st_ladder.c (both of
+        # main.c's instances), st_vol_route.h, st_led_mvp.c, in main.c's
+        # pass order (wiring check section K). MODELLED: the two ADC rails.
+        # NOT HERE: audio.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_ctl.c \
+            firmware/stemtape_player/src/st_loop.c \
+            firmware/stemtape_player/src/st_ladder.c \
+            firmware/stemtape_player/src/st_led_mvp.c \
+            firmware/stemtape_player/src/st_beat_phase.c \
+            firmware/stemtape_player/tests/test_fx_compose_gate.c \
+            -o audit/test_fx_compose_gate -lm
+          ./audit/test_fx_compose_gate | tee audit/fx-compose-gate.txt
+          grep -q 'FX COMPOSITION GATE PASSED' audit/fx-compose-gate.txt
+          for Q in 'a latched loop, then the overlay, then an effect' \
+                   'loop resizing while an effect is held' \
+                   'FUNCTION + Volume still walks the FX target' \
+                   'does not disengage the effect' \
+                   'PLAY + Volume resizes' \
+                   'GLOBAL scope, loop' \
+                   'Volume is still master volume' \
+                   "that effect's parameter, and nothing else" \
+                   'pitch, only'; do
+            grep -qF "$Q" audit/fx-compose-gate.txt || {
+              echo "::error::the FX composition gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_fx_compose_mutations.py \
+            audit/fx-compose-mutations.md | tee audit/fx-compose-mut.txt
+          grep -q 'All 12 mutations compile and turn the gate red' audit/fx-compose-mutations.md
+          {
+            echo '### Stem Tape FX composition (st69)'
+            echo '```text'
+            cat audit/fx-compose-gate.txt
+            echo '```'
+            cat audit/fx-compose-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape FX RACK -- mutations of the rack and of its insertion (st69)
+        # The rack's gate (tests/test_fx_gate.c) and the wiring gate
+        # (tests/test_fx_wiring_gate.c) both ran in the FX step above. This
+        # is what says they can tell a working rack from a broken one: 29
+        # edits to src/st_fx.c, src/st_fx.h and src/st_fx_insert.h, several
+        # of them exactly what st68 did, each of which must compile and
+        # turn its gate red for a behavioural reason.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          for Q in 'the response is the 12 dB/oct' \
+                   'the full sweep is smooth, bounded' \
+                   'it changes the tone, not the level' \
+                   'harmonics of the input, not noise' \
+                   'the source passes untouched and its repeats follow' \
+                   'feedback is bounded, release rings out' \
+                   'does not jump' \
+                   'its actual samples -- is repeated' \
+                   'retriggers are spliced, release crossfades' \
+                   'a block split into runs of any lengths' \
+                   '20 minutes of random playing'; do
+            grep -qF "$Q" audit/fx-gate.txt || {
+              echo "::error::the FX gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_fx_mutations.py \
+            audit/fx-mutations.md | tee audit/fx-mut.txt
+          grep -q 'All 29 mutations compile and turn their gate red' audit/fx-mutations.md
+          {
+            echo '### Stem Tape FX rack (st69)'
+            echo '```text'
+            cat audit/fx-gate.txt
+            echo '```'
+            cat audit/fx-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape ROCKER SEMITONES -- the Tape Looper's own pitch grid, reused
         # THE BRIEF: expose the semitone capability the Tape Looper already
         # has, rather than building a second pitch engine.
@@ -4161,7 +4247,7 @@ jobs:
           # names the call site, not merely the linkage.
           check st_stem_mix_prepare
           # THE FX RACK. Required here because until this was added, nothing
-          # in CI obliged st_fx_process() to survive linking at all: the two
+          # in CI obliged the rack's entry point to survive linking at all: the two
           # FX host tests exercise the module standalone and never touch
           # main.c, so a rack that had lost its call sites would have been
           # garbage-collected out of the image by -ffunction-sections/
@@ -4169,11 +4255,13 @@ jobs:
           # firmware would have shipped with correct FX arithmetic that no
           # audio ever passed through.
           #
-          # st_fx_process() is the per-frame entry point (both scopes call
-          # it) and st_fx_prepare() is the once-per-block tempo/mask publish.
-          # The companion "FX PRODUCTION WIRING" gate proves the rack changes
-          # real audio; these prove the code it proves is actually in the
-          # image that ships.
+          # st_fx_process_block() is the rack's one audio entry point since
+          # st69 (both scopes reach it through st_fx_insert.h, once per run)
+          # and st_fx_prepare() is the once-per-block tempo/mask/parameter
+          # publish. The companion "FX PRODUCTION WIRING" gate proves the
+          # rack changes real audio; these prove the code it proves is
+          # actually in the image that ships. The cycle-model step further
+          # down calls both at these very addresses.
           #
           # st_fx_reset() is deliberately NOT required, on the same grounds
           # this file already states for st_stem_mix_frame() and
@@ -4181,9 +4269,10 @@ jobs:
           # a memset to zero, and g_stem_fx is a file-scope static, so the
           # boot state it would produce is the one the loader already
           # guarantees. Requiring it would be requiring dead weight.
-          check st_fx_process
+          check st_fx_process_block
           check st_fx_prepare
           check_any g_stem_fx
+          check_any g_stem_fx_ins
           check st_stream_init
           check st_stream_required_sector
           # v1.2 song-planar RETIRED st_stream_validate_sector(). Not a
@@ -4595,6 +4684,35 @@ jobs:
       # genuinely left after the read-ahead ring. Being unable to read them
       # off a green build is not acceptable, so they get restated here, at
       # the very end, on success and on failure alike.
+      - name: FX rack cost on the linked image (Cortex-M4 cycle model, st69)
+        # WHY. Hardware reported crackle and slow-down with distortion and
+        # echo engaged. On this device audio-thread cycles come straight
+        # out of the streamer's read throughput, so what the rack costs is
+        # a property the build should state, not something discovered by
+        # ear. This loads zephyr.elf -- the image, not a test build -- into
+        # a Cortex-M4 emulator, calls st_fx_prepare() and
+        # st_fx_process_block() at their linked addresses the way the audio
+        # block does, and prices what executes (Cortex-M4 TRM table 3-1).
+        #
+        # WHAT IT IS NOT. A measurement on the device, the cost of the rest
+        # of the audio block, or a statement that the total fits beside the
+        # streamer. It is a deterministic model of the rack's own code,
+        # held to a ratchet (stemtape_fx_m4_budget.json).
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-input --disable-pip-version-check \
+            'unicorn==2.1.4' 'capstone==5.0.9'
+          python3 .github/scripts/stemtape_fx_m4_cost.py \
+            build-stemtape-player/zephyr/zephyr.elf \
+            --budget .github/scripts/stemtape_fx_m4_budget.json \
+            --report audit/fx-m4-cost.md | tee audit/fx-m4-cost.txt
+          grep -q 'FX M4 COST WITHIN BUDGET' audit/fx-m4-cost.txt
+          {
+            echo '### Stem Tape FX rack cost (st69)'
+            cat audit/fx-m4-cost.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: RAM inventory -- every writable symbol, reconciled to the linker
         # WHY THIS EXISTS. Every RAM figure in this repository used to be the
         # linker's single "RAM: N bytes" line plus hand-reading of the source.
@@ -4659,6 +4777,12 @@ jobs:
           # be somewhere both commits' logs actually show.
           if [ -f audit/rs-cursor-stack.txt ]; then
             echo "RENDERFRAME $(tr '\n' ' ' < audit/rs-cursor-stack.txt)"
+          fi
+          # st69: THE FX RACK'S MODELLED COST, restated here for the same
+          # reason as the render frame: it is the number to compare between
+          # commits, and it is produced far above the readable tail.
+          if [ -f audit/fx-m4-cost.txt ]; then
+            grep -E '^FXCOST ' audit/fx-m4-cost.txt | tail -n1 || true
           fi
           # THE CALIBRATION IMAGE'S IDENTITY, RESTATED HERE FOR THE SAME
           # REASON. It is printed once by the AIN1 CALIBRATION IMAGE step near

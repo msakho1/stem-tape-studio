@@ -1618,6 +1618,107 @@ def main() -> int:
         fail = True
     report.append("")
 
+    # ------------------------------------------------------------------
+    # K. (st69) THE FX RACK: fed by the overlay, run once per run, and
+    #    handed nothing that belongs to the transport.
+    #
+    # tests/test_fx_compose_gate.c and tests/test_fx_wiring_gate.c link the
+    # real modules and TRANSCRIBE the order main.c calls them in. This is
+    # what holds those transcriptions to main.c.
+    # ------------------------------------------------------------------
+    report.append("## K. The FX rack (st_fx.c, st_fx_ctl.c, st_fx_insert.h)")
+    report.append("")
+
+    # K-1. The control pass tells the overlay the two things st69 needs it
+    #      to know, boots its parameters, and publishes them.
+    k1 = {
+        "the overlay's own ladder feeds its Track mask":
+            re.search(r"fi\.track_down\s*=\s*st_ladder_mask\(&fx_track_ladder\)", main_code),
+        "PLAY hiding the Track rail is reported (track_hidden)":
+            re.search(r"fi\.track_hidden\s*=\s*st_ladder_play\(&fx_track_ladder\)", main_code),
+        "the loop's claim on Volume is reported (loop_owns_volume)":
+            re.search(r"fi\.loop_owns_volume\s*=\s*g_stem_ctl_out\.vol_owned", main_code),
+        "the parameters are published to the audio thread":
+            re.search(r"s_fx_macro\[fxe\]\s*=\s*g_stem_fx_out\.macro\[fxe\]", main_code),
+        "the overlay is reset at boot (its parameters are not all-zero)":
+            "st_fx_ctl_reset(&g_stem_fx_ctl)" in main_code,
+    }
+    k1_order = (main_code.find("fi.loop_owns_volume") < main_code.find("st_fx_ctl_service(")
+                < main_code.find("s_fx_macro[fxe]") < main_code.find("st_ctl_service("))
+    if all(k1.values()) and k1_order:
+        report.append("- present: the control pass feeds the overlay its own Track "
+                       "ladder, `track_hidden` and `loop_owns_volume`, resets it at "
+                       "boot, and publishes the four parameters")
+    else:
+        why = [name for name, ok in k1.items() if not ok]
+        if not k1_order:
+            why.append("the inputs are not set before st_fx_ctl_service(), or the "
+                       "parameters are not published after it")
+        report.append("- **MISSING/BAD**: FX control wiring: " + "; ".join(why))
+        fail = True
+
+    # K-2. The rack is prepared once per block, from the song's tempo, the
+    #      PITCH (not the inertia-scaled rate), the mask and the parameters.
+    prep_calls = re.findall(r"st_fx_prepare\(([^;]*?)\);", blk_code, flags=re.S)
+    prep_args = " ".join(prep_calls[0].split()) if len(prep_calls) == 1 else ""
+    want_prep = ("&g_stem_fx, g_stem_beat_timing.frames_per_beat, pitch_q16, "
+                 "s_fx_active_mask, s_fx_macro")
+    p_pitch = blk_code.find("const uint32_t pitch_q16")
+    p_prep = blk_code.find("st_fx_prepare(")
+    if prep_args == want_prep and 0 <= p_pitch < p_prep:
+        report.append("- present: `stem_audio_block()` prepares the rack once per "
+                       "block with the song tempo, the pitch, the active mask and "
+                       "the parameters, and nothing else")
+    else:
+        report.append("- **MISSING/BAD**: `st_fx_prepare()` in `stem_audio_block()`: "
+                       "want exactly one call with `(%s)` after pitch_q16 is known; "
+                       "found %d call(s): `%s`" % (want_prep, len(prep_calls), prep_args))
+        fail = True
+
+    # K-3. The render loop PUTs after the mixer, the rack runs once after
+    #      the loop, GET feeds the same output stage, and the seam ticks
+    #      once per frame on either path.
+    k3_order = ["st_fx_ins_mode(fx_on, s_fx_stem_scope, s_fx_global_scope, n)",
+                "st_stem_mix_frame_prepared_inline(",
+                "st_fx_ins_put_stem(", "st_fx_ins_put_global(",
+                "st_fx_ins_run(&g_stem_fx_ins, &g_stem_fx, n)",
+                "st_fx_ins_get_stem(", "st_fx_ins_get_global("]
+    k3_pos = [render_code.find(n) for n in k3_order]
+    k3_ok = all(q >= 0 for q in k3_pos) and k3_pos == sorted(k3_pos)
+    put_stem = re.search(r"st_fx_ins_put_stem\(([^;]*?)\);", render_code, flags=re.S)
+    put_args = " ".join(put_stem.group(1).split()) if put_stem else ""
+    put_ok = put_args == ("&g_stem_fx_ins, k, frame.stem_l[fx_target], "
+                          "frame.stem_r[fx_target], prep->gain_q8[fx_target], "
+                          "stem_l, stem_r")
+    get_ok = re.search(r"st_fx_ins_get_stem\(&g_stem_fx_ins,\s*k,\s*"
+                       r"prep->gain_q8\[fx_target\]", render_code) is not None
+    p_run = render_code.find("st_fx_ins_run(")
+    ticks = [m.start() for m in re.finditer(r"st_seam_tick\(seam\)", render_code)]
+    outs = [m.start() for m in re.finditer(r"s\[2 \* f\]\s*=", render_code)]
+    stage_ok = (len(ticks) == 2 and len(outs) == 2 and
+                outs[0] < ticks[0] < p_run < outs[1] < ticks[1])
+    if k3_ok and put_ok and get_ok and stage_ok:
+        report.append("- present: `stem_render_run()` parks the frame for the rack "
+                       "AFTER the real mixer (the target stem's own samples, its "
+                       "mixer gain, and the mix), runs the rack once after the "
+                       "loop, and sends every frame -- parked or not -- through "
+                       "one output stage with one seam tick")
+    else:
+        why = []
+        if not k3_ok:
+            why.append("the insertion calls are missing or out of order")
+        if not put_ok:
+            why.append("st_fx_ins_put_stem() is not given the target stem, its gain "
+                       "and the mix: `%s`" % put_args)
+        if not get_ok:
+            why.append("st_fx_ins_get_stem() is not given the target's mixer gain")
+        if not stage_ok:
+            why.append("want two output stages and two seam ticks, one each side of "
+                       "the rack; found %d and %d" % (len(outs), len(ticks)))
+        report.append("- **MISSING/BAD**: FX insertion: " + "; ".join(why))
+        fail = True
+    report.append("")
+
     report.append("## Result")
     report.append("")
     if fail:

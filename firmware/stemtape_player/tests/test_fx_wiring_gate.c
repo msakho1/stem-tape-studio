@@ -829,6 +829,76 @@ static void t_run_boundaries_are_inaudible(void)
 	g_run_len = 0u;
 }
 
+/* ======================================================================
+ * st69. A STEM THE RACK CHANGED GOES BACK INTO THE MIX THE WAY THE MIXER
+ * WOULD HAVE MIXED IT. st_fx_insert.h restates the mixer's per-stem
+ * arithmetic (the mixer does not expose it). The identity case above cannot
+ * see a wrong restatement -- PUT and GET would be wrong together -- so here
+ * the target stem is replaced with different audio and the result is compared
+ * with the REAL mixer run on a frame carrying that replacement.
+ *
+ * Exact wherever the original four-stem mix was inside int16; where it had
+ * clipped, the remainder is the clipped mix's and the comparison is skipped
+ * (and counted).
+ * ====================================================================== */
+static void t_changed_stem_is_mixed_like_the_mixer(void)
+{
+	static const int32_t gains[3][ST11_STEM_COUNT] = {
+		{ 256, 256, 256, 256 }, { 181, 97, 37, 128 }, { 255, 1, 256, 13 },
+	};
+	static st_fx_ins_t ins;
+	uint32_t g, t, f, wrong = 0u, compared = 0u, skipped = 0u;
+
+	printf("\n-- a processed stem re-enters the mix exactly as the mixer mixes it\n");
+	for (g = 0; g < 3u; g++) {
+		st_stem_mix_channel_t ch[ST11_STEM_COUNT];
+		st_stem_mix_prepared_t prep;
+
+		for (t = 0; t < ST11_STEM_COUNT; t++) {
+			ch[t].gain_q8 = gains[g][t];
+			ch[t].mute = false;
+			ch[t].solo = false;
+		}
+		st_stem_mix_prepare(ch, &prep);
+		for (t = 0; t < ST11_STEM_COUNT; t++) {
+			for (f = 0; f < g_fix_frames; f += 3u) {
+				const uint32_t sec = f / ST11_FRAMES_PER_SECTOR;
+				const uint32_t fis = f % ST11_FRAMES_PER_SECTOR;
+				const uint32_t other = (t + 1u) % ST11_STEM_COUNT;
+				st11_audio_frame_t frame, swapped;
+				int16_t ml, mr, el, er, al, ar;
+
+				st11_sector_decode_frame(g_fix + (size_t)sec * ST11_SECTOR_BYTES,
+							 fis, &frame);
+				st_stem_mix_frame_prepared_inline(&frame, &prep, &ml, &mr);
+				if (ml == INT16_MAX || ml == INT16_MIN || mr == INT16_MAX ||
+				    mr == INT16_MIN) {
+					skipped++;
+					continue;
+				}
+				/* what the rack "returned": another stem's audio,
+				 * negated, so it is unrelated to the dry stem */
+				swapped = frame;
+				swapped.stem_l[t] = -frame.stem_l[other];
+				swapped.stem_r[t] = -frame.stem_r[other];
+				st_stem_mix_frame_prepared_inline(&swapped, &prep, &el, &er);
+
+				st_fx_ins_put_stem(&ins, 0u, frame.stem_l[t], frame.stem_r[t],
+						    prep.gain_q8[t], ml, mr);
+				ins.work[0] = swapped.stem_l[t] * (1 << ST_FX_STEM_SHIFT);
+				ins.work[1] = swapped.stem_r[t] * (1 << ST_FX_STEM_SHIFT);
+				st_fx_ins_get_stem(&ins, 0u, prep.gain_q8[t], &al, &ar);
+				compared++;
+				if (al != el || ar != er) wrong++;
+			}
+		}
+	}
+	CHECK(wrong == 0u && compared > 10000u,
+	      "%u of %u frames differ from the real mixer's result", wrong, compared);
+	printf("     %u frames compared across 3 gain sets x 4 targets (%u skipped: the "
+	       "dry mix was on the clamp)\n", compared, skipped);
+}
+
 int main(void)
 {
 	printf("== Stem Tape FX PRODUCTION WIRING gate ==\n");
@@ -849,6 +919,7 @@ int main(void)
 	t_global_shift_roundtrip_is_identity();
 	t_latch_outlives_the_overlay();
 	t_insertion_alone_is_the_identity();
+	t_changed_stem_is_mixed_like_the_mixer();
 	t_stutter_first_pass_is_the_dry_mix_in_stem_scope();
 	t_run_boundaries_are_inaudible();
 

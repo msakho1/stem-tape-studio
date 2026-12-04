@@ -1,0 +1,34 @@
+{
+  "_comment": [
+    "Cycle budget for the FX rack, enforced by stemtape_fx_m4_cost.py against",
+    "the LINKED IMAGE's own st_fx_prepare() / st_fx_process_block().",
+    "",
+    "Cycles per output frame; 1333 is the whole core (64 MHz / 48 kHz).",
+    "",
+    "These are RATCHETS over a cycle MODEL, set about a fifth above what",
+    "arm-none-eabi-gcc 13.2 produced when st69 was written (the figures in",
+    "docs/stem-tape-fx.md), because the image is built by the Zephyr SDK's",
+    "compiler and the two do not generate identical code. Tighten them to the",
+    "image's own numbers once a run has printed them; do not raise one without",
+    "saying, in the commit that does, what the audio thread is getting for it.",
+    "",
+    "For scale, the st68 rack modelled at 252 (filter), 218 (echo), 348",
+    "(distortion), 415 (distortion + echo) and 587 (all four), per frame,",
+    "and hardware reported crackle and slow-down with distortion and echo on.",
+    "",
+    "What this is NOT: a measurement on the device, the cost of the rest of",
+    "the audio block, or a statement that the total fits beside the streamer."
+  ],
+  "cycles_per_frame": {
+    "filter": 70,
+    "echo": 80,
+    "dirt": 135,
+    "dirt_hardest": 215,
+    "stutter": 22,
+    "dirt_echo": 210,
+    "all_four": 290,
+    "all_four_dirt_hardest": 370,
+    "worst_block": 620,
+    "worst_prepare_per_frame": 8
+  }
+}

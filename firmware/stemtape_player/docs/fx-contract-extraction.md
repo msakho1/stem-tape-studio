@@ -1,5 +1,12 @@
 # FX contract extraction — the state table, and the measured limit
 
+> **Superseded in part (st69).** This is the extraction of the twelve-effect web
+> contract and its measured RAM limit. The firmware has ONE rack and four
+> effects; what they do, the one parameter each has and the gesture that moves
+> it are in `docs/stem-tape-fx.md`. Still current here: the chord timings (§2,
+> §3), the macro step and repeat timings (§2, §6) that the parameter gesture
+> uses, and the conclusion of §5 that one rack is all that fits.
+
 Commit A. **No production audio path changed.** This is the extraction, the
 state machine, and the resource arithmetic that has to exist before any of it
 is wired.

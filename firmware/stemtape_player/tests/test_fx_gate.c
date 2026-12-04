@@ -389,6 +389,72 @@ static void case_filter_sweep_and_stability(void)
 	      "no zipper: the output's second difference never exceeds 2x a clean "
 	      "sine's (%.2f)", rough);
 
+	/* HOW the cutoff moves, which a smooth low tone cannot show: held at
+	 * the gesture's repeat rate the position must be moving on nearly
+	 * every block (a sweep, not a staircase with a step every 120 ms), no
+	 * block may cross more than a small part of a position, and inside a
+	 * block the coefficients must move on every frame rather than once at
+	 * its edge. */
+	{
+		rack_t *q = rack_new();
+		long blocks = 0, moving = 0, frames_moved = 0, frames_in_moving = 0;
+		int32_t worst_jump = 0;
+		double worst_frame_share = 0.0;
+		int step, blk;
+
+		q->mask = ST_FX_BIT(ST_FX_FILTER);
+		q->macro[ST_FX_FILTER] = 0u;
+		for (blk = 0; blk < 8; blk++) {
+			unsigned k;
+
+			for (k = 0; k < BLK; k++) (void)mono(q, noise_q23(0.1));
+		}
+		for (step = 1; step <= 20; step++) {
+			q->macro[ST_FX_FILTER] = (uint8_t)step;
+			for (blk = 0; blk < 23; blk++) {
+				const int32_t pos0 = q->fx.f_pos;
+				int32_t a_prev, a_start;
+				unsigned k;
+				long moved = 0;
+
+				(void)mono(q, noise_q23(0.1));      /* prepare runs here */
+				a_start = a_prev = q->fx.f_a[1];
+				for (k = 1; k < BLK; k++) {
+					(void)mono(q, noise_q23(0.1));
+					if (q->fx.f_a[1] != a_prev) moved++;
+					a_prev = q->fx.f_a[1];
+				}
+				blocks++;
+				if (q->fx.f_pos != pos0) {
+					const int32_t jump = abs(q->fx.f_pos - pos0);
+					const double total = fabs((double)q->fx.f_at[1] - (double)a_start);
+
+					moving++;
+					frames_in_moving += (long)BLK - 1;
+					frames_moved += moved;
+					if (jump > worst_jump) worst_jump = jump;
+					if (total > 0.0) {
+						const double share = fabs((double)q->fx.f_da[1]) / total;
+
+						if (share > worst_frame_share) worst_frame_share = share;
+					}
+				}
+			}
+		}
+		printf("      held sweep: the cutoff moved on %ld of %ld blocks, at most %d/256 "
+		       "of a position per block; coefficients moved on %ld of %ld frames\n",
+		       moving, blocks, worst_jump, frames_moved, frames_in_moving);
+		CHECK(moving * 10 >= blocks * 8,
+		      "a held sweep keeps the cutoff moving: %ld of %ld blocks", moving, blocks);
+		CHECK(worst_jump <= 16,
+		      "no block crosses more than 1/16 of a position (%d/256)", worst_jump);
+		CHECK(frames_moved * 10 >= frames_in_moving * 9 && worst_frame_share < 0.02,
+		      "inside a moving block the coefficients move every frame, each by "
+		      "under 2%% of the block's change (%ld of %ld frames; largest share %.4f)",
+		      frames_moved, frames_in_moving, worst_frame_share);
+		free(q);
+	}
+
 	/* worst-case input at every position, and while moving */
 	r = rack_new();
 	r->mask = ST_FX_BIT(ST_FX_FILTER);
@@ -556,6 +622,9 @@ static void case_dirt_level(void)
 	printf("      st68 on a sine: %+.1f dB at -18 dBFS, %+.1f dB at -6 dBFS\n", b18, b6);
 	CHECK(b18 > 12.0 && b6 > 5.0,
 	      "BEFORE: st68's distortion was a large level jump (%+.1f / %+.1f dB)", b18, b6);
+	printf("      st69, default position, the same two sines: %+.1f dB and %+.1f dB\n",
+	       dirt_level_db(ST_FX_MACRO_DEFAULT_DIRT, 0.089, false, false),
+	       dirt_level_db(ST_FX_MACRO_DEFAULT_DIRT, 0.354, false, false));
 	CHECK(fabs(dirt_level_db(ST_FX_MACRO_DEFAULT_DIRT, 0.089, false, false)) < 3.0 &&
 	      fabs(dirt_level_db(ST_FX_MACRO_DEFAULT_DIRT, 0.354, false, false)) < 4.5,
 	      "AFTER: the same two sines at the default position move %+.1f / %+.1f dB",
@@ -1353,6 +1422,38 @@ static void case_soak(void)
 	free(r);
 }
 
+static void case_reengage_starts_clean(void)
+{
+	static const uint8_t fx[] = { ST_FX_FILTER, ST_FX_DIRT };
+	unsigned e;
+
+	CASE("a recursive stage released and pressed again starts from nothing, "
+	     "not from the last thing it heard");
+	for (e = 0; e < 2u; e++) {
+		rack_t *used = rack_new(), *fresh = rack_new();
+		long n, differ = 0;
+
+		/* a loud low tone, held, then released until the rack is idle */
+		used->mask = ST_FX_BIT(fx[e]);
+		for (n = 0; n < 94L * BLK; n++) (void)mono(used, sine_q23(0.8, 70.0, n));
+		used->mask = 0u;
+		for (n = 0; n < 8L * BLK; n++) (void)mono(used, sine_q23(0.8, 70.0, n));
+		CHECK(!st_fx_running(&used->fx), "effect %u: idle after release", fx[e]);
+		/* both racks are at a block boundary; press both on the same input */
+		used->mask = fresh->mask = ST_FX_BIT(fx[e]);
+		for (n = 0; n < 4096; n++) {
+			const int32_t x = noise_q23(0.05);
+
+			if (mono(used, x) != mono(fresh, x)) differ++;
+		}
+		CHECK(differ == 0,
+		      "effect %u: the re-pressed rack matches one that was never used "
+		      "(%ld of 4096 frames differ)", fx[e], differ);
+		free(used);
+		free(fresh);
+	}
+}
+
 int main(void)
 {
 	printf("== FX rack: rendered samples ==\n");
@@ -1373,6 +1474,7 @@ int main(void)
 	case_stutter_roll_and_no_tempo();
 	case_runs_of_any_length_agree();
 	case_engage_and_release_are_ramps();
+	case_reengage_starts_clean();
 	case_stutter_feeds_the_others();
 	case_soak();
 
