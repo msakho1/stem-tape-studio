@@ -109,6 +109,10 @@ typedef struct {
 	 * to the FX overlay and must never move a loop division. Debounced
 	 * HERE. */
 	int8_t   vol_dir;
+	/* A Volume TAP the FX overlay withheld through its chord window while the
+	 * loop owned Volume (st_vol_route.h): -1 / +1, one pass, else 0. Treated
+	 * as a press edge, so a quick tap resizes the loop as a held press does. */
+	int8_t   vol_tap_dir;
 
 	/* The FUNCTION GPIO, live. A separate pin, so holding it does not move
 	 * the ladder voltage. */
@@ -166,6 +170,8 @@ typedef struct {
 	/* ---- what main.c must NOT also act on ----------------------------- */
 	bool     function_consumed;/* this FUNCTION press belongs to the loop */
 	bool     vol_consumed;     /* this VOLUME press belongs to the loop   */
+	bool     vol_owned;        /* the loop owns Volume right now: a loop is
+				    * running and its modifier is held        */
 
 	/* ---- diagnosis, never a silent no-op ------------------------------ */
 	st_ctl_refuse_t refused;   /* set once, on the pass the hold expired */

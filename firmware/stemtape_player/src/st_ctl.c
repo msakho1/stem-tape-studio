@@ -223,6 +223,13 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 
 	/* ---- VOLUME, debounced to one edge per press --------------------- */
 	ve = vol_edge(c, in->vol_dir);
+	/* A withheld tap, handed over by st_vol_route.h, is the same edge a
+	 * held press produces -- but only while the loop owns Volume, which
+	 * is the only time it is handed over at all. */
+	if (ve == 0 && in->vol_tap_dir != 0 && st_loop_active(&c->loop) &&
+	    (play_now || in->function_down)) {
+		ve = in->vol_tap_dir;
+	}
 
 	/* ---- the loop engine, with FUNCTION ACTUALLY VISIBLE --------------
 	 * This is the whole point of calling st_ctl_service() above main.c's
@@ -279,6 +286,7 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 	    (play_now || in->function_down)) {
 		out->vol_consumed = true;
 	}
+	out->vol_owned = st_loop_active(&c->loop) && (play_now || in->function_down);
 
 	/* ---- the hold that produced nothing, said out loud ---------------
 	 * A PLAY hold that crosses the threshold with no usable window is not
