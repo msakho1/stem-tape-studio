@@ -458,3 +458,52 @@ Listen with nothing on the serial side; attach afterwards and read the
 
 If the static remains at positive pitch but not at negative pitch, it is
 CPU; if `stall`/`sil` climb with it, storage.
+
+## 16. st68 hardware result — the confirmed transport baseline
+
+**st68 passed all 24 hardware acceptance tests.** It is the
+hardware-confirmed transport baseline that every later build is measured
+against, and it stays recoverable.
+
+| | |
+|---|---|
+| Commit | `a4901aa` |
+| Tag in the image | `st68` |
+| Binary | 121,016 bytes |
+| SHA-256 | `0a235769b0b58e2e9e5b4cfbd71c4b891c4fea403466e0a695e7d39f5c768739` |
+| CI artifact | `stemtape-player-audit` → `stemtape_player.bin` (run 47245424323) |
+
+Confirmed on the device:
+
+* clean, synchronized ordinary playback;
+* the full pitch range;
+* no unintended volume change (pitch adjustment, loop resizing);
+* clean looping at unity and at pitch;
+* loop resizing and release;
+* individual stem reverse at unity and at non-unity pitch;
+* reverse switching between stems, and release;
+* reverse at the absolute start of the song;
+* pitch, loop and reverse together, clean;
+* **releasing a reversed stem while a loop stays active**;
+* normal power controls.
+
+**The reverse-release report was a false alarm.** An earlier note said a
+reversed stem could not be released while a loop was held. Retested: it
+releases, and the loop keeps running. No reverse-release change was made and
+none is needed; nothing in st69 or later should be read as a fix for it.
+
+What this does and does not upgrade. The §5 and §14 gates remain models of
+storage and CPU timing; st68's hardware pass is what establishes that the
+transport holds on the device, for the gestures and the song tested. It says
+nothing about FX, which st68 did not touch and the 24 tests did not exercise
+— that work starts in `docs/stem-tape-fx.md`.
+
+Recoverable checkpoints, newest first:
+
+| Build | Commit | Binary | SHA-256 | Hardware status |
+|---|---|---:|---|---|
+| st68 | `a4901aa` | 121,016 | `0a235769…c768739` | **confirmed, 24/24** |
+| st67 | `b221d61` | 119,532 | `344f8f9d…79b51ffb` | partial: sync and loops passed; volume drops and pitched-reverse static found |
+| st66 | `e3e7998` | 117,360 | `4ce7a153…` | superseded |
+| st65 | `dafc7d2` | 117,344 | `58931dfb…` | superseded |
+| st64 | `c0bac96` | 116,864 | `abac6ef8…` | superseded |
