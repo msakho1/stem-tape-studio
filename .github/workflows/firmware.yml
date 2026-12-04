@@ -2158,8 +2158,15 @@ jobs:
           fail=0
           grep -q '^#include "st_seam.h"' "$M" || {
             echo "  main.c does not include st_seam.h"; fail=1; }
-          grep -q 'st_seam_jump_due(&s_stem_seam)' "$M" || {
-            echo "  main.c never jumps on st_seam_jump_due()"; fail=1; }
+          # st67: the jump decision is st_transport.h's st_xport_wrap_due(),
+          # which main.c must call with the seam, and which must still consult
+          # st_seam_jump_due() (the boundary is a second trigger, not a
+          # replacement for the duck reaching its bottom).
+          X=firmware/stemtape_player/src/st_transport.h
+          grep -q 'st_xport_wrap_due(s_stem_jump_pend, &s_stem_seam, tr,' "$M" || {
+            echo "  main.c never asks st_xport_wrap_due() about the seam"; fail=1; }
+          grep -q 'return st_seam_jump_due(seam) ||' "$X" || {
+            echo "  st_xport_wrap_due() no longer jumps on st_seam_jump_due()"; fail=1; }
           grep -q 'st_seam_t \*seam' "$M" || {
             echo "  stem_render_run() does not take the seam"; fail=1; }
           grep -q 'st_seam_gain(seam)' "$M" || {
@@ -2176,16 +2183,26 @@ jobs:
           # check defends is unchanged: every transport move is either the
           # ducked wrap or a containment wrap, and nothing else moves a
           # playhead.
-          seeks="$(grep -cE '(if \(|wrapped = )st_stream_seek\(' "$M")"
-          echo "  st_stream_seek() call sites in the audio path: $seeks (want 3)"
+          # st67: the closed set lives in st_transport.h, which is what
+          # stem_audio_block() calls and what tests/test_transport_gate.c
+          # links. main.c itself must have NONE of this shape left -- a loop
+          # seek written into main.c again would be one the shared transport
+          # does not own.
+          seeks="$(grep -cE '(if \(|wrapped = )st_stream_seek\(' "$X")"
+          echo "  st_stream_seek() call sites in the shared transport: $seeks (want 3)"
           [ "$seeks" = 3 ] || { echo "  an un-ducked loop seek has appeared"; fail=1; }
+          mseeks="$(grep -cE '(if \(|wrapped = )st_stream_seek\(' "$M" || true)"
+          echo "  loop seeks left in main.c itself: $mseeks (want 0)"
+          [ "$mseeks" = 0 ] || { echo "  main.c seeks a loop on its own again"; fail=1; }
           # AND EACH ONE IS THE ONE IT CLAIMS TO BE. A count alone would pass
           # if a wrap were replaced by something else that also seeks.
-          grep -q 'if (st_stream_seek(&g_stem_stream\[sk\], s_stem_jump_to)' "$M" || {
+          grep -q 'if (st_stream_seek(&s\[k\], to))' "$X" || {
             echo "  the ducked wrap no longer seeks the heads on the boundary"; fail=1; }
-          grep -q 'wrapped = st_stream_seek(hd, lp_lo)' "$M" || {
+          grep -q 'st_xport_wrap_jump(g_stem_stream, s_stem_transport,' "$M" || {
+            echo "  main.c no longer takes the ducked wrap through st_xport_wrap_jump()"; fail=1; }
+          grep -q 'wrapped = st_stream_seek(&s\[k\], lp_lo)' "$X" || {
             echo "  the FORWARD containment backstop is gone"; fail=1; }
-          grep -q 'wrapped = st_stream_seek(hd, lp_end - 1u)' "$M" || {
+          grep -q 'wrapped = st_stream_seek(&s\[k\], lp_end - 1u)' "$X" || {
             echo "  the BACKWARD containment backstop is gone -- a reversed head"
             echo "  would run out of the loop window instead of wrapping"; fail=1; }
           [ "$fail" = 0 ] || exit 1
@@ -2279,9 +2296,16 @@ jobs:
           # "no other seeks exist". Comment lines are dropped first, because
           # this file discusses st_stream_seek() by name in several of them
           # and a mention is not a call.
-          NSEEK="$(grep -vE '^[[:space:]]*\*|^[[:space:]]*/\*|^[[:space:]]*//' "$M" \
-                   | grep -c 'st_stream_seek(' || true)"
-          echo "st_stream_seek call sites in the audio path: ${NSEEK}"
+          # st67: three of the five now live in st_transport.h (the ducked
+          # wrap and its backstop in each direction); main.c keeps the other
+          # two. Counted across both files, and main.c's share pinned at 2.
+          X=firmware/stemtape_player/src/st_transport.h
+          NSEEK_M="$(grep -vE '^[[:space:]]*\*|^[[:space:]]*/\*|^[[:space:]]*//' "$M" \
+                     | grep -c 'st_stream_seek(' || true)"
+          NSEEK_X="$(grep -vE '^[[:space:]]*\*|^[[:space:]]*/\*|^[[:space:]]*//' "$X" \
+                     | grep -c 'st_stream_seek(' || true)"
+          NSEEK=$((NSEEK_M + NSEEK_X))
+          echo "st_stream_seek call sites in the audio path: ${NSEEK} (main.c ${NSEEK_M}, st_transport.h ${NSEEK_X})"
           # FIVE since st63. Three are the loop's: the ducked wrap and its
           # containment backstop in each of the two directions a head can
           # travel. The fourth is stem_streams_rewind_to_start(), the
@@ -2290,7 +2314,7 @@ jobs:
           # captured MASTER position. Both extras are TRANSPORT moves, not loop
           # ones, and they are counted here rather than exempted so that adding
           # a sixth still has to be argued for.
-          if [ "$NSEEK" -ne 5 ]; then
+          if [ "$NSEEK" -ne 5 ] || [ "$NSEEK_M" -ne 2 ]; then
             echo "FAIL: expected exactly 5 (the ducked wrap and its backstop in"
             echo "      each direction, the end-of-song replay rewind, and the"
             echo "      reverse-release rejoin), found ${NSEEK}"
