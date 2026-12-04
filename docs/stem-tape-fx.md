@@ -403,6 +403,9 @@ unless stated.
 
 ## 9. Not changed, and open
 
+*(st70 note: the LED items and the target walk below are addressed in
+`docs/stem-tape-composition.md`. The list is kept as st69 shipped it.)*
+
 * **LEDs.** The loop chase is not drawn while the overlay is open, and a
   latched effect has no indication once the overlay is closed. There is no
   display of a parameter's position. All three are st68 behaviour; none was
