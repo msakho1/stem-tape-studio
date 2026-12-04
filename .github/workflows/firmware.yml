@@ -2912,7 +2912,15 @@ jobs:
                    'GLOBAL scope, loop' \
                    'Volume is still master volume' \
                    "that effect's parameter, and nothing else" \
-                   'pitch, only'; do
+                   'pitch, only' \
+                   'ordinary playback, no loop at any point' \
+                   'both effects are untouched throughout' \
+                   'reverses that stem' \
+                   'one tap is the latch, two are the reverse' \
+                   'FUNCTION + rocker walks the FX' \
+                   'changes none of them' \
+                   'as a device that never opened it' \
+                   'all 16 combinations of pitch / loop / reverse / FX'; do
             grep -qF "$Q" audit/fx-compose-gate.txt || {
               echo "::error::the FX composition gate no longer runs: $Q"; exit 1; }
           done
@@ -2925,6 +2933,108 @@ jobs:
             cat audit/fx-compose-gate.txt
             echo '```'
             cat audit/fx-compose-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape REVERSE COMPOSITION -- a reverse asked for with the buttons, in FX mode, in the rendered audio (st70)
+        # THE st69 HARDWARE DEFECT: with the FX overlay open, FUNCTION + a
+        # double press of a Track flashed that button's light (the effect's
+        # latch) and reversed nothing. Every gate was green: the ones that
+        # pressed buttons stopped at "a toggle was requested", the ones that
+        # rendered a reversed stem were handed the request directly, and none
+        # did both with the overlay open. test_ctl.c check 36 asserted the
+        # defect as a requirement.
+        #
+        # This gate does both ends at once. REAL: the control pass main.c
+        # runs (st_ctl_pass.h: st_fx_ctl.c, st_ctl.c, st_loop.c,
+        # st_ladder.c, st_vol_route.h) fed raw rail readings, driving the
+        # whole of test_transport_gate.c's machine -- the real transport,
+        # stream, mailbox and reverse code, and a tape whose samples encode
+        # (stem, frame). Checked: the engine's own heads, the reversed
+        # cursor going backwards, >20,000 reversed samples per engagement
+        # verified against the tape, integer and fractional rejoin on
+        # release, at 0, +2 and -7 semitones, inside a loop made with the
+        # buttons, and with the pitch moved during the reverse.
+        # MODELLED: the rails, the streamer, the tape. NOT HERE: the rack.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            -Ifirmware/stemtape_player/tests \
+            firmware/stemtape_player/src/st_stem_stream.c \
+            firmware/stemtape_player/src/st_stem_bufmbox.c \
+            firmware/stemtape_player/src/st_pitch.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_ctl.c \
+            firmware/stemtape_player/src/st_loop.c \
+            firmware/stemtape_player/src/st_ladder.c \
+            firmware/stemtape_player/tests/test_reverse_compose_gate.c \
+            -o audit/test_reverse_compose_gate -lm
+          ./audit/test_reverse_compose_gate | tee audit/reverse-compose-gate.txt
+          grep -q 'REVERSE COMPOSITION GATE PASSED' audit/reverse-compose-gate.txt
+          for Q in 'FX mode, pitch +0' 'FX mode, pitch +2' 'FX mode, pitch -7' \
+                   'rocker during a reverse, FX mode'; do
+            grep -qF "$Q" audit/reverse-compose-gate.txt || {
+              echo "::error::the reverse composition gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_reverse_compose_mutations.py \
+            audit/reverse-compose-mutations.md | tee audit/reverse-compose-mut.txt
+          grep -q 'All 6 mutations compile and turn the gate red' audit/reverse-compose-mutations.md
+          {
+            echo '### Stem Tape reverse composition (st70)'
+            echo '```text'
+            cat audit/reverse-compose-gate.txt
+            echo '```'
+            cat audit/reverse-compose-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape LED COMPOSITION -- each effect's light against the rendered audio (st70)
+        # Until st70 the FX overlay drew the whole LED frame while it was
+        # open -- the loop chase disappeared (reported from hardware) -- and
+        # every active effect flashed on one shared 1/16 clock.
+        #
+        # REAL: st_fx.c (the four kernels and st_fx_visual(), the
+        # once-a-block read the audio thread publishes), st_led_mvp.c,
+        # st_beat_phase.c. TRANSCRIBED: main.c's unpacking of the published
+        # word (wiring check K-4). MODELLED: synthetic audio; one LED frame
+        # per audio block. NOT HERE: how it looks on the panel.
+        #
+        # The LED acceptance matrix (tests/test_st_led_mvp.c) and the
+        # composition gate's pass-by-pass loop-chase comparison ran in
+        # their own steps; the mutations below are run against the matrix
+        # and this gate together.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_fx.c \
+            firmware/stemtape_player/src/st_led_mvp.c \
+            firmware/stemtape_player/src/st_beat_phase.c \
+            firmware/stemtape_player/tests/test_led_compose_gate.c \
+            -o audit/test_led_compose_gate -lm
+          ./audit/test_led_compose_gate | tee audit/led-compose-gate.txt
+          grep -q 'LED COMPOSITION GATE PASSED' audit/led-compose-gate.txt
+          for Q in 'ECHO: one flash per repeat' \
+                   'STUTTER: one flash per retrigger' \
+                   'FILTER: the light is the filtered signal' \
+                   'DISTORTION: the light is the driven signal' \
+                   'overlay shut, effects still on' \
+                   'asking for the lights changes nothing'; do
+            grep -qF "$Q" audit/led-compose-gate.txt || {
+              echo "::error::the LED composition gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_led_compose_mutations.py \
+            audit/led-compose-mutations.md | tee audit/led-compose-mut.txt
+          grep -q 'All 15 mutations compile and turn a gate red' audit/led-compose-mutations.md
+          {
+            echo '### Stem Tape LED composition (st70)'
+            echo '```text'
+            cat audit/led-compose-gate.txt
+            echo '```'
+            cat audit/led-compose-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stem Tape FX RACK -- mutations of the rack and of its insertion (st69)
@@ -4279,6 +4389,9 @@ jobs:
           # guarantees. Requiring it would be requiring dead weight.
           check st_fx_process_block
           check st_fx_prepare
+          # st70: the once-a-block read the LEDs are drawn from. A real
+          # symbol, because the cost model below prices it in this image.
+          check st_fx_visual
           check_any g_stem_fx
           check_any g_stem_fx_ins
           check st_stream_init
