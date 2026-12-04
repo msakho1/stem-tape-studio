@@ -308,3 +308,153 @@ How to read a failure:
   contended on the device; everything about how it sounds.
 
 Recoverable builds: st64 `c0bac96`, st65 `dafc7d2`, st66 `e3e7998`.
+
+---
+
+# st68 — volume routing, pitched reverse, the release fade
+
+st67 hardware: playback, sync, pitch, unity and pitched loops, loop release
+and reverse all **passed**. Three defects remained: volume dropped while
+raising the pitch, volume dropped while resizing a loop, and pitched reverse
+sounded warbled and static. st67 is kept as a recoverable, partially
+hardware-validated checkpoint (`b221d61`).
+
+## 11. Both volume drops: one root cause, confirmed in source
+
+The pitch rocker and the Volume buttons are one resistor ladder (AIN1):
+
+    idle ~5 · rocker-down ~404 · Vol- ~737 · rocker-up ~1220 · Vol+ ~1825 · both ~2024
+
+A press or release of rocker-up or Vol+ sweeps the rail **through the Vol-
+band**. The master-volume path, the loop dispatcher and the pitch rocker each
+wait for three agreeing passes (~24 ms), so a sweep passes them by. The FX
+overlay did not: `main.c` fed it the single-sample decode, and its chord
+machine reads one Vol- sample followed by anything else as a quick tap that
+was not a chord — and fires `vol_minus_fire`, which `main.c` applied as one
+master-volume step down (~3 dB).
+
+* **Raising the pitch** (rocker-up) could therefore lower the volume, on the
+  press or the release. Lowering it (rocker-down, ~404) never crosses the
+  Vol- band, which matches the report: the drops came on the way back up.
+* **Resizing a loop** did it twice over. Vol+ (lengthen) sweeps the Vol- band
+  the same way. And every Volume press under the loop's modifier was
+  withheld by the overlay for its 120 ms chord window and claimed meanwhile,
+  so the loop dispatcher did not see it; the overlay then fired master
+  volume itself — on release for a quick tap (master volume moved, the loop
+  did *not* resize) or when the window expired for a held press (master
+  volume moved, *then* the loop resized).
+
+The logical volume really changed (`g_master_vol_q8`); nothing attenuated
+the signal elsewhere. Seam attenuation, gain ramps, the resampler and
+underrun silence were reviewed and are not involved, with one exception
+(§13).
+
+**Fix — `src/st_vol_route.h`** (production; `main.c` calls it, the gate links
+it):
+
+1. Every consumer of the rail, the overlay included, sees the same reading
+   debounced over three passes.
+2. While the loop owns Volume (a loop is running and its modifier is held),
+   a Volume press is claimed by the loop for as long as it is down; master
+   volume never steps for it, even if the modifier is let go first (st67
+   stepped it by hold-to-repeat in that case).
+3. The overlay still sees every press, so the FX chord works exactly as
+   before. A tap it withheld while the loop owned Volume is handed to the
+   dispatcher as the resize it was meant to be (`st_ctl` `vol_tap_dir`); a
+   press held past the window reaches the dispatcher on the rail as before.
+4. Master volume is written in exactly one place, from the route's verdict.
+
+No gain compensation, normalisation or output-gain change anywhere.
+
+## 12. Pitched reverse
+
+**Rendered samples are correct.** The transport gate now checks a reversed
+stem's rendered samples against the tape at its cursor (it previously checked
+only the stem marker): 0 wrong samples across the pitch range, every stem,
+sector crossings, loops, switching and starvation. Interpolation direction,
+history, run construction and sector boundaries in reverse are not the fault.
+
+Two real costs were, both confirmed in source:
+
+* **One reversed stem took all four stems off the shared resampler lane.**
+  `st_rs_cursor_locked()` correctly refuses when one lane runs backward, and
+  st67 then walked all four lanes independently — the same per-lane path
+  that crackled at ≥ +2 st before st65 — although the three forward stems
+  are, by the transport invariant, still one cursor. st68 adds grouped
+  helpers to `st_rs_cursor.h`: the forward stems walk once on their lowest
+  lane, the reversed lane walks on its own, every lane still decodes and
+  blends its own samples, and the fetch no longer calls the out-of-line
+  `st_pl_decode_frame()` per output frame. A 60,000-spec differential test
+  shows the grouped walk is bit-identical to the per-lane walk. Host timing
+  (x86, not the device): 13–25 % less cursor time than st67's per-lane
+  path, against about 2.3× the cost of the all-forward locked path. A
+  reversed stem parked at the start of the song is lane-0-safe (the lead is
+  the first lane with a partner).
+* **A reversed stem cost one storage read per sector.** It asked for
+  `needed − 3`, and the producer — which reads forward from the request, in
+  batches aligned to the ring — then had exactly one missing sector to fetch
+  each time the head stepped back. It now asks for the start of the batch
+  below the one it is playing, so each read is a whole batch: 158 → 56 reads
+  for 172 sectors at +2.5 st in the model (−65 % read commands for that stem,
+  about −30 % of its read time; −4 % of all storage time).
+
+**What this does and does not establish.** The model shows no starvation for
+pitched reverse in st67 or st68 — its storage and CPU are not the device's.
+The case that pitched reverse was starving on hardware rests on st65's
+measurement (the per-lane path crackles at ≥ +2 st) plus the extra reads.
+If the static persists in st68, the `XPORT` counters say which: `over=` /
+`ausmx=` (audio thread), `stall=` and `sil=` (storage), `g=` (grouped runs).
+Testing reverse at a *negative* pitch separates the two: it costs little CPU.
+
+## 13. The release dip
+
+A loop released while the wrap's fade was already running (the last 128
+output frames of a lap) left the fade going down: it reached zero gain and
+only then came back — a dip to silence with no wrap under it. Not a lasting
+volume change, but an attenuation nobody asked for. `st_xport_wrap_abandon()`
+now turns the fade around. The gate counts every output frame faded down
+with no wrap pending; it must be 0.
+
+## 14. Verification added
+
+| Gate | What is real | Result |
+|---|---|---|
+| `tests/test_vol_route_gate.c` | `st_vol_route.h`, `st_fx_ctl.c`, `st_ctl.c`, `st_loop.c`, `st_ladder.c`; ADC edges modelled | 7 cases, 56 checks |
+| `tests/test_transport_gate.c` (extended) | + grouped cursor helpers, reverse sample check, release-fade check | 20 cases, 13,425 checks |
+
+Mutations: volume 7/7 red (`stemtape_player_vol_route_mutations.py`);
+transport 25/25 red (7 new: st67 reverse requests, no forward group, a
+group that never forms, a group ignoring the fraction, a group decoding the
+lead's bytes, a grouped fetch at lane 0's index, the release fade left to
+run). With the overlay fed the raw rail (st67), the pitch sweep alone steps
+master volume 80 times.
+
+Wiring (J-6, J-7): `main.c` must call the volume route in order, feed the
+overlay the debounced reading, hand loop taps to the dispatcher, write
+master volume once, and use the grouped cursor; each was checked by hand to
+fail when broken.
+
+## 15. st68 hardware procedure
+
+Listen with nothing on the serial side; attach afterwards and read the
+`XPORT` lines once; power-cycle between tests.
+
+1. **Volume vs pitch.** Set a comfortable volume. Rocker down to the floor,
+   then all the way up and back, single clicks and holds, repeatedly. The
+   volume must not move.
+2. **Volume vs loop.** Start a loop at unity. Under PLAY (momentary) and
+   under FUNCTION (latched): quick taps and held presses of Vol- and Vol+,
+   many times. Every press resizes; the volume never moves. Then release
+   FUNCTION *before* a held Vol-: still no volume change.
+3. **Deliberate volume** still works: bare Vol-/Vol+ taps and holds, with and
+   without a loop running. The FX chord still opens the overlay.
+4. **Pitched reverse**, no loop: at −12, −5, +1, +2, +2.5 reverse each stem
+   in turn for ~10 s; release; switch stems. Listen for static. Read
+   `XPORT`: `g=` large, `i=` ≈ 0, `over=0`, `stall`/`sil` small.
+5. **Pitched reverse in a loop**, short and long, at +2 and −5; release
+   inside the loop; release the loop with a stem reversed.
+6. **Regression**: st67's whole list — plain playback, sync, pitch range,
+   unity and pitched loops, resize, release, reverse at song start.
+
+If the static remains at positive pitch but not at negative pitch, it is
+CPU; if `stall`/`sil` climb with it, storage.
