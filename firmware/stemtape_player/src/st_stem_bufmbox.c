@@ -170,6 +170,25 @@ bool st_stem_mbox_producer_next_run(const st_stem_mbox_t *mb, uint32_t sector_co
 	 * run to get there after a seek lands mid-block. */
 	n = run - (first % run);
 
+	/* AN URGENT RUN TAKES A WHOLE RUN (st67). `first == requested` means the
+	 * consumer is waiting on this very sector -- a seek, a loop wrap handing
+	 * back from the pin, a ring that has fallen behind. Batching it up to
+	 * the next run boundary fetched as little as ONE sector in that read
+	 * (whenever first % run == run - 1), so the consumer was back at the
+	 * producer's door one sector later with three more stems queued ahead
+	 * of it: a second stall right behind the first, on every lap of a loop
+	 * whose first unpinned sector happened to fall there. Reading on to a
+	 * full run costs the same one read. The slots must still be
+	 * consecutive, so the run stops at the end of the ring; the scan below
+	 * still stops it at a held or already-resident slot. Later reads realign
+	 * themselves: a non-urgent run must still END on a run boundary. */
+	if (first == requested) {
+		n = run;
+		if (n > ST_STEM_MBOX_SLOTS - slot) {
+			n = ST_STEM_MBOX_SLOTS - slot;
+		}
+	}
+
 	/* Never past the song's own end. */
 	if (first >= sector_count) {
 		return false;                  /* defensive; next_fill guarantees otherwise */
@@ -299,8 +318,48 @@ bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32
 	 * simultaneously the release signal freeing whatever the consumer
 	 * held before (see st_stem_mbox_producer_next_fill(), which skips
 	 * only the slot mapping to this value). */
-	st_atomic_set(&mb->held_sector, (int32_t)needed_sector);
+	st_atomic_set_sc(&mb->held_sector, (int32_t)needed_sector);
+	/* THE CLAIM HANDSHAKE, consumer half (see
+	 * st_stem_mbox_producer_claim()): having published the hold, look at
+	 * the slot once more. If the producer claimed it in between, it is
+	 * about to be overwritten -- hold nothing and report a miss. The
+	 * previously held sector is not being read any more either (the
+	 * caller only acquires when it has moved on), so NO_SECTOR is simply
+	 * true. */
+	if (st_atomic_get_sc(&mb->slot_sector[slot]) != (int32_t)needed_sector) {
+		st_atomic_set(&mb->held_sector, ST_STEM_MBOX_NO_SECTOR);
+		return false;
+	}
 	*out_slot = slot;
+	return true;
+}
+
+bool st_stem_mbox_producer_claim(st_stem_mbox_t *mb, uint32_t slot, uint32_t n)
+{
+	int32_t old[ST_STEM_MBOX_SLOTS];
+	int32_t held;
+	uint32_t i;
+
+	if (n == 0u || slot >= ST_STEM_MBOX_SLOTS || n > ST_STEM_MBOX_SLOTS - slot) {
+		return false;
+	}
+	for (i = 0u; i < n; i++) {
+		old[i] = st_atomic_get(&mb->slot_sector[slot + i]);
+		st_atomic_set_sc(&mb->slot_sector[slot + i], ST_STEM_MBOX_NO_SECTOR);
+	}
+	held = st_atomic_get_sc(&mb->held_sector);
+	if (held != ST_STEM_MBOX_NO_SECTOR) {
+		const uint32_t hs = st_stem_mbox_slot_of((uint32_t)held);
+
+		if (hs >= slot && hs < slot + n) {
+			/* The consumer got there first. Nothing has been
+			 * written; put the indices back exactly as found. */
+			for (i = 0u; i < n; i++) {
+				st_atomic_set(&mb->slot_sector[slot + i], old[i]);
+			}
+			return false;
+		}
+	}
 	return true;
 }
 

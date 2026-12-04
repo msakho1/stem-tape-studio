@@ -128,6 +128,9 @@ static inline void st_atomic_set(st_atomic32_t *a, int32_t v)
 {
 	atomic_set(a, (atomic_val_t)v);
 }
+/* Zephyr atomics are already sequentially consistent. */
+#define st_atomic_get_sc st_atomic_get
+#define st_atomic_set_sc st_atomic_set
 #else
 #include <stdatomic.h>
 
@@ -145,6 +148,18 @@ static inline int32_t st_atomic_get(const st_atomic32_t *a)
 static inline void st_atomic_set(st_atomic32_t *a, int32_t v)
 {
 	atomic_store_explicit(a, v, memory_order_release);
+}
+/* The CLAIM handshake (st_stem_mbox_producer_claim() /
+ * st_stem_mbox_try_acquire()) is a store-then-load on each side, which is
+ * the one pattern acquire/release cannot order: it needs sequential
+ * consistency, and says so here rather than borrowing it by accident. */
+static inline int32_t st_atomic_get_sc(const st_atomic32_t *a)
+{
+	return atomic_load_explicit(a, memory_order_seq_cst);
+}
+static inline void st_atomic_set_sc(st_atomic32_t *a, int32_t v)
+{
+	atomic_store_explicit(a, v, memory_order_seq_cst);
 }
 #endif
 
@@ -303,6 +318,33 @@ bool st_stem_mbox_producer_next_run(const st_stem_mbox_t *mb, uint32_t sector_co
 
 /* Which sector index the consumer currently needs. */
 uint32_t st_stem_mbox_producer_requested_sector(const st_stem_mbox_t *mb);
+
+/*
+ * CLAIMS `n` consecutive slots starting at `slot` for a refill, BEFORE the
+ * first byte is written into them: each is marked ST_STEM_MBOX_NO_SECTOR, so
+ * the consumer can no longer acquire a buffer that is about to be
+ * overwritten. Returns false -- with every slot's previous index restored
+ * and nothing to be written -- if the consumer turned out to hold one of
+ * them; the caller simply skips this refill and asks again.
+ *
+ * WHY THIS IS REQUIRED (st67). A fill used to write straight into the
+ * buffer while slot_sector[] still named the OLD sector, for the whole of a
+ * multi-millisecond read. The held-slot rule covers the sector the consumer
+ * is reading NOW; it does not cover one it comes BACK to. A head that
+ * re-entered a sector still named in its ring -- a stem turned into reverse
+ * crossing back into the sector behind it, a reverse release landing on a
+ * sector the ring had kept -- acquired a buffer that was being replaced
+ * under it, decoded whatever bytes were there, and then kept reading after
+ * the publish as if it still held the old sector. A read that FAILED left
+ * the old index standing over a half-written buffer for good.
+ *
+ * THE HANDSHAKE. Producer: store NO_SECTOR, then load held_sector.
+ * Consumer (st_stem_mbox_try_acquire): store held_sector, then load the
+ * slot again. Both are sequentially consistent, so at least one side sees
+ * the other and backs off; neither can end up reading and writing the same
+ * buffer. Wait-free on both sides.
+ */
+bool st_stem_mbox_producer_claim(st_stem_mbox_t *mb, uint32_t slot, uint32_t n);
 
 /*
  * Publishes `slot` as holding `sector_index`, fully written and validated.

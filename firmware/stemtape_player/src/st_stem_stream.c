@@ -336,3 +336,76 @@ st_stream_tick_t st_stream_advance_frames(st_stream_t *st, uint32_t count)
 	}
 	return ST_STREAM_TICK_OK;
 }
+
+/* ---- shared-transport primitives (st67); contracts in st_stem_stream.h ---- */
+
+__attribute__((optimize("O2")))
+st_stream_tick_t st_stream_advance_position(st_stream_t *st, uint32_t count)
+{
+	if (st->reverse) {
+		return st_stream_advance_frames(st, count);
+	}
+	if (count == 0u) {
+		return ST_STREAM_TICK_NOT_PLAYING;
+	}
+	if (st->state == ST_STREAM_STOPPED || st->state == ST_STREAM_END_OF_SONG ||
+	    st->state == ST_STREAM_START_OF_SONG) {
+		return ST_STREAM_TICK_NOT_PLAYING;
+	}
+
+	uint32_t needed = st_stream_required_sector(st);
+	bool resident = (st->ready_sector == needed);
+
+	if (resident) {
+		st->state = ST_STREAM_PLAYING;
+	} else {
+		if (st->state != ST_STREAM_UNDERRUN) {
+			st->underrun_count++;
+		}
+		st->state = ST_STREAM_UNDERRUN;
+	}
+
+	st->song_frame += count;
+
+	if (st->song_frame >= st->frames) {
+		if (st->loop_enabled) {
+			st->song_frame = 0u;
+			st->ready_sector = ST_STREAM_NO_SECTOR;
+			return ST_STREAM_TICK_LOOPED;
+		}
+		st->state = ST_STREAM_END_OF_SONG;
+		return ST_STREAM_TICK_ENDED;
+	}
+
+	if (st_stream_required_sector(st) != needed) {
+		return ST_STREAM_TICK_SECTOR_CROSSED;
+	}
+	return resident ? ST_STREAM_TICK_OK : ST_STREAM_TICK_UNDERRUN;
+}
+
+void st_stream_follow(st_stream_t *st, const st_stream_t *lead)
+{
+	if (st->song_frame == lead->song_frame) {
+		return;
+	}
+	st->song_frame = lead->song_frame;
+	st->ready_sector = ST_STREAM_NO_SECTOR;
+	if (lead->state == ST_STREAM_END_OF_SONG || lead->state == ST_STREAM_STOPPED) {
+		st->state = lead->state;
+	} else if (st->state != ST_STREAM_STOPPED) {
+		st->state = ST_STREAM_PLAYING;
+	}
+}
+
+void st_stream_mark_underrun(st_stream_t *st)
+{
+	if (st->state == ST_STREAM_PLAYING) {
+		st->underrun_count++;
+		st->state = ST_STREAM_UNDERRUN;
+	}
+}
+
+void st_stream_drop_sector(st_stream_t *st)
+{
+	st->ready_sector = ST_STREAM_NO_SECTOR;
+}

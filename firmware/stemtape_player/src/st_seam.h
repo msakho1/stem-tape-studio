@@ -246,4 +246,19 @@ static inline void st_seam_cancel(st_seam_t *s)
 	}
 }
 
+/*
+ * Brings a fade-DOWN to its bottom now, so st_seam_jump_due() is true. Used
+ * by the loop wrap when the transport REACHES the boundary a frame before the
+ * countdown does (st_transport.h: the boundary, not the countdown, is the
+ * authority on where a loop ends -- the countdown is only an estimate of how
+ * many output frames that takes at a rate that may still be gliding). No-op
+ * in any other phase.
+ */
+static inline void st_seam_force_due(st_seam_t *s)
+{
+	if (s->phase == ST_SEAM_DOWN) {
+		s->step = ST_SEAM_FRAMES;
+	}
+}
+
 #endif /* ST_SEAM_H_ */

@@ -424,4 +424,64 @@ st_stream_tick_t st_stream_advance_frame(st_stream_t *st);
  */
 st_stream_tick_t st_stream_advance_frames(st_stream_t *st, uint32_t count);
 
+/*
+ * ---- SHARED-TRANSPORT PRIMITIVES (st67) -----------------------------------
+ *
+ * WHY THESE EXIST. st_stream_advance_frames() FREEZES song_frame while the
+ * sector under the head is not resident. That is the right rule for ONE head
+ * -- it is how a starving stream time-stretches instead of dropping audio --
+ * and exactly the wrong rule for four heads that are meant to be one tape:
+ * whichever stem's mailbox is late freezes ALONE while the other three play
+ * on, and nothing ever brings it back. From st67 the song position of the
+ * ordinary (forward) stems is ONE value owned by the transport
+ * (st_transport.h); residency decides whether a stem is AUDIBLE, never where
+ * it is. These three calls are what that needs from this module.
+ */
+
+/*
+ * Advances the song position of a FORWARD head by `count` frames WHETHER OR
+ * NOT the sector under it is resident.
+ *
+ * For a resident head this is EXACTLY st_stream_advance_frames(): same final
+ * song_frame, same state, same underrun_count, same tick. For a non-resident
+ * head the position still moves (advance_frames would return TICK_UNDERRUN
+ * and leave it where it was); the underrun episode is still counted once and
+ * the state still becomes ST_STREAM_UNDERRUN, so every existing consumer of
+ * state/underrun_count sees what it saw before. The same run precondition
+ * applies: `count` must not cross a sector boundary or run past `frames`.
+ *
+ * A REVERSED head is not part of the shared transport; this simply forwards
+ * to st_stream_advance_frames() for it. STOPPED / END_OF_SONG /
+ * START_OF_SONG heads do not move (TICK_NOT_PLAYING), as before.
+ */
+st_stream_tick_t st_stream_advance_position(st_stream_t *st, uint32_t count);
+
+/*
+ * Makes `st` adopt `lead`'s song position. If the position actually changes,
+ * residency is invalidated exactly as st_stream_seek() does and the state is
+ * brought in line with the leader's (END_OF_SONG / STOPPED are copied; a
+ * follower parked in a terminal state under a playing leader resumes
+ * PLAYING). A follower already at the leader's position is not touched at
+ * all -- this is a repair, not a per-run cost.
+ */
+void st_stream_follow(st_stream_t *st, const st_stream_t *lead);
+
+/*
+ * Records an underrun EPISODE on a head that is being held still by a
+ * coherent transport stall: PLAYING -> UNDERRUN and underrun_count++, once.
+ * It is the bookkeeping half of what st_stream_advance_frames() does on a
+ * non-resident head, without the call -- which st66 and earlier made with a
+ * count of 1 on ALL four heads and thereby advanced every RESIDENT head by
+ * one frame per stalled block. No-op in any other state.
+ */
+void st_stream_mark_underrun(st_stream_t *st);
+
+/*
+ * Forgets the adopted sector. Paired with st_stem_mbox_release(): once the
+ * consumer has told the producer it is reading nothing, the producer may
+ * refill that slot, so a remembered ready_sector must not be allowed to
+ * match again without a fresh acquire.
+ */
+void st_stream_drop_sector(st_stream_t *st);
+
 #endif /* STEMTAPE_PLAYER_STEM_STREAM_H_ */
