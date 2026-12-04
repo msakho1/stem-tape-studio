@@ -949,6 +949,21 @@ jobs:
                f && /^[0-9a-f]+ </{exit}
                f && /sub[ \t]+sp,/{print "stem_render_run frame: " $0; exit}' \
             audit/objdump-d.txt | tee audit/rs-cursor-stack.txt
+          # st67: the shared transport (st_transport.h) is always_inline into
+          # stem_audio_block(), the function that CALLS the render -- so its
+          # frame sits UNDER the render frame on the same 3072-byte audio
+          # stack and has to be reported beside it. And like the cursor
+          # helpers, no st_xport_* may exist as a real function: a call per
+          # run on the deadline thread is exactly what the header avoids.
+          if grep -qE '^[0-9a-f]+ .* [Tt] st_xport_' audit/nm.txt; then
+            echo "::error::st_xport helpers were emitted as real functions -- not inlined"
+            grep -E '^[0-9a-f]+ .* [Tt] st_xport_' audit/nm.txt
+            exit 1
+          fi
+          awk '/<stem_audio_block>:/{f=1; next}
+               f && /^[0-9a-f]+ </{exit}
+               f && /sub[ \t]+sp,/{print "stem_audio_block frame: " $0; exit}' \
+            audit/objdump-d.txt | tee -a audit/rs-cursor-stack.txt
           {
             echo '### Resampler-cursor codegen'
             echo '```text'
