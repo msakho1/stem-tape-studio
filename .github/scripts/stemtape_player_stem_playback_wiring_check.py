@@ -209,13 +209,14 @@ REQUIRED_CALLS = {
         "st_stem_mix_prepare",
         "stem_render_run",
         "st_stream_required_sector",
-        "st_stream_sector_ready",
-        # The RUN form, not the per-frame form: advancing frame-by-frame is
-        # exactly the cost this structure removed, so requiring the plural
-        # name is what stops a regression back to it. The two are proven
-        # equivalent over a whole real song in tests/test_stem_stream.c.
-        "st_stream_advance_frames",
-        "st_stem_mbox_try_acquire",
+        # st67: adopting a sector (pin, then ring: st_stream_sector_ready() +
+        # st_stem_mbox_try_acquire()) and advancing the heads (the RUN form,
+        # st_stream_advance_position()/_frames()) are st_transport.h's, and
+        # section J forbids stem_audio_block() doing either on its own. The
+        # run form's equivalence to the per-frame form is still proven over a
+        # whole real song in tests/test_stem_stream.c.
+        "st_xport_adopt",
+        "st_xport_commit",
         "st_stem_mbox_set_requested_sector",
     ],
     "stem_render_run": [
@@ -418,15 +419,20 @@ REQUIRED_SUBSTRINGS = {
         # the first loop_start + n*len above it. Without this a short loop
         # would silently never wrap, which is worse than a click because it
         # looks like nothing happened.
-        "lp_end = lp_lo + ((pos - lp_lo) / len + 1u) * len;",
+        # st67: the formula lives in st_transport.h (st_xport_loop_end()),
+        # is called before the arm AND again after the jump, and is exercised
+        # by tests/test_transport_gate.c's late-engage loop cases.
+        "st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi)",
         # THE LOOP WINDOW BOUNDS THE RUN, now once per HEAD and in the
         # direction that head is travelling: forward it stops at loop_end,
         # backward at loop_start. Both spellings are required, because
         # dropping either one is a head that runs out of the window --
         # silently unrolling the loop into the following material forward, or
         # off the front of it backward.
-        "rk = lp_end - pos_k;",
-        "rk = pos_k - lp_lo + 1u;",
+        # st67: both clamps are st_xport_bounds()'s, which this must call with
+        # the window.
+        "st_xport_bounds(g_stem_stream, s_stem_transport, resident,",
+        "needed, lp_on, lp_lo, lp_end, fis, dirs, run_k);",
         "trk[s].vol_q8",
         "trk[s].muted",
         "trk[s].solo",
@@ -1124,8 +1130,9 @@ def main() -> int:
     #      control thread finishes the stop. Each of the four is separately
     #      load-bearing, so each is separately asserted.
     for needle, why in (
-        ("ST_STREAM_TICK_ENDED",
-         "the end-of-song tick is observed at all"),
+        ("const bool eof_seen =",
+         "the end-of-song tick is observed at all (st67: st_xport_commit() "
+         "returns it)"),
         ("stem_streams_end_of_song();",
          "the shared four-head park is applied"),
         ("if (eof_seen && !lp_on) {",
@@ -1320,22 +1327,23 @@ def main() -> int:
                        "tap or a reverse double-tap. Observed on hardware")
         fail = True
 
-    # H-2. And, because H-1 makes a parked head non-resident, the co-location
-    #      guard must exclude it too or the fix introduces its own stall.
-    if re.search(r"if\s*\(!resident\[sk\]\s*&&\s*\n?\s*"
-                 r"g_stem_stream\[sk\]\.state\s*!=\s*ST_STREAM_START_OF_SONG\s*&&", src):
-        report.append("- present: the co-location underrun guard excludes a parked "
-                       "head by EXPLICIT STATE. Its position test cannot tell \"the "
-                       "same frame because we are synchronised\" from \"the same frame "
-                       "because I ran out of tape where you happen to be\", and an "
-                       "intentionally independent stem that has merely reached a "
-                       "boundary must never stall the whole mix")
+    # H-2. (st67) The underrun decision is st_transport.h's policy, by ROLE.
+    #      The positional co-location guard this item used to pin is gone:
+    #      it could not tell "the same frame because we are synchronised" from
+    #      "the same frame by accident", and after one frame of skew it
+    #      stopped protecting the stem that had skewed.
+    if ("st_xport_policy(" in fast_body and
+            not re.search(r"\.song_frame\s*==\s*tr->song_frame", fast_body)):
+        report.append("- present: the underrun decision is `st_xport_policy()` -- "
+                       "by role (forward = ordinary, reversed = independent), not "
+                       "by position. A parked reversed head is independent by "
+                       "definition and can neither stall the mix nor be stalled "
+                       "by it")
     else:
-        report.append("- **MISSING/BAD**: the co-location guard does not exclude "
-                       "`ST_STREAM_START_OF_SONG`. Since a parked head is (correctly) "
-                       "no longer resident, it now satisfies `!resident[sk]`, so "
-                       "wherever the transport shares its frame the whole mix stalls "
-                       "-- a fresh defect introduced by the residency fix itself")
+        report.append("- **MISSING/BAD**: `stem_audio_block()` does not decide "
+                       "underruns through `st_xport_policy()`, or still carries a "
+                       "positional `song_frame == tr->song_frame` guard. A stem "
+                       "one frame off the master would then starve alone")
         fail = True
     report.append("")
 
@@ -1451,72 +1459,113 @@ def main() -> int:
     # The host gate models the loop block; it cannot see which rule main.c
     # actually uses. This section can, and it is the half that would have
     # caught the original defect: a POSITION standing in for an INTENT.
-    report.append("## J. The authoritative loop wrap moves every ordinary forward stem")
+    report.append("## J. The transport is the shared one (st_transport.h)")
     report.append("")
 
-    jump_blk = re.search(
-        r"if\s*\(s_stem_jump_pend\s*&&\s*st_seam_jump_due\([^)]*\)\)\s*\{(.*?)\n\t\t\}",
-        src, re.S)
-    blk = jump_blk.group(1) if jump_blk else ""
+    # tests/test_transport_gate.c links st_transport.h and transcribes the
+    # ORDER in which stem_audio_block() calls it. This section is what keeps
+    # that transcription honest: if main.c stops making these calls, in this
+    # order, or grows a private way of moving a head, the gate is no longer a
+    # statement about the firmware and this fails.
+    def code_only(body: str) -> str:
+        """substrings_in_function() has already dropped the `*`-led lines of
+        each block comment, which leaves the opening `/*` lines behind with
+        no terminator -- so strip_c_comments() would eat code up to the next
+        `*/`. Drop those opener lines and any one-line trailing comment."""
+        out = []
+        for ln in body.splitlines():
+            if ln.strip().startswith("/*"):
+                continue
+            out.append(re.sub(r"/\*.*?\*/", "", ln))
+        return "\n".join(out)
 
-    # J-1. The positional proxy must be GONE from the jump block.
-    if jump_blk is None:
-        report.append("- **MISSING/BAD**: the authoritative "
-                       "`ST_SEAM_JUMP_WRAP` block was not found at all")
-        fail = True
-    elif re.search(r"song_frame\s*!=\s*tr->song_frame", blk):
-        report.append("- **MISSING/BAD**: the authoritative wrap still selects "
-                       "heads with `song_frame != tr->song_frame`. Off unity the "
-                       "backstop wraps the three non-transport heads before the "
-                       "duck fires, so they no longer match and ONLY THE "
-                       "TRANSPORT MOVES -- d*(1-1/rate) of permanent, cumulative "
-                       "offset per wrap. That is the flam, the shared-lane "
-                       "collapse behind the crackle, and the starved stem that "
-                       "never came back")
-        fail = True
-    else:
-        report.append("- present: the authoritative wrap no longer selects heads "
-                       "by position. A head that wrapped one run early, or was "
-                       "starved, still takes part in the one authoritative jump")
+    blk_code = code_only(fast_body)
 
-    # J-2. And it excludes exactly the three explicit states, no more.
-    if (re.search(r"if\s*\(g_stem_stream\[sk\]\.reverse\)\s*\{\s*continue;", blk) and
-            re.search(r"ST_STREAM_START_OF_SONG", blk) and
-            re.search(r"ST_STREAM_END_OF_SONG", blk)):
-        report.append("- present: independence is read from EXPLICIT STATE -- a "
-                       "reversed head stays independent (the case this guard "
-                       "exists for), and a head parked at either end of the song "
-                       "consumes no source so it is not seeked either (st64's "
-                       "rule). Everything else is an ordinary forward stem the "
-                       "transport owns")
+    # J-1. Every transport decision is made by the shared module, in order.
+    order = ["st_xport_converge", "st_xport_loop_end", "st_xport_wrap_arm",
+             "st_xport_wrap_due", "st_xport_wrap_jump", "st_xport_adopt",
+             "st_xport_settle", "st_xport_want", "st_xport_policy",
+             "st_xport_bounds", "st_xport_arm_clamp", "stem_render_run",
+             "st_xport_commit", "st_xport_backstop"]
+    pos = [blk_code.find(name + "(") for name in order]
+    if all(p >= 0 for p in pos) and pos == sorted(pos):
+        report.append("- present: `stem_audio_block()` makes every transport "
+                       "decision through `st_transport.h`, in the order the host "
+                       "gate transcribes: " + " -> ".join(n.replace("st_xport_", "")
+                                                          for n in order))
     else:
-        missing = []
-        if not re.search(r"if\s*\(g_stem_stream\[sk\]\.reverse\)\s*\{\s*continue;", blk):
-            missing.append("the `reverse` exclusion -- per-track reverse inside "
-                            "a loop would be dragged to loop_start every wrap")
-        if not re.search(r"ST_STREAM_START_OF_SONG", blk):
-            missing.append("the `ST_STREAM_START_OF_SONG` exclusion")
-        if not re.search(r"ST_STREAM_END_OF_SONG", blk):
-            missing.append("the `ST_STREAM_END_OF_SONG` exclusion")
-        report.append("- **MISSING/BAD**: the authoritative wrap is missing " +
-                       "; ".join(missing))
+        missing = [n for n, q in zip(order, pos) if q < 0]
+        report.append("- **MISSING/BAD**: `stem_audio_block()` " +
+                       ("does not call " + ", ".join("`%s()`" % m for m in missing)
+                        if missing else "calls the transport functions out of order") +
+                       ". tests/test_transport_gate.c would then be testing a "
+                       "sequence the firmware does not run")
         fail = True
 
-    # J-3. And nothing else re-seeks the heads: no generic post-wrap resync.
-    if re.search(r"stem_streams_resync|resync_all_heads|for\s*\([^)]*\)\s*\{\s*"
-                  r"\(void\)st_stream_seek\(&g_stem_stream\[\w+\],\s*tr->song_frame\)",
-                  src):
-        report.append("- **MISSING/BAD**: main.c contains a generic post-wrap "
-                       "resynchronisation. The fix is that ONE authoritative "
-                       "event moves the stems, to the frame the loop was already "
-                       "going to -- a blanket resync would flatten per-track "
-                       "reverse and hide the next divergence instead of "
-                       "preventing it")
-        fail = True
+    # J-2. And nothing in the block moves a head or touches a mailbox hold
+    #      behind the module's back. Exactly ONE st_stream_seek() remains:
+    #      the reverse release re-joining the master.
+    n_seek = len(re.findall(r"\bst_stream_seek\(", blk_code))
+    private = [name for name in ("st_stream_advance_frames", "st_stream_advance_frame",
+                                 "st_stem_mbox_release", "st_stem_mbox_try_acquire")
+               if re.search(r"\b" + name + r"\(", blk_code)]
+    if n_seek == 1 and not private:
+        report.append("- present: `stem_audio_block()` advances no head and "
+                       "releases or acquires no mailbox on its own, and seeks in "
+                       "exactly one place -- the reverse release re-joining the "
+                       "master. Every other movement is the shared transport's")
     else:
-        report.append("- present: no generic post-wrap resynchronisation. The "
-                       "only place a loop moves a head is the single "
-                       "authoritative jump")
+        report.append("- **MISSING/BAD**: `stem_audio_block()` has %d "
+                       "`st_stream_seek()` call(s) (want 1: the reverse rejoin)%s. "
+                       "A head moved outside `st_transport.h` is a head the "
+                       "invariant does not cover" %
+                       (n_seek, (" and calls " + ", ".join("`%s()`" % q for q in private))
+                        if private else ""))
+        fail = True
+
+    # J-3. The reverse release re-joins the master's FRACTION too.
+    if re.search(r"s_stem_rate_frac\[j\]\s*=\s*s_stem_rate_frac\[s_stem_transport\]\s*;",
+                 blk_code):
+        report.append("- present: a stem released from reverse adopts the master's "
+                       "resampler fraction, not 0 -- off unity a zeroed fraction "
+                       "left it a sub-sample behind and kept the shared lane "
+                       "disengaged until the next wrap")
+    else:
+        report.append("- **MISSING/BAD**: the reverse release does not give the "
+                       "rejoining lane the master's fraction")
+        fail = True
+
+    # J-4. The unity path invalidates the interpolator history it stops
+    #      maintaining.
+    render_code = code_only(substrings_in_function(lines, func_of_line,
+                                                   "stem_render_run"))
+    if re.search(r"if\s*\(unity\)\s*\{\s*for\s*\([^)]*\)\s*\{[^}]*"
+                 r"s_rs_prev_valid\[sp\]\s*=\s*false\s*;", render_code, re.S):
+        report.append("- present: a run on the unity path marks `s_rs_prev` "
+                       "invalid. It neither reads nor writes it, so the next "
+                       "variable-rate run must prime rather than blend from a "
+                       "frame that may be seconds old")
+    else:
+        report.append("- **MISSING/BAD**: the unity path leaves "
+                       "`s_rs_prev_valid[]` set over history it does not maintain")
+        fail = True
+
+    # J-5. The streamer claims a ring slot before the first byte goes into it,
+    #      and leaves a pin region alone while the audio thread is reading it.
+    str_code = code_only(substrings_in_function(lines, func_of_line,
+                                                "streamer_thread"))
+    p_claim = str_code.find("st_stem_mbox_producer_claim(")
+    p_read = str_code.find("stem_read_groups(ST_STEM_GEOM.song_start_block")
+    if 0 <= p_claim < p_read and "g_stem_loop_pin_busy[region]" in str_code:
+        report.append("- present: `streamer_thread()` claims the target slots "
+                       "(`st_stem_mbox_producer_claim()`) BEFORE reading into "
+                       "them, and does not drop or re-base a loop pin region the "
+                       "audio thread is reading from")
+    else:
+        report.append("- **MISSING/BAD**: `streamer_thread()` reads into ring "
+                       "slots that still advertise their old sector, or takes a "
+                       "pin region away from under the reader")
+        fail = True
     report.append("")
 
     report.append("## Result")

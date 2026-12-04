@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st66-VOLCAL"
+#define ST_BUILD_TAG "st67-VOLCAL"
 #else
-#define ST_BUILD_TAG "st66"
+#define ST_BUILD_TAG "st67"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -357,6 +357,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_inertia.h"
 #include "st_resample.h"
 #include "st_rs_cursor.h"
+#include "st_transport.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
 #include "st_ctl.h"
@@ -1328,6 +1329,7 @@ static volatile uint32_t g_audio_us_max;         /* diag: worst looper_audio_blo
  * nothing there to chase.
  */
 static volatile uint32_t g_audio_us_win;
+static volatile uint32_t g_audio_over_cnt;       /* diag: audio blocks whose exec time exceeded one block period (session) */
 /*
  * THE COST OF WATCHING, SEPARATED FROM THE COST OF WORKING.
  *
@@ -1755,6 +1757,15 @@ static atomic_t g_stem_loop_pin_count[ST_LOOP_PIN_REGIONS] = {
 static atomic_t g_stem_loop_pin_want[ST_LOOP_PIN_REGIONS] = {
 	ATOMIC_INIT(-1), ATOMIC_INIT(-1)
 };
+/* Set by the audio thread for each region it read from in its last block
+ * (st67). The streamer leaves a busy region alone: dropping or re-basing it
+ * mid-sector would take the bytes away from under the reader, which then has
+ * to stall for the ring to fetch what the pin was already holding. A region
+ * goes quiet as soon as the playhead leaves its sectors (tens of ms), and the
+ * pending drop or re-base happens then. Correctness does not rest on this --
+ * st_xport_adopt() handles a pin that vanishes anyway -- it only keeps a loop
+ * release or resize from costing a stall. */
+static atomic_t g_stem_loop_pin_busy[ST_LOOP_PIN_REGIONS];
 
 /* True, and *idx set to the FLAT buffer index, when `sector` is pinned in
  * either region. Consumer-side and wait-free: at most four acquire loads and
@@ -1778,6 +1789,22 @@ static bool stem_loop_pin_lookup(uint32_t sector, uint32_t *idx)
 		return true;
 	}
 	return false;
+}
+
+/* One past the last sector of the pinned region that buffer index `pin_idx`
+ * (as returned by stem_loop_pin_lookup()) belongs to; 0 if that region holds
+ * nothing any more. Audio thread. */
+static uint32_t stem_loop_pin_end(uint32_t pin_idx)
+{
+	const uint32_t r = (pin_idx >= ST_LOOP_PIN_ENTRY_SECTORS)
+			   ? ST_LOOP_PIN_EXIT : ST_LOOP_PIN_ENTRY;
+	const int32_t base = (int32_t)atomic_get(&g_stem_loop_pin_base[r]);
+	const int32_t cnt  = (int32_t)atomic_get(&g_stem_loop_pin_count[r]);
+
+	if (base < 0 || cnt <= 0) {
+		return 0u;
+	}
+	return (uint32_t)base + (uint32_t)cnt;
 }
 
 /* Drop BOTH pinned regions: nothing is resident any more, so the lookup above
@@ -2197,6 +2224,7 @@ static atomic_t g_stem_reload_req;
 
 static atomic_t g_stem_diag_bytes_total;   /* total bytes physically read (successful reads only) */
 static atomic_t g_stem_diag_read_calls;    /* total emmc_read_blocks() attempts for stem sectors, success or fail */
+static atomic_t g_stem_diag_read_stale;    /* reads whose whole span the consumer no longer wanted when they completed (st67) */
 static atomic_t g_stem_diag_read_us_last;  /* most recent read attempt's wall time, us (DWT, any outcome) */
 static atomic_t g_stem_diag_read_us_max;   /* worst read attempt's wall time this session, us */
 /* The same quantity, but READ-AND-CLEARED by the planar gate each pass so it
@@ -2759,6 +2787,12 @@ static st11_audio_frame_t s_rs_prev;
 static bool               s_rs_prev_valid[ST11_STEM_COUNT];
 static uint32_t           s_stem_rate_frac[ST11_STEM_COUNT]; /* cursor fraction, Q16 [0,1) */
 
+/* THE SHARED TRANSPORT's own state (st_transport.h). Audio thread only. The
+ * diag block is plain counters, printed by controls_diag() ("XPORT") once a
+ * console is attached AFTER a listening session -- never during one. */
+static st_xport_policy_t  s_xp_policy;
+static st_xport_diag_t    s_xp_diag;
+
 /* THE ONE PLACE the carried state is dropped. Five call sites drop it -- a
  * seek, a loop wrap, the wrap backstop, a song reload and a stop -- and each
  * one is a case where the frame behind the cursor belongs to a position the
@@ -3037,6 +3071,15 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			     st_rs_cursor_locked(frame_in_group, dirs, src_avail,
 						  frac, s_rs_prev_valid);
 
+	/* Which path this run took (XPORT u=/l=/i=). One increment per RUN. */
+	if (unity) {
+		s_xp_diag.unity_runs++;
+	} else if (locked) {
+		s_xp_diag.locked_runs++;
+	} else {
+		s_xp_diag.indep_runs++;
+	}
+
 	for (uint32_t k = 0; k < n; k++) {
 		const uint32_t f = f0 + k;
 		st11_audio_frame_t frame;
@@ -3266,6 +3309,17 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	if (unity) {
 		for (sp = 0; sp < ST_PL_STEMS; sp++) {
 			used_out[sp] = n;
+			/* THE INTERPOLATOR'S HISTORY IS NOW STALE (st67). The
+			 * unity path does not read s_rs_prev and does not write
+			 * it, so after this run it is a frame from wherever the
+			 * last variable-rate run ended -- possibly seconds ago.
+			 * Left marked valid, the next variable-rate run blended
+			 * its first output from it: one sample from another part
+			 * of the song on every stem, the first time the rate
+			 * left unity or a stem was reversed again. Marked
+			 * invalid, that run primes from the frame at the cursor,
+			 * as it does after any seek. */
+			s_rs_prev_valid[sp] = false;
 		}
 		return;
 	}
@@ -3431,7 +3485,11 @@ static void stem_audio_block(int16_t *s, int32_t m0, int32_t md, int32_t mv)
 	/* ONE SLOT PER STEM. Four rings, four mailboxes, four acquires -- and
 	 * all four name the same span until reverse exists. */
 	static uint8_t g_stem_active_slot_local[ST_PL_STEMS];
-	static bool s_stem_released;
+	/* Was each stem's adopted sector served from the loop pin? (st_xport_adopt) */
+	static bool s_stem_pin_adopted[ST_PL_STEMS];
+	/* Pin regions this block read from, published at the end of the block so
+	 * the streamer does not drop or re-base a region under the reader. */
+	uint32_t pin_used = 0u;
 	static uint32_t s_stem_underrun_shadow;
 
 	/* A WRAP armed against a window that has since been cancelled would
@@ -3695,6 +3753,7 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 						 * does not pay a needless re-prime. */
 						(void)st_stream_seek(&g_stem_stream[j],
 								      master);
+						s_xp_diag.seeks++;
 					}
 					/* ONLY THIS HEAD'S CARRIED STATE. The frame
 					 * behind the cursor belongs to the position
@@ -3708,7 +3767,13 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 					 * injects the very displacement this stage
 					 * exists to remove. */
 					s_rs_prev_valid[j]  = false;
-					s_stem_rate_frac[j] = 0u;
+					/* st67: the MASTER's fraction, not 0. Off
+					 * unity a zeroed fraction left this lane a
+					 * sub-sample behind for good and kept the
+					 * shared resampler lane disengaged. At
+					 * unity the master's fraction is 0. */
+					s_stem_rate_frac[j] =
+						s_stem_rate_frac[s_stem_transport];
 				}
 
 				/* ---- PASS 2: THE HEAD ENTERING REVERSE -----------
@@ -3759,6 +3824,8 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		}
 	}
 
+	const uint32_t xp_runs0 = s_xp_diag.runs;
+
 	while (f < BLK_FRAMES) {
 		/*
 		 * THE TRANSPORT HEAD. Everything that belongs to the SONG rather
@@ -3787,7 +3854,7 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * which reads zeros and so has no direction of its own. See
 		 * stem_render_run()'s own note on why the caller decides. */
 		int8_t   dirs[ST_PL_STEMS];
-		uint32_t run, left_in_song, out_n;
+		uint32_t run, out_n;
 		uint32_t sk;
 		/* Per-stem source consumption, filled by stem_render_run(): the
 		 * four streams are advanced by the four numbers the render loop
@@ -3898,16 +3965,14 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * capture, never at an arbitrary offset -- and after the first
 		 * wrap the playhead is at lp_lo, so every later lap is exactly
 		 * one length. One division per block, not per frame. */
-		uint32_t lp_end = lp_hi;
+		/* ---- THE INVARIANT, BEFORE ANYTHING READS A POSITION (st67) --
+		 * Every forward stem is at the master's integer and fractional
+		 * position. Nothing below can separate them, so this has nothing
+		 * to do; XPORT rep= counts the times it did. */
+		st_xport_converge(g_stem_stream, s_stem_transport,
+				  s_stem_rate_frac, &s_xp_diag);
 
-		if (lp_on) {
-			const uint32_t len = lp_hi - lp_lo;
-			const uint32_t pos = tr->song_frame;
-
-			if (pos >= lp_hi) {
-				lp_end = lp_lo + ((pos - lp_lo) / len + 1u) * len;
-			}
-		}
+		uint32_t lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
 
 		/* ---- THE WRAP, ARMED BEFORE THE BOUNDARY ------------------
 		 * The wrap is now the ONLY transition that moves the transport,
@@ -3920,85 +3985,42 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * 176 armed ahead of it. The run clamp further down guarantees
 		 * the playhead lands on this frame rather than stepping over
 		 * it. */
-		if (lp_on && !s_stem_jump_pend &&
-		    tr->song_frame >= lp_lo &&
-		    tr->song_frame < lp_end &&
-		    tr->song_frame + ST_SEAM_FRAMES >= lp_end) {
-			s_stem_jump_to   = lp_lo;
-			s_stem_jump_pend = ST_SEAM_JUMP_WRAP;
-			s_stem_seam_lo   = lp_lo;
-			s_stem_seam_hi   = lp_end;
-			st_seam_begin_in(&s_stem_seam,
-					  (uint16_t)(lp_end - tr->song_frame));
-		}
+		/* st67: armed when exactly one fade's worth of SOURCE is left
+		 * (seam_src), counting down the OUTPUT frames that takes. At
+		 * unity both are the old 128-and-distance, bit for bit. */
+		(void)st_xport_wrap_arm(lp_on, &s_stem_jump_pend, ST_SEAM_JUMP_WRAP,
+					&s_stem_jump_to, &s_stem_seam_lo,
+					&s_stem_seam_hi, &s_stem_seam, tr, lp_lo,
+					lp_end, seam_src,
+					s_stem_rate_frac[s_stem_transport], rate_q16);
 
 		/* ---- THE JUMP, on the frame the gain actually reached zero -
 		 * Never after a fixed count. This is the whole contract of
 		 * st_seam.h and the one place it is honoured. WRAP is the only
 		 * kind that reaches here: entry and release no longer move the
 		 * transport at all. */
-		if (s_stem_jump_pend && st_seam_jump_due(&s_stem_seam)) {
+		/* st67: due when the fade is at its bottom OR the transport is
+		 * on the boundary, whichever is first -- the boundary is the
+		 * authority on where a loop ends, the countdown only an estimate
+		 * of how many output frames that takes. Every FORWARD stem takes
+		 * the one jump; a reversed stem is independent and is not
+		 * touched (st_transport.h). */
+		if (st_xport_wrap_due(s_stem_jump_pend, &s_stem_seam, tr,
+				      s_stem_seam_hi)) {
 			/* The playhead is MOVED, not advanced: the frame
 			 * behind the cursor is now a frame from somewhere
 			 * else in the song, and blending across that join is
 			 * the discontinuity the duck exists to prevent. */
 			stem_rs_drop();
-			/*
-			 * EVERY ORDINARY FORWARD HEAD, BY EXPLICIT STATE --
-			 * not by standing on the transport's frame.
-			 *
-			 * THE OLD RULE WAS `song_frame != tr->song_frame ->
-			 * continue`, and it was the same category error the
-			 * co-location guard made before st64: a POSITION used
-			 * as a proxy for INTENT. It cannot tell "somewhere else
-			 * because I am deliberately independent" from
-			 * "somewhere else because I wrapped one run early" or
-			 * "somewhere else because I was starved for 40 blocks".
-			 *
-			 * Off unity it rejected the ordinary stems every time.
-			 * The run clamp lands all four on loop_end together;
-			 * the backstop then wraps the three non-transport heads
-			 * immediately while the transport waits for the duck --
-			 * so by the time the duck fires the three are already at
-			 * loop_start and no longer match, and only the transport
-			 * was moved. Measured on the host: 4.00 heads moved per
-			 * duck at unity, 1.00 at +2.0. The leftover offset is
-			 * d * (1 - 1/rate) per wrap, PERMANENT, CUMULATIVE
-			 * across resizes, and it is all three hardware symptoms
-			 * at once -- the flam, the collapse of the shared-lane
-			 * predicate (100% -> 10%) that produced the crackle and
-			 * the apparent BPM drop, and the starved stem that never
-			 * came back because every later wrap rejected it too.
-			 *
-			 * INDEPENDENCE IS A STATE, SO IT IS READ FROM THE STATE.
-			 * A reversed head is genuinely independent and must not
-			 * be dragged -- that is what this guard exists for and
-			 * it still does it. A head parked at either end of the
-			 * song consumes no source and must not be moved either
-			 * (st64's rule, restated). Everything else is an
-			 * ordinary forward stem the transport owns, and it
-			 * participates in the ONE authoritative wrap however far
-			 * a temporary starvation or an early backstop wrap has
-			 * pushed it -- which is what re-converges it.
-			 *
-			 * This is NOT a generic post-wrap resync: nothing is
-			 * seeked anywhere except at this single authoritative
-			 * jump, to the frame the loop was already going to.
-			 */
-			for (sk = 0; sk < ST_PL_STEMS; sk++) {
-				if (g_stem_stream[sk].reverse) {
-					continue;
-				}
-				if (g_stem_stream[sk].state == ST_STREAM_START_OF_SONG ||
-				    g_stem_stream[sk].state == ST_STREAM_END_OF_SONG) {
-					continue;
-				}
-				if (st_stream_seek(&g_stem_stream[sk], s_stem_jump_to) &&
-				    sk == s_stem_transport) {
-					atomic_inc(&g_stem_loop_wraps);
-				}
+			if (st_xport_wrap_jump(g_stem_stream, s_stem_transport,
+					       s_stem_jump_to, &s_stem_seam,
+					       &s_xp_diag)) {
+				atomic_inc(&g_stem_loop_wraps);
 			}
 			s_stem_jump_pend = 0u;
+			/* The playhead is at loop_start now: the boundary it is
+			 * heading for is this lap's, not the next period's. */
+			lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
 		}
 
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
@@ -4026,33 +4048,27 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * group and the four mailboxes fill in lockstep, so this is
 		 * four hits or four misses exactly as it was. */
 		{
-			uint32_t acquired_slot;
-			uint32_t got = 0u;
+
 
 			for (sk = 0; sk < ST_PL_STEMS; sk++) {
-				if (stem_loop_pin_lookup(needed[sk], &pin_idx[sk])) {
-					from_pin[sk] = true;
-					st_stream_sector_ready(&g_stem_stream[sk], needed[sk]);
-				} else if (g_stem_stream[sk].ready_sector != needed[sk]) {
-					/* Ask the mailbox (st_stem_bufmbox.h)
-					 * whether the producer has published it
-					 * since we last looked. Wait-free: one
-					 * acquire load, and on success one
-					 * release store. */
-					if (st_stem_mbox_try_acquire(&g_stem_mbox[sk], needed[sk],
-								      &acquired_slot)) {
-						g_stem_active_slot_local[sk] = (uint8_t)acquired_slot;
-						st_stream_sector_ready(&g_stem_stream[sk], needed[sk]);
-					} else {
-						/* WHICH STEM WAS NOT THERE. The
-						 * global underrun counters say a
-						 * span was not playable; only this
-						 * says whose group was missing,
-						 * which is the whole question when
-						 * one stem drops out and the other
-						 * three keep playing. */
-						(void)atomic_add(&g_stem_miss[sk], 1);
-					}
+				/* st67: st_xport_adopt() is the old pin-then-ring
+				 * acquire plus one rule -- a sector adopted FROM THE
+				 * PIN is forgotten when the pin stops covering it,
+				 * instead of being read out of whatever ring slot this
+				 * stem used last (st_transport.h, root cause H). */
+				from_pin[sk] = stem_loop_pin_lookup(needed[sk], &pin_idx[sk]);
+				if (from_pin[sk]) {
+					pin_used |= (pin_idx[sk] >= ST_LOOP_PIN_ENTRY_SECTORS)
+						    ? (1u << ST_LOOP_PIN_EXIT)
+						    : (1u << ST_LOOP_PIN_ENTRY);
+				}
+				if (!st_xport_adopt(&g_stem_stream[sk], &g_stem_mbox[sk],
+						    needed[sk], from_pin[sk],
+						    &s_stem_pin_adopted[sk],
+						    &g_stem_active_slot_local[sk])) {
+					/* WHICH STEM WAS NOT THERE. Only this says
+					 * whose group was missing. */
+					(void)atomic_add(&g_stem_miss[sk], 1);
 				}
 				/*
 				 * ---- A PARKED HEAD IS NOT READING (st64) ------
@@ -4118,31 +4134,15 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 				 */
 				resident[sk] = (g_stem_stream[sk].ready_sector == needed[sk]) &&
 					       (g_stem_stream[sk].state != ST_STREAM_START_OF_SONG);
-				if (resident[sk]) {
-					got++;
-				}
 			}
-			if (got == ST_PL_STEMS) {
-				s_stem_released = false;   /* holding buffers again */
-			} else if (got == 0u && !s_stem_released) {
-				/* Genuinely reading nothing -- not one stem of
-				 * four, but none of them: say so, so the
-				 * producer may fill every slot including the
-				 * one the previously-held sector maps to. See
-				 * st_stem_mbox_release()'s own doc comment for
-				 * the loop-wrap stall this prevents. Latched,
-				 * so it happens once per starvation episode.
-				 *
-				 * Releasing while ANY stem is still reading its
-				 * group would tell the producer it may refill a
-				 * buffer this thread is decoding out of, which
-				 * is the one thing the release protocol exists
-				 * to prevent. */
-				for (sk = 0; sk < ST_PL_STEMS; sk++) {
-					st_stem_mbox_release(&g_stem_mbox[sk]);
-				}
-				s_stem_released = true;
-			}
+			/* A STEM THAT IS NOT READING HOLDS NOTHING (st67). Each
+			 * stem has its own mailbox, so releasing the hold of a
+			 * stem that missed says nothing about the buffers the
+			 * others are decoding -- and without it the producer may
+			 * never fill the slot that stem is waiting on. st66 and
+			 * earlier released only when all four missed at once. */
+			st_xport_settle(g_stem_stream, g_stem_mbox, resident, from_pin,
+					&s_xp_diag);
 		}
 
 		/* THE PREFETCH LOOKAHEAD. Once the current sector is
@@ -4154,161 +4154,46 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * reload) keep asking for IT: fetching further ahead
 		 * then would strand the consumer waiting on a sector
 		 * nobody is fetching. */
+		/* st_xport_want() is that rule plus the two that came after it:
+		 * a REVERSED head asks ST_PL_REFILL_GROUPS behind itself, so one
+		 * read lands the run it is about to walk back through; and a
+		 * head being served FROM THE LOOP PIN asks for the first sector
+		 * past the pinned region rather than for sectors the pin already
+		 * holds (st67). At the last sector of a song that does not loop
+		 * there is nothing after it, and the request stays put. */
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
-			uint32_t want = needed[sk];
-
-			if (resident[sk]) {
-				/* THE DIRECTION THE HEAD IS ACTUALLY GOING. A forward
-				 * head wants the group after its own; a reversed head
-				 * wants the one before it, and asking for the one after
-				 * would prefetch tape it has already played while the
-				 * group it is about to need went unfetched. This is the
-				 * whole of what reverse costs the read path: one sign,
-				 * on an address. */
-				uint32_t ahead;
-
-				if (g_stem_stream[sk].reverse) {
-					/* A REVERSED HEAD PUBLISHES THE BASE OF ITS
-					 * BATCH, NOT ITS NEXT GROUP.
-					 *
-					 * The producer's fill is always an ASCENDING
-					 * run of ST_PL_REFILL_GROUPS starting at what
-					 * the consumer requested -- st_planar.h says so
-					 * directly: "a reversed stem covers groups
-					 * [g-N+1, g] and is read as ONE ASCENDING
-					 * block". Publishing needed-1 would make that
-					 * run [needed-1, needed-1+R): one useful group
-					 * and R-1 refetches of groups this head has
-					 * already played, which is three times the read
-					 * traffic for one reversed track.
-					 *
-					 * Publishing needed-R makes the SAME ascending
-					 * read cover exactly the R groups this head is
-					 * about to need, in the order storage wants
-					 * them, at exactly the cost a forward head
-					 * pays. Storage sees no difference between a
-					 * forward stem and a reversed one; only the
-					 * address moved.
-					 *
-					 * Before the start of the song there is nothing
-					 * to fetch and nothing to wrap to either -- a
-					 * reversed head clamps at frame 0 rather than
-					 * wrapping (st_stem_stream.h, START_OF_SONG) --
-					 * so the base is clamped rather than allowed to
-					 * wrap around through zero. */
-					ahead = (needed[sk] >= ST_PL_REFILL_GROUPS)
-						? needed[sk] - ST_PL_REFILL_GROUPS
-						: 0u;
-				} else {
-					ahead = needed[sk] + 1u;
-					if (ahead >= ST_STEM_GEOM.sector_count) {
-						/* End of song: wrap only if this song
-						 * loops; otherwise there is nothing
-						 * further to fetch and re-publishing
-						 * `needed` is a no-op. */
-						ahead = ST_STEM_GEOM.loop_enabled ? 0u : needed[sk];
-					}
-				}
-				/* READ-AHEAD STAYS IN SONG ORDER, EVEN INSIDE A LOOP,
-				 * and that is deliberate.
-				 *
-				 * The obvious-looking optimisation -- point the producer
-				 * at the loop's start sector as the window end
-				 * approaches, so the wrap arrives resident -- is WRONG
-				 * on this ring, for the same reason st_stem_bufmbox.c's
-				 * scan refuses to wrap at the song seam: sector s and
-				 * sector s+SLOTS map to the SAME slot. Inside a loop
-				 * both of those are live sectors, so prefetching the
-				 * post-wrap region evicts the pre-wrap region the
-				 * playhead has not reached yet.
-				 *
-				 * That is not hypothetical. With a 1/4-beat loop
-				 * (sectors 3..20) an earlier version of this code did
-				 * exactly that, and tests/test_loop_playback_gate.c
-				 * caught the consequence directly: "needs sector 18,
-				 * slot 6 holds sector 6" -- 18 % 12 == 6, the producer
-				 * had filled the post-wrap sector into the slot the
-				 * playhead was about to read. The loop starved and
-				 * emitted silence.
-				 *
-				 * The wrap is covered by the PINNED sectors instead,
-				 * exactly as the exit is; the pin lives outside the
-				 * ring and so cannot collide with anything. */
-				want = ahead;
-			}
-			st_stem_mbox_set_requested_sector(&g_stem_mbox[sk], want);
+			st_stem_mbox_set_requested_sector(
+				&g_stem_mbox[sk],
+				st_xport_want(&g_stem_stream[sk], needed[sk], resident[sk],
+					      from_pin[sk],
+					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
+					      ST_STEM_GEOM.sector_count,
+					      ST_PL_REFILL_GROUPS));
 		}
 
-		/*
-		 * WHOSE UNDERRUN IS IT? Heads that share a position are
-		 * logically ONE head and must starve together: before a track
-		 * is reversed all four are co-located, and letting three
-		 * advance while the fourth froze would desync them permanently
-		 * for a jitter the ring is meant to absorb. A head that is
-		 * somewhere ELSE is genuinely independent -- that is what
-		 * reverse made it -- so it starves alone, goes silent, and the
-		 * rest of the block plays.
+		/* ---- THE UNDERRUN POLICY (st67; st_transport.h) --------------
 		 *
-		 * The transport is trivially co-located with itself, so a
-		 * transport miss is always a whole-block underrun, exactly as
-		 * it was.
-		 */
-		{
-			bool block_underrun = false;
-
-			/*
-			 * ---- AND A PARKED HEAD IS NOT PART OF THE SET (st64) ----
-			 *
-			 * The rule above is about heads that are TRAVELLING
-			 * TOGETHER, and it identifies them by position because,
-			 * until a track is reversed, position is what they share.
-			 * A head parked at ST_STREAM_START_OF_SONG is not
-			 * travelling at all: it is a reversed head that ran out of
-			 * tape at the front of the song, it consumes no source
-			 * frames, and it is INTENTIONALLY independent -- that is
-			 * what reverse made it.
-			 *
-			 * Without this test it can still satisfy the positional
-			 * condition by coincidence, and the coincidence is not
-			 * exotic: park it at frame 0 while the transport is also
-			 * near the song start -- reverse engaged early, which is
-			 * exactly the reported reproduction -- and the moment that
-			 * parked head loses residency the WHOLE MIX stops
-			 * advancing. An independent stem that has merely reached a
-			 * boundary must never stall MASTER.
-			 *
-			 * EXPLICIT STATE, NOT POSITIONAL COINCIDENCE. The guard's
-			 * position test cannot tell "the same frame because we are
-			 * synchronised" from "the same frame because I ran out of
-			 * tape where you happen to be"; the state can.
-			 */
-			for (sk = 0; sk < ST_PL_STEMS; sk++) {
-				if (!resident[sk] &&
-				    g_stem_stream[sk].state != ST_STREAM_START_OF_SONG &&
-				    g_stem_stream[sk].song_frame == tr->song_frame) {
-					block_underrun = true;
-					break;
-				}
-			}
-			if (block_underrun) {
-			/* UNDERRUN: silence for the remainder of the
-			 * block, then stop polling until the next block. */
-			/*
-			 * HOW MUCH SILENCE, not how many episodes.
-			 *
-			 * g_stem_underrun_count records the TRANSITION into
-			 * underrun and nothing about its length, so one stalled
-			 * frame and one stalled block both count as exactly 1.
-			 * Read as a dropout count it is off by up to 256x, and
-			 * it was: a run that sounded perfect reported 384
-			 * "underruns" -- somewhere between 8 ms of inaudible
-			 * silence across 20 seconds and 2 full seconds, with no
-			 * way to tell which.
-			 *
-			 * Frames silenced is the quantity that decides whether
-			 * anyone can hear it. Audio-thread-exclusive increment,
-			 * atomic only so a diagnostic reader never tears it.
-			 */
+		 *   all forward stems resident -> play;
+		 *   none resident              -> stall (nothing to play);
+		 *   some but not all           -> stall, coherently, for at most
+		 *       ST_XPORT_STALL_PATIENCE_BLOCKS blocks of one episode, then
+		 *       play on with the missing stems silent but still moving
+		 *       with the master.
+		 *
+		 * A STALL MOVES NOTHING. st66 and earlier called
+		 * st_stream_advance_frames(.., 1) on all four heads here "to
+		 * record the episode": the starved head froze and every RESIDENT
+		 * head advanced one frame -- one frame of skew per stalled block,
+		 * with silence playing. And the stall only fired for a starved
+		 * head still exactly at the master's frame, so after one such
+		 * frame that stem's later misses froze it alone. Both are gone:
+		 * the policy is by ROLE (forward = ordinary), not by position,
+		 * and the episode is recorded without a call that moves anyone.
+		 *
+		 * The seam is ticked through the silence as before, so the
+		 * duck's clock does not stall on a block it did not render. */
+		if (st_xport_policy(&s_xp_policy, g_stem_stream, s_stem_transport,
+				    resident, &s_xp_diag) == ST_XPORT_STALL) {
 			(void)atomic_add(&g_stem_underrun_frames,
 					  (atomic_val_t)(BLK_FRAMES - f));
 			st_seam_advance(&s_stem_seam, BLK_FRAMES - f);
@@ -4316,17 +4201,7 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 				s[2 * f]     = 0;
 				s[2 * f + 1] = 0;
 			}
-			/* Records the underrun EPISODE (once on the
-			 * transition, not once per stuck frame) and leaves
-			 * song_frame frozen -- the same accounting the
-			 * per-frame form did. Every head: the ones that are
-			 * resident are not advanced either, because the block
-			 * they would have advanced through was not rendered. */
-			for (sk = 0; sk < ST_PL_STEMS; sk++) {
-				(void)st_stream_advance_frames(&g_stem_stream[sk], 1u);
-			}
 			break;
-			}
 		}
 
 		/* THE RUN, NOW IN TWO DOMAINS.
@@ -4368,124 +4243,22 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * previous group's last one. Same rule, mirrored, and it is the
 		 * same one st_stream_advance_frames() states as its own
 		 * precondition. */
-		/* No head's run can exceed the group it is reading, so that is
-		 * the identity for a minimum -- not BLK_FRAMES, which would cap
-		 * `run` below what a single pass can legitimately consume and
-		 * split one iteration into several at pitched-up rates, on
-		 * exactly the path that has the least CPU to spare. */
-		{
-		/* The transport's own offset inside its own group. It is always
-		 * resident here -- a transport miss is a whole-block underrun,
-		 * handled above -- and it is what a silent head borrows. */
-		const uint32_t fis_tr = tr->song_frame -
-					needed[s_stem_transport] * ST11_FRAMES_PER_SECTOR;
+		/* st67: every FORWARD lane gets the master's cursor inputs,
+		 * computed once and copied, resident or not (st_transport.h). A
+		 * reversed lane keeps its own bound. No head's run can exceed the
+		 * group it is reading, so that -- not BLK_FRAMES -- is the
+		 * identity for the minimum. */
+		run = st_xport_bounds(g_stem_stream, s_stem_transport, resident,
+				      needed, lp_on, lp_lo, lp_end, fis, dirs, run_k);
 
-		run = ST11_FRAMES_PER_SECTOR;
-		for (sk = 0; sk < ST_PL_STEMS; sk++) {
-			uint32_t rk;
-			const uint32_t pos_k = g_stem_stream[sk].song_frame;
-
-			if (!resident[sk]) {
-				/* SILENT THIS RUN. It reads the all-zero group,
-				 * where every in-bounds index yields zero, so it
-				 * is given the transport's own offset and a
-				 * forward direction: that keeps every index in
-				 * bounds without a second bounds rule, and keeps
-				 * the four indices EQUAL, which is what lets the
-				 * three heads that are reading real bytes stay
-				 * on the fast path. It bounds nothing -- there
-				 * are no real bytes to run off the end of. */
-				fis[sk] = fis_tr;
-				dirs[sk] = 1;
-				/* Bounded so its own index cannot leave the
-				 * group even in st_rs_out_frames()'s floored
-				 * corner, and never tighter than the transport's
-				 * own sector bound, so it constrains nothing. */
-				run_k[sk] = ST11_FRAMES_PER_SECTOR - fis_tr;
-				continue;
-			}
-			fis[sk] = pos_k - needed[sk] * ST11_FRAMES_PER_SECTOR;
-			dirs[sk] = g_stem_stream[sk].reverse ? -1 : 1;
-			if (g_stem_stream[sk].reverse) {
-				rk = fis[sk] + 1u;
-				/* The song's own front edge. A reversed head
-				 * clamps at frame 0 and never wraps, so the run
-				 * may reach it but not pass it. */
-				if (rk > pos_k + 1u) {
-					rk = pos_k + 1u;
-				}
-			} else {
-				rk = ST11_FRAMES_PER_SECTOR - fis[sk];
-				left_in_song = ST_STEM_GEOM.frames - pos_k;
-				if (rk > left_in_song) {
-					rk = left_in_song;
-				}
-			}
-			/* ---- THE LOOP WINDOW, IN THIS HEAD'S OWN DIRECTION -
-			 * The run must stop exactly ON the boundary this head
-			 * is approaching, so the wrap lands on a frame boundary
-			 * rather than somewhere inside a rendered run: the last
-			 * frame rendered is the boundary's neighbour and the
-			 * next one rendered is across it, so no frame is skipped
-			 * and none is played twice.
-			 *
-			 * Forward that boundary is loop_end; backward it is
-			 * loop_start, and the head wraps to loop_end and keeps
-			 * going backward (the spec: "on reaching loop_start it
-			 * wraps to loop_end"). */
-			if (lp_on) {
-				if (g_stem_stream[sk].reverse) {
-					if (pos_k >= lp_lo && pos_k < lp_end &&
-					    rk > pos_k - lp_lo + 1u) {
-						rk = pos_k - lp_lo + 1u;
-					}
-				} else if (pos_k >= lp_lo && pos_k < lp_end &&
-					   rk > lp_end - pos_k) {
-					rk = lp_end - pos_k;
-				}
-			}
-			run_k[sk] = rk;
-			if (rk < run) {
-				run = rk;
-			}
-		}
-		}
-		/* ---- A FIFTH BOUND, TRANSPORT-ONLY: land ON the arming frame
-		 * The window clamps above are per-head; this one is not, and
-		 * that is deliberate. The duck is a gain on the whole MIX, so
-		 * there is one of it, and it belongs to the head the song's
-		 * clock is made of. A drifted head's own wrap is covered by the
-		 * backstop below. */
-		if (lp_on && tr->song_frame >= lp_lo &&
-		    tr->song_frame < lp_end) {
-			/*
-			 * The wrap's duck has to start exactly ST_SEAM_FRAMES
-			 * before loop_end. A run is up to a whole block long,
-			 * so without this clamp the playhead can step straight
-			 * over that frame and arrive with the arm test never
-			 * having been true at the right moment -- the duck
-			 * would then be short, or the backstop would fire an
-			 * un-ducked jump. Clamping here costs one extra loop
-			 * iteration per lap and nothing else.
-			 *
-			 * ST_SEAM_FRAMES is a duck length in OUTPUT frames and
-			 * this compares SOURCE positions, so the distance is
-			 * converted at the current rate. Below 1x the playhead
-			 * covers less tape during the duck, so the arm point
-			 * sits nearer the end; leaving it unconverted would
-			 * start the duck early, finish it early, and fire the
-			 * wrap before the playhead ever reached loop_end. At 1x
-			 * the conversion returns ST_SEAM_FRAMES unchanged. */
-			if (!s_stem_jump_pend && !tr->reverse &&
-			    tr->song_frame + seam_src < lp_end) {
-				uint32_t to_arm = lp_end - seam_src -
-						  tr->song_frame;
-
-				if (run > to_arm) {
-					run = to_arm;
-				}
-			}
-		}
+		/* ---- A FIFTH BOUND: land ON the arming frame ----------------
+		 * The duck is a gain on the whole MIX, so there is one of it. Its
+		 * fade takes ST_SEAM_FRAMES OUTPUT frames, which is `seam_src`
+		 * SOURCE frames at this rate; the transport is landed exactly
+		 * that far before the boundary and st_xport_wrap_arm() arms
+		 * there -- the same unit on both sides, at any rate (st67). */
+		run = st_xport_arm_clamp(run, lp_on, s_stem_jump_pend, tr, lp_lo,
+					 lp_end, seam_src);
 		if (run == 0u) {
 			/* Defensive: cannot happen while the stream is
 			 * PLAYING (song_frame < frames is the invariant
@@ -4594,109 +4367,38 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 		 * carried into the next run, so nothing is lost or repeated
 		 * across a run boundary. At 1x this is out_n exactly. */
 		}
-		/* EACH HEAD BY ITS OWN COUNT, in its own direction. A head
-		 * that is not resident is advanced too, and freezes: its
-		 * ready_sector still does not match what it needs, so
-		 * st_stream_advance_frames() reports UNDERRUN, counts the
-		 * episode once and leaves song_frame exactly where it is --
-		 * which is the same accounting a whole-block underrun gets, and
-		 * needs no separate case here. */
-		bool eof_seen = false;
-
-		for (sk = 0; sk < ST_PL_STEMS; sk++) {
-			st_stream_tick_t tk =
-				st_stream_advance_frames(&g_stem_stream[sk], stem_used[sk]);
-
-			/* THE END OF THE SONG, OBSERVED. Recorded, not acted on:
-			 * one lane noticing is not four lanes agreeing, and
-			 * acting here would stop this head while the three
-			 * below it kept going. The decision is applied once,
-			 * below the loop-window backstop, to all four at once.
-			 * See g_stem_eof_req's comment for the exact rule. */
-			if (tk == ST_STREAM_TICK_ENDED) {
-				eof_seen = true;
-			}
-
-			/* A REVERSED HEAD THAT REACHED THE FRONT OF THE SONG
-			 * parks there, and its resampler's carried "frame
-			 * behind" belongs to a position it is no longer moving
-			 * away from. Dropped so that turning it forward again
-			 * starts a clean blend rather than one across the park.
-			 */
-			if (tk == ST_STREAM_TICK_START_REACHED) {
-				s_rs_prev_valid[sk]  = false;
-				s_stem_rate_frac[sk] = 0u;
-			}
-		}
+		/* ---- COMMIT: ONE ADVANCE FOR THE ORDINARY GROUP (st67) -----
+		 * The source consumed and the fraction left by the MASTER lane
+		 * are applied to every forward stem, resident or not. A reversed
+		 * stem advances by its own lane's count and still freezes while
+		 * its own sector is missing -- that is what independent means.
+		 * See st_transport.h; this replaces the per-head
+		 * st_stream_advance_frames() loop, which froze whichever forward
+		 * head was not resident and let the other three walk away. */
+		const bool eof_seen =
+			st_xport_commit(g_stem_stream, s_stem_transport, stem_used,
+					resident, s_stem_rate_frac, s_rs_prev_valid,
+					&s_xp_diag);
 
 		/* ---- THE WRAP BACKSTOP ------------------------------------
-		 * The ducked wrap above is the normal path, and after it the
-		 * playhead reaches loop_end only at zero gain. Two cases still
-		 * arrive here.
+		 * The ducked wrap above is the normal path. This catches a
+		 * boundary the duck could not have been armed for (a LENGTH
+		 * CHANGE that moved loop_end behind the playhead) and a RELEASE
+		 * whose duck was still running at loop_end.
 		 *
-		 * A LENGTH CHANGE that moves loop_end behind the playhead
-		 * between one iteration and the next: the duck cannot have been
-		 * armed for a boundary that did not exist yet. Jumping
-		 * un-ducked is a click -- but leaving the playhead outside the
-		 * window would unroll the loop into the following material,
-		 * which is worse, so the window wins.
-		 *
-		 * A RELEASE whose duck is still running when the playhead
-		 * reaches loop_end. The release lands ON loop_end, so playing
-		 * past it here and then jumping back would sound those same
-		 * frames TWICE. Wrapping instead keeps the outgoing audio
-		 * inside the loop it is leaving, and the step costs nothing
-		 * because the gain is already most of the way down. A pending
-		 * WRAP is the one kind NOT taken here: it is already on its way
-		 * to loop_start, ducked, and a second jump would be the click
-		 * the duck exists to remove.
-		 *
-		 * st_stream_seek() invalidates residency, so the next iteration
-		 * re-acquires -- from the pin, which holds precisely the
-		 * sectors at loop_start_frame. That is the second reason the
-		 * pin exists: without it every wrap would race the streamer. */
+		 * st67: the forward stems wrap here AS A GROUP or not at all --
+		 * never one lane a run ahead of the master, which is the lone
+		 * seek that invalidated one ring, could leave that stem
+		 * unservable, and reset one lane's fraction. A pending WRAP is
+		 * still the one kind not taken here. A reversed lane that ran
+		 * off the front of the loop goes to its last frame on its own,
+		 * as before. */
 		if (lp_on && lp_end > lp_lo) {
-			for (sk = 0; sk < ST_PL_STEMS; sk++) {
-				st_stream_t *const hd = &g_stem_stream[sk];
-				bool wrapped = false;
-
-				if (hd->reverse) {
-					/* BACKWARD: the boundary is loop_START,
-					 * and crossing it wraps to loop_END --
-					 * the spec's own rule, and the mirror of
-					 * the forward case rather than a second
-					 * mechanism. A head that has retreated
-					 * ONTO lp_lo has not crossed it yet; the
-					 * run clamp above lets it reach lp_lo
-					 * exactly, and the crossing is the step
-					 * that would take it below. */
-					if (hd->song_frame < lp_lo && lp_end > 0u) {
-						wrapped = st_stream_seek(hd, lp_end - 1u);
-					}
-				} else if (sk == s_stem_transport &&
-					   s_stem_jump_pend == ST_SEAM_JUMP_WRAP) {
-					/* The transport's ducked wrap is already
-					 * on its way; a second jump here would be
-					 * the click the duck exists to remove. */
-					continue;
-				} else if (hd->song_frame >= lp_end) {
-					wrapped = st_stream_seek(hd, lp_lo);
-				}
-				if (wrapped) {
-					/* MOVED, not advanced: this head's
-					 * "frame behind the cursor" is now a
-					 * frame from somewhere else, and
-					 * blending across that join is exactly
-					 * the discontinuity a wrap must not
-					 * cause. Only this head's carried state
-					 * is dropped -- the other three did not
-					 * move. */
-					s_rs_prev_valid[sk]  = false;
-					s_stem_rate_frac[sk] = 0u;
-					if (sk == s_stem_transport) {
-						atomic_inc(&g_stem_loop_wraps);
-					}
-				}
+			if (st_xport_backstop(g_stem_stream, s_stem_transport,
+					      s_stem_jump_pend, lp_lo, lp_end,
+					      s_stem_rate_frac, s_rs_prev_valid,
+					      &s_xp_diag)) {
+				atomic_inc(&g_stem_loop_wraps);
 			}
 		}
 
@@ -4743,6 +4445,24 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 			s_stem_underrun_shadow = stem_underrun_worst();
 			atomic_set(&g_stem_underrun_count, (atomic_val_t)s_stem_underrun_shadow);
 		}
+	}
+	{
+		uint32_t r;
+
+		for (r = 0u; r < ST_LOOP_PIN_REGIONS; r++) {
+			const atomic_val_t busy = (atomic_val_t)((pin_used >> r) & 1u);
+
+			if (atomic_get(&g_stem_loop_pin_busy[r]) != busy) {
+				atomic_set(&g_stem_loop_pin_busy[r], busy);
+			}
+		}
+	}
+	if (g_stem_stream[s_stem_transport].state == ST_STREAM_PLAYING ||
+	    g_stem_stream[s_stem_transport].state == ST_STREAM_UNDERRUN) {
+		s_xp_diag.blocks++;
+	}
+	if (s_xp_diag.runs - xp_runs0 > s_xp_diag.runs_max) {
+		s_xp_diag.runs_max = s_xp_diag.runs - xp_runs0;
 	}
 	if (stem_underrun_worst() != s_stem_underrun_shadow) {
 		s_stem_underrun_shadow = stem_underrun_worst();
@@ -7558,6 +7278,14 @@ static void streamer_thread(void *a, void *b, void *c)
 			int32_t want_base =
 				(int32_t)atomic_get(&g_stem_loop_pin_want[region]);
 
+			if ((int32_t)atomic_get(&g_stem_loop_pin_base[region]) != want_base &&
+			    atomic_get(&g_stem_loop_pin_busy[region]) != 0) {
+				/* The audio thread is reading out of this region
+				 * right now (st67). Leave it; this loop comes
+				 * round again in a few ms and the playhead leaves
+				 * a pinned region within tens of ms. */
+				continue;
+			}
 			if (want_base >= 0 &&
 			    (int32_t)atomic_get(&g_stem_loop_pin_base[region]) != want_base) {
 				/*
@@ -7616,6 +7344,14 @@ static void streamer_thread(void *a, void *b, void *c)
 					atomic_set(&g_stem_loop_pin_base[region],
 						   (atomic_val_t)want_base);
 				}
+				/* ONE REGION PER PASS (st67). Two regions back to
+				 * back are eight reads with no ring refill between
+				 * them -- about as long as the whole read-ahead
+				 * lasts at 1x and longer than it lasts at pitch, so
+				 * arming a loop could starve the rings it was
+				 * arming for. The refill rounds below run, and the
+				 * other region is loaded on the next pass. */
+				break;
 			} else if (want_base < 0 &&
 				   (int32_t)atomic_get(&g_stem_loop_pin_base[region]) >= 0) {
 				/* Loop over: drop the pin so the ring alone feeds
@@ -7739,6 +7475,18 @@ static void streamer_thread(void *a, void *b, void *c)
 					continue;
 				}
 
+				/* CLAIM BEFORE THE FIRST BYTE (st67): the slots stop
+				 * advertising their old sectors now, not when the
+				 * read is published, so a head that comes back to
+				 * one of them cannot acquire a buffer that is being
+				 * replaced. A lost race with the consumer costs
+				 * nothing -- nothing was written -- and the next
+				 * round picks again. */
+				if (!st_stem_mbox_producer_claim(&g_stem_mbox[stem],
+								 target_slot, n)) {
+					continue;
+				}
+
 				read_t0 = DWT->CYCCNT;
 				read_ok = stem_read_groups(ST_STEM_GEOM.song_start_block,
 							    ST_STEM_GEOM.sector_count,
@@ -7754,6 +7502,18 @@ static void streamer_thread(void *a, void *b, void *c)
 				 * READ (e.g. a future diagnostic print from main())
 				 * never observes a torn 32-bit value either. */
 				(void)atomic_add(&g_stem_diag_read_calls, 1);
+				/* SUPERSEDED: the consumer's window moved while this
+				 * read was in flight (a seek or a wrap) and none of
+				 * what it fetched is wanted any more. One compare on
+				 * the streamer thread, per READ. (XPORT stale=) */
+				{
+					const uint32_t rq = st_stem_mbox_producer_requested_sector(
+						&g_stem_mbox[stem]);
+
+					if (first + n <= rq || first >= rq + ST_STEM_MBOX_SLOTS) {
+						(void)atomic_add(&g_stem_diag_read_stale, 1);
+					}
+				}
 				atomic_set(&g_stem_diag_read_us_last, (atomic_val_t)read_us);
 				if (read_us > (uint32_t)atomic_get(&g_stem_diag_read_us_max)) {
 					atomic_set(&g_stem_diag_read_us_max, (atomic_val_t)read_us);
@@ -8140,6 +7900,7 @@ static void audio_thread(void *a, void *b, void *c)
 		uint32_t _cus = (DWT->CYCCNT - _c0) / 64u;   /* 64 MHz -> us */
 		if (_cus > g_audio_us_max) g_audio_us_max = _cus;
 		if (_cus > g_audio_us_win) g_audio_us_win = _cus;
+		if (_cus > ST_XPORT_BLOCK_US) g_audio_over_cnt++;   /* diag: blocks that overran the 5.333 ms budget */
 
 		int wrc = i2s_write(i2s_dev, blk, BLK_BYTES);
 		if (wrc != 0) {
@@ -8671,6 +8432,52 @@ static void controls_diag(void)
 	       (unsigned)atomic_get(&g_stem_miss[2]), (unsigned)atomic_get(&g_stem_miss[3]),
 	       (unsigned)atomic_get(&g_stem_badhdr[0]), (unsigned)atomic_get(&g_stem_badhdr[1]),
 	       (unsigned)atomic_get(&g_stem_badhdr[2]), (unsigned)atomic_get(&g_stem_badhdr[3]));
+	diag_breathe();
+	/* THE SHARED-TRANSPORT LINES (st67; st_transport.h's st_xport_diag_t).
+	 *
+	 * THESE ARE READ AFTER THE FACT. The counters are plain increments made
+	 * by the audio thread on values it already had in hand; they accumulate
+	 * from boot with NO console attached, and nothing here runs unless a
+	 * console is. The procedure is: power on, listen with nothing plugged
+	 * into the serial side, stop the song, THEN attach and read these three
+	 * lines once. Reading them while a song plays is the st64 mistake.
+	 *
+	 *   blk run runmx   blocks, render runs, most runs in one block
+	 *   u l i           runs on the unity / shared-lane / per-lane path
+	 *   stall all stallmx  stalled blocks, of which nothing-resident, and
+	 *                   the longest single stall in blocks
+	 *   degr            runs played with a forward stem silent
+	 *   rep=a,b,c       MUST BE 0,0,0: forward stem found off the master's
+	 *                   frame / off its fraction / consumed a different count
+	 *   spread=a,b      largest such frame / fraction offset ever repaired
+	 *   wrap bs rwrap   seamed loop wraps, un-seamed group wraps, reversed-
+	 *                   lane wraps
+	 *   seek rel stale  transport seeks, per-stem mailbox releases, reads
+	 *                   that finished after the consumer stopped wanting them
+	 *   over ausmx      audio blocks over the 5333 us budget, worst block us
+	 *   sil silmx       per stem: runs rendered silent, longest silent streak
+	 */
+	printk("XPORT blk=%u run=%u runmx=%u u=%u l=%u i=%u stall=%u all=%u stallmx=%u degr=%u\n",
+	       (unsigned)s_xp_diag.blocks, (unsigned)s_xp_diag.runs,
+	       (unsigned)s_xp_diag.runs_max, (unsigned)s_xp_diag.unity_runs,
+	       (unsigned)s_xp_diag.locked_runs, (unsigned)s_xp_diag.indep_runs,
+	       (unsigned)s_xp_diag.stall_blocks, (unsigned)s_xp_diag.stall_all,
+	       (unsigned)s_xp_diag.stall_max, (unsigned)s_xp_diag.degraded_runs);
+	diag_breathe();
+	printk("XPORT rep=%u,%u,%u spread=%u,%u wrap=%u bs=%u rwrap=%u seek=%u rel=%u stale=%u over=%u ausmx=%u\n",
+	       (unsigned)s_xp_diag.pos_repairs, (unsigned)s_xp_diag.frac_repairs,
+	       (unsigned)s_xp_diag.used_mismatch, (unsigned)s_xp_diag.pos_spread_max,
+	       (unsigned)s_xp_diag.frac_spread_max, (unsigned)s_xp_diag.wraps,
+	       (unsigned)s_xp_diag.backstops, (unsigned)s_xp_diag.rev_wraps,
+	       (unsigned)s_xp_diag.seeks, (unsigned)s_xp_diag.releases,
+	       (unsigned)atomic_get(&g_stem_diag_read_stale),
+	       (unsigned)g_audio_over_cnt, (unsigned)g_audio_us_max);
+	diag_breathe();
+	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
+	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],
+	       (unsigned)s_xp_diag.silent_runs[2], (unsigned)s_xp_diag.silent_runs[3],
+	       (unsigned)s_xp_diag.silent_max[0], (unsigned)s_xp_diag.silent_max[1],
+	       (unsigned)s_xp_diag.silent_max[2], (unsigned)s_xp_diag.silent_max[3]);
 	diag_breathe();
 	/* THE DROPOUT LINE. zeroms= is the longest stretch each stem decoded as
 	 * pure silence, in milliseconds; at= is the song frame it started on.
