@@ -26,17 +26,22 @@ loop: a cross-file call through a nine-register prologue, a dispatch loop
 over all four effects, a ramp update each, and 64-bit arithmetic in the
 shaper and the biquads.
 
-Cortex-M4 cycle model (arm-none-eabi-gcc 13.2, the firmware's flags), cycles
-per output frame of the 1333 available:
+Cortex-M4 cycle model, cycles per output frame of the 1333 available. The
+st69 column is the **linked st69 image** (the Zephyr SDK's compiler, run in
+CI); st68 never had a block entry point to measure that way, so its column is
+its source built locally with arm-none-eabi-gcc 13.2 and the firmware's
+flags. The same local build of the st69 source lands within about 15 % of
+its image figures either way (filter 54 against 46, distortion 109 against
+119), so read the st68 column as that accurate and no better.
 
 | | st68 | st69 |
 |---|---:|---:|
-| filter | 252 (19 %) | 54 (4 %) |
-| echo | 218 (16 %) | 63 (5 %) |
-| distortion | 348 (26 %) | 109 (8 %); 177 at the hardest drive |
-| T4: gate → stutter | 222 (17 %) | 12 (1 %) |
-| **distortion + echo** | **415 (31 %)** | **172 (13 %)** |
-| all four | 587 (44 %) | 237 (18 %) |
+| filter | 252 (19 %) | 46 (3.5 %) |
+| echo | 218 (16 %) | 65 (4.9 %) |
+| distortion | 348 (26 %) | 119 (8.9 %); 199 at the hardest drive |
+| T4: gate → stutter | 222 (17 %) | 13 (0.9 %) |
+| **distortion + echo** | **415 (31 %)** | **184 (13.8 %)** |
+| all four | 587 (44 %) | 242 (18.2 %); 322 with the hardest drive |
 
 `docs/stem-tape-resampler-cursor.md` puts the streamer's read duty at 64 % of
 wall time at unity pitch, on a read path the source calls CPU-bound. An extra
@@ -100,7 +105,7 @@ Six commits, each reviewable alone:
 | `2f4b2aa` | control: the overlay composes with the loop; one parameter per effect |
 | `dbf9bd2` | DSP: swept filter, level-matched saturation, echo under the source, stutter |
 | `2ff015c` | performance: the rack runs once per run, not once per frame |
-| (this) | gates, mutations, CI, budgets, tag |
+| `bfa9114` | gates, mutations, the cost model in CI, budgets, tag st69 |
 
 ### The rack never touches the transport
 
@@ -282,9 +287,10 @@ into a Cortex-M4 emulator in CI, calls `st_fx_prepare()` and
 figures in §1 are the same script on a local build.
 
 Not in those figures: the worst single block (everything pressed at once,
-every parameter stepping, a pitch change) models at 516 cycles a frame; a
-steady parameter sweep adds roughly 50–100; PUT/GET in the render loop is not
-measured; nor is the rest of the audio block.
+every parameter stepping, a pitch change) models at 542 cycles a frame on the
+image, 41 % of the core for that block; a steady parameter sweep adds roughly
+50–100; PUT/GET in the render loop is not measured; nor is the rest of the
+audio block. `st_fx_prepare()` is 3 cycles a frame at its worst.
 
 **It is a model of the rack's own code, not a measurement on the device, and
 it cannot say whether the total fits beside the streamer.**
@@ -297,16 +303,22 @@ is the audio-thread time it leaves the streamer.
 
 | | st68 | st69 |
 |---|---:|---:|
-| rack (`g_stem_fx`) | 32,952 | 49,364 |
-| insertion scratch (`g_stem_fx_ins`) | — | 4,096 |
-| projected RAM free | 58,402 | ≈ 37,890 (floor 32,768) |
+| binary | 121,016 B | 126,128 B (+5,112) |
+| RAM used / free | 203,742 / 58,402 | 224,350 / 37,794 (floor 32,768) |
+| — rack (`g_stem_fx`) | 32,952 | 49,364 |
+| — insertion scratch (`g_stem_fx_ins`) | — | 4,096 |
+| `stem_render_run()` frame | 228 | 236 |
+| `stem_audio_block()` frame | 332 | 332 |
+
+From the linked image (CI run 47434096160). The rack's own frame,
+`st_fx_process_block()`, is 112 B in a local build and is printed by CI from
+the commit after `bfa9114`; all three sit on the 3072-byte audio stack.
 
 The `fx` category cap goes 36,864 → 53,760, with the reason recorded in the
 budget file. A stereo stutter capture of the same length is another 16,384 B
 and takes free RAM 11,258 B below the floor; a stereo capture that fits
 cannot hold a 1/16 note below 181 BPM. `stemtape_fx_budget.py` prints the
-arithmetic. Flash, the exact RAM figure and the two audio-thread stack frames
-are the build's; see the delivery note for this commit's CI run.
+arithmetic.
 
 ## 7. Verification
 
