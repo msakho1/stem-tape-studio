@@ -1,5 +1,5 @@
 /*
- * st_fx.h — THE one FX rack. Four fixed effects, one instance, no allocation.
+ * st_fx.h — THE one FX rack. Four effects, one instance, no allocation.
  *
  * PURE: no Zephyr, no malloc, no clock. Host-testable in full.
  *
@@ -13,40 +13,55 @@
  * allocate.
  *
  * ======================================================================
+ * THE RACK NEVER TOUCHES THE TRANSPORT
+ * ======================================================================
+ * It is handed samples and hands samples back. It is not given a song
+ * position, a stream or a ring, and st69 removed the one thing it used to
+ * derive from the playhead (the gate's phase). The stutter repeats audio it
+ * captured from its own input; the song keeps playing underneath, unheard on
+ * that insertion, and is exactly where it should be when the effect is let
+ * go. Nothing here can displace a stem.
+ *
+ * ======================================================================
  * SIGNAL ORDER IS NOT BUTTON ORDER
  * ======================================================================
- *      source -> Filter -> Distortion -> Gate/Stutter -> Delay/Echo -> out
- *      T1                  T3            T4              T2
+ *      source -> Stutter -> Filter -> Distortion -> Echo -> out
+ *      T4        T1        T3            T2
  *
- * The echo is LAST so it repeats the completed processed sound, exactly as the
- * committed reference chains its stages.
+ * The stutter is FIRST because it is a source effect: it replaces the incoming
+ * audio with a repeating fragment of it, and the three after it keep working
+ * on the repeats -- a filter swept over a held stutter is the point. (st68's
+ * amplitude gate sat third; a gate chops whatever reaches it, a stutter has to
+ * capture before anything else colours the capture.) The echo is LAST so it
+ * repeats the completed sound.
  *
  * ======================================================================
  * SAMPLE DOMAIN
  * ======================================================================
- * Everything here is Q23: sign-extended 24-bit, |x| <= 8388607. That is the
- * RACK's own domain and it does not move with the stored width -- a stem
- * sample is lifted into it by ST_FX_STEM_SHIFT (see below) and the mixed
- * int16 of GLOBAL scope by 8, and both saturate back down on the way out, so
- * there is ONE processing path rather than one per storage width.
- *
- * The echo's delay line is the single exception: it stores Q15 int16 (the
- * sample >> 8). That halves the only large allocation in the whole feature and
- * costs 8 bits on the repeats, which is the trade the RAM budget was built on.
+ * The rack works in Q23: sign-extended 24-bit, |x| <= 8388607. A stored
+ * sample is lifted into it by ST_FX_STEM_SHIFT and the mixed int16 of GLOBAL
+ * scope by 8, and both saturate back down on the way out. The two buffers
+ * that hold audio across time -- the echo line and the stutter capture --
+ * store Q15 int16 mono; see their own notes for what that costs.
  *
  * ======================================================================
- * FIXED SETTINGS — the committed reference defaults, evaluated
+ * ONE PARAMETER PER EFFECT, 0..20
  * ======================================================================
- * All four come from src/machine/fx12.ts's `defaultMacro` put through
- * src/audio/fx/banks.ts. Nothing here was chosen:
+ * st_fx_ctl.h owns the gesture and the storage; this file owns the meaning.
+ * v = position / 20.
  *
- *   Filter      macro 0.50 -> lowpass 1800 Hz, Q 0.9         banks.ts:104
- *   Distortion  macro 0.35 -> tanh(15x)/tanh(15), trim .8425 banks.ts:202,228
- *   Gate        macro 0.50 -> 4 cycles/beat (1/16), 50% duty banks.ts:391-397
- *   Delay/Echo  macro 0.50 -> 0.375 beat, feedback 0.43      banks.ts:460-463
- *
- * There is no macro, no variation and no algorithm selection. Those gestures
- * were removed by the product decision, so no storage exists for them.
+ *   Filter      lowpass, 12 dB/oct, Q 1.25. Cutoff 18000 * 100^-v Hz: wide
+ *               open at 0, 1.8 kHz at the default 10, 180 Hz at 20. The
+ *               committed reference's own sweep (banks.ts:104), glided.
+ *   Echo        repeats of the source UNDER the source. Time by quarter of
+ *               the range: 3/4, 1/2, 3/8, 1/4 beat; feedback 0.18 + 0.5 v.
+ *               Default 10: 3/8 beat, feedback 0.43 (banks.ts:460-463).
+ *   Distortion  tanh saturation, drive 1.5 * 16^v (x1.5 .. x24), with the
+ *               output trimmed so a nominal signal leaves as loud as it
+ *               arrived. Default 7: x3.96.
+ *   Stutter     a captured fragment retriggered. Length by seventh of the
+ *               range: 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T, 1/64 note.
+ *               Default 7: 1/16.
  */
 
 #ifndef ST_FX_H_
@@ -57,7 +72,7 @@
 
 #include "st_v11_format.h"
 
-#include "st_fx_ctl.h"   /* ST_FX_FILTER/ECHO/DIRT/GATE, ST_FX_COUNT */
+#include "st_fx_ctl.h"   /* ST_FX_FILTER/ECHO/DIRT/STUTTER, ST_FX_COUNT, macros */
 
 /* ---- sample domain ---------------------------------------------------- */
 #define ST_FX_SHIFT     23
@@ -70,119 +85,175 @@
 #define ST_FX_WET_UNITY (1 << ST_FX_WET_SHIFT)   /* 32768 */
 
 /*
- * STORED-SAMPLE DOMAIN -> RACK DOMAIN, as a derived constant rather than a
- * literal 8, so it cannot drift from the stored width.
- *
- * The rack is Q23: ST_FX_FULLSCALE is 2^ST_FX_SHIFT and every coefficient in
- * this file is fixed point against it. A stored sample is signed at
- * ST11_PCM_BIT_DEPTH bits, so its full scale is 2^(depth-1). At v1.2's 24-bit
- * width that difference was zero and the stem-scope insertion passed samples
- * through untouched; at v1.3's 16 bits it is 8, and passing them through
- * would put every sample in the bottom 1/256 of the distortion curve, where
- * it is linear. Silent wrongness, which is why this is derived and asserted.
+ * STORED-SAMPLE DOMAIN -> RACK DOMAIN, derived rather than a literal 8 so it
+ * cannot drift from the stored width. At v1.3's 16 bits it is 8; passing a
+ * stored sample through unshifted would put it in the bottom 1/256 of the
+ * distortion curve, where it is linear -- silent wrongness.
  */
 #define ST_FX_STEM_SHIFT (ST_FX_SHIFT - (ST11_PCM_BIT_DEPTH - 1u))
 _Static_assert(ST_FX_SHIFT >= (ST11_PCM_BIT_DEPTH - 1u),
 		"a stored sample must not be wider than the FX rack's own domain");
 
+/* The most frames one st_fx_process_block() call may be given: one audio
+ * block. The per-block glides (filter cutoff, distortion drive) are spread
+ * over exactly this many frames. */
+#define ST_FX_BLOCK_FRAMES 256u
+
+/* ---- tempo ------------------------------------------------------------ */
+/* Unity playback rate, Q16 (st_resample.h's ST_RS_ONE, restated here so this
+ * header stays free of the resampler). */
+#define ST_FX_RATE_ONE 65536u
+
+/* ---- filter ----------------------------------------------------------- */
+/* Glide of the cutoff position, in 1/256ths of a parameter step per block.
+ * 12 crosses one step in 21.3 blocks = 114 ms, just under the gesture's
+ * 120 ms repeat, so a held Volume button is one continuous sweep and a single
+ * tap arrives in about a tenth of a second instead of as a jump. */
+#define ST_FX_FILTER_GLIDE_PER_BLOCK 12
+
+/* ---- distortion -------------------------------------------------------- */
+/* The first parameter position that evaluates the curve twice per sample
+ * (st_fx.c, dirt_run()). Drive there is x5.2. */
+#define ST_FX_DIRT_PAIR_FROM 9u
+
 /* ---- echo ------------------------------------------------------------- */
-/* 0.375 beat, as 3/8, in integer arithmetic. */
-#define ST_FX_ECHO_DIV_NUM 3u
-#define ST_FX_ECHO_DIV_DEN 8u
-/* The slowest admitted tempo. The firmware has no BPM clamp of its own
- * (st_beat_phase.c accepts any nonzero bpm_q8), so THIS is the clamp, and it
- * is what sizes the delay line: 0.375 * 48000 * 60 / 60 = 18000 frames. */
-#define ST_FX_ECHO_MIN_BPM 66u
-/* 16384, not 18000. TWO reasons, both real:
- *   RAM  -- 32,768 B instead of 36,000 B, which is what puts the image back
- *           over the 32,768 B free-RAM floor the budget gate enforces.
- *   CPU  -- a power of two turns the delay's two `% ST_FX_ECHO_MAX_FRAMES`
- *           into masks, removing two divides from the 48 kHz inner loop.
- * The cost is the admitted tempo floor: 0.375 beat fills 16384 frames at
- * 65.9 BPM, so MIN_BPM is 66 rather than 60. Songs slower than that get an
- * echo clamped to 16384 frames instead of a musically exact 0.375 beat. The
- * reference song is 93.71 BPM. */
+/* 16384 frames, mono, Q15: 32,768 B. A power of two so the two index wraps
+ * are masks. It bounds the delay at 341 ms: a division that does not fit at
+ * the song's tempo is halved until it does (3/4 beat needs 132 BPM or more;
+ * 1/2 beat, 88; 3/8 beat, 66). */
 #define ST_FX_ECHO_MAX_FRAMES 16384u
 #define ST_FX_ECHO_MASK (ST_FX_ECHO_MAX_FRAMES - 1u)
-/* Feedback at the reference default, Q15. 0.43 * 32768 = 14090. */
-#define ST_FX_ECHO_FEEDBACK_Q15 14090
-/* Contract ceiling, enforced regardless of anything else. 0.72 * 32768. */
-#define ST_FX_ECHO_FEEDBACK_MAX_Q15 23593
-/* How long the delay keeps circulating behind a silent output after release,
- * so re-engaging resumes a natural tail instead of a frozen one. At feedback
- * 0.43 the loop is 73 dB down after ten repeats; this is comfortably past
- * that at any admitted tempo, and costs ~0.7% of one core while it runs. */
-#define ST_FX_ECHO_TAIL_FRAMES (48000u * 3u)
+/* Contract ceiling on the feedback gain, Q31 (0.72). The parameter's own top
+ * is 0.68; this is asserted against the table, not relied on at run time. */
+#define ST_FX_ECHO_FEEDBACK_MAX_Q31 1546188227
+/* How loud the first repeat is against the source, Q31: 0.6 = -4.4 dB. Each
+ * later repeat is that times the feedback. */
+#define ST_FX_ECHO_SEND_Q31 1288490189
 
-/* ---- gate ------------------------------------------------------------- */
-/* 4 cycles per beat = 1/16 notes at the reference default macro. */
-#define ST_FX_GATE_CYCLES_PER_BEAT 4u
-/* Edge ramp. The reference drives a Web Audio square oscillator, which is
- * band-limited; a raw 0<->1 step at 48 kHz is not, and would click on every
- * sixteenth. 32 frames is 0.67 ms -- far too fast to soften the chop, far too
- * slow to produce a step edge. This is a deliberate, documented deviation. */
-#define ST_FX_GATE_EDGE_FRAMES 32u
+/* ---- stutter ---------------------------------------------------------- */
+/* The capture: 8192 frames, mono, Q15 = 16,384 B. It holds a 1/16 note down
+ * to 88 BPM and a 1/32 down to 44; a division that does not fit is halved
+ * until it does. Mono because stereo at this length is another 16 KB the
+ * free-RAM floor does not have -- docs/stem-tape-fx.md has the arithmetic. */
+#define ST_FX_STUTTER_FRAMES 8192u
+/* The splice between one repeat and the next, in frames: a linear crossfade
+ * from the audio that followed the fragment into the fragment's own start.
+ * 2.7 ms, and never more than a quarter of the fragment. */
+#define ST_FX_STUTTER_SPLICE 128u
+/* The shortest fragment admitted. */
+#define ST_FX_STUTTER_MIN 256u
+
+/* ---- stage plan bits (st_fx_t.live) ----------------------------------- */
+#define ST_FX_LIVE_STUTTER 0x01u
+#define ST_FX_LIVE_FILTER  0x02u
+#define ST_FX_LIVE_DIRT    0x04u
+#define ST_FX_LIVE_ECHO    0x08u
+
+typedef enum {
+	ST_FX_STUT_IDLE = 0,
+	ST_FX_STUT_FIRST,     /* first pass: heard live, being captured */
+	ST_FX_STUT_REPEAT,    /* repeating the capture */
+} st_fx_stut_state_t;
 
 /* ---- state ------------------------------------------------------------ */
-typedef struct {
-	int32_t x1[2], x2[2], y1[2], y2[2];   /* per channel */
-} st_fx_biquad_t;
-
 typedef struct {
 	/* engage ramps, one per effect, in BUTTON order */
 	uint16_t wet[ST_FX_COUNT];       /* 0..ST_FX_WET_UNITY */
 	uint8_t  active;                 /* last active mask seen */
-
-	st_fx_biquad_t filter;
-	st_fx_biquad_t dirt_tame;
-
-	/* echo */
-	int16_t  echo_line[ST_FX_ECHO_MAX_FRAMES];   /* Q15 mono */
-	/* Gate phase carried between frames so the per-frame modulo becomes a
-	 * subtraction in the overwhelmingly common case where song_frame
-	 * advanced by a small amount. Zeroed by st_fx_reset() with the rest of
-	 * the struct; a mismatch simply falls back to the divide. */
-	uint32_t gate_prev_rel;
-	uint32_t gate_prev_pos;
-
-	uint32_t echo_w;                 /* write index */
-	uint32_t echo_len;               /* live delay length in frames */
-	int32_t  echo_damp;              /* one-pole LP state, Q23 */
-	uint32_t echo_tail;              /* frames left to keep circulating */
-
-	/* gate */
-	uint32_t gate_cycle;             /* frames per gate cycle, 0 = no tempo */
+	uint8_t  live;                   /* ST_FX_LIVE_*: stages with work to do */
+	uint8_t  macro[ST_FX_COUNT];     /* last parameters seen */
+	bool     primed;                 /* parameters have been applied once */
+	uint16_t glide_left;             /* frames of per-block glide remaining */
 
 	/* tempo, refreshed once per block */
-	uint32_t frames_per_beat;
-	uint32_t downbeat_frame;
+	uint32_t frames_per_beat;        /* song frames */
+	uint32_t rate_q16;               /* playback rate */
+	uint32_t beat_out;               /* OUTPUT frames per beat, 0 = no tempo */
+
+	/* filter: TPT state-variable lowpass, per channel */
+	int32_t  f_ic1[2], f_ic2[2];     /* integrator states, Q28 */
+	int32_t  f_a[3];                 /* a1, a2, a3 in use, Q31 */
+	int32_t  f_at[3];                /* this block's target */
+	int32_t  f_da[3];                /* per-frame increment toward it */
+	int32_t  f_pos;                  /* glide position, parameter << 8 */
+
+	/* distortion */
+	int32_t  d_drive, d_drive_t, d_ddrive;   /* Q26 */
+	int32_t  d_trim, d_trim_t, d_dtrim;      /* Q25 */
+	int32_t  d_prev[2];                      /* last input, for the midpoint */
+	int32_t  d_lp1[2], d_lp2[2];             /* the two taming one-poles */
+
+	/* stutter */
+	uint8_t  s_state;                /* st_fx_stut_state_t */
+	uint32_t s_len;                  /* fragment length captured */
+	uint32_t s_play;                 /* length being retriggered, <= s_len */
+	uint32_t s_want;                 /* length the parameter asks for */
+	uint32_t s_pos;                  /* position inside the current pass */
+	uint32_t s_fill;                 /* frames captured so far */
+	uint32_t s_cont;                 /* where the previous pass ended: the
+					  * splice fades from the audio there */
+	uint32_t s_repeats;              /* completed retriggers (diagnostic) */
+
+	/* echo */
+	uint32_t e_w;                    /* write index */
+	uint32_t e_len;                  /* delay in output frames, 0 = none */
+	uint32_t e_len_old;              /* the tap being faded out */
+	uint32_t e_xfade;                /* frames of that fade remaining */
+	uint32_t e_written;              /* frames written since the line was
+					  * last empty, saturating */
+	uint32_t e_tail;                 /* frames left to ring after release */
+	int32_t  e_fb, e_fb_t, e_dfb;    /* feedback gain in use / target /
+					  * per-frame step, Q26 */
+	int32_t  e_lp;                   /* damping lowpass state, Q23 */
+	int32_t  e_hp;                   /* low-cut state, Q23 */
+
+	int16_t  stutter_buf[ST_FX_STUTTER_FRAMES];   /* Q15 mono */
+	int16_t  echo_line[ST_FX_ECHO_MAX_FRAMES];    /* Q15 mono */
 } st_fx_t;
 
 void st_fx_reset(st_fx_t *fx);
 
 /*
- * Once per audio block. Recomputes the tempo-derived quantities and latches
- * the active mask. Cheap and idempotent; safe to call every block.
+ * Once per audio block. Latches the active mask and the four parameters,
+ * recomputes the tempo-derived lengths, and moves the glides one block on.
+ *
+ * `frames_per_beat` is in SONG frames (the STIX record's tempo); `rate_q16`
+ * is the playback rate (65536 = unity), so the echo and the stutter follow
+ * the tempo that is actually heard when the pitch is moved. 0 for
+ * `frames_per_beat` means no trustworthy tempo: the two tempo-locked effects
+ * pass their input through rather than invent a grid.
  */
-void st_fx_prepare(st_fx_t *fx, uint32_t frames_per_beat,
-		    uint32_t downbeat_frame, uint8_t active_mask);
+void st_fx_prepare(st_fx_t *fx, uint32_t frames_per_beat, uint32_t rate_q16,
+		    uint8_t active_mask, const uint8_t macro[ST_FX_COUNT]);
 
 /*
  * True when the rack has anything to do. When this is false the caller must
- * skip st_fx_process() entirely -- that is what keeps FX off the CPU budget
- * when the overlay has never been opened.
+ * skip the rack entirely -- that is what keeps FX off the CPU budget when
+ * nothing is engaged.
  */
 bool st_fx_running(const st_fx_t *fx);
 
 /*
- * ONE FRAME, in place. `*l`/`*r` are Q23 in and Q23 out. `song_frame` is the
- * authoritative playback position -- the gate's phase is derived from it and
- * from the downbeat, so there is no second clock and a loop wrap cannot
- * desync it.
+ * A RUN OF FRAMES, in place: `io` is n interleaved L,R pairs, Q23 in and Q23
+ * out, n <= ST_FX_BLOCK_FRAMES. Splitting a block into runs of any lengths
+ * gives the same samples as one call for the whole block.
  */
-void st_fx_process(st_fx_t *fx, int32_t *l, int32_t *r, uint32_t song_frame);
+void st_fx_process_block(st_fx_t *fx, int32_t *io, uint32_t n);
 
-/* Exposed for the reference-vector tests. */
-int32_t st_fx_shape_dirt(int32_t x_q23);
+/* One frame: st_fx_process_block() with n = 1. */
+void st_fx_process(st_fx_t *fx, int32_t *l, int32_t *r);
+
+/* ---- exposed for the gates -------------------------------------------- */
+/* The saturation curve at a given drive (Q26) and trim (Q25): Q23 -> Q23. */
+int32_t st_fx_shape_dirt(int32_t x_q23, int32_t drive_q26, int32_t trim_q25);
+/* The tables a parameter position selects. */
+int32_t  st_fx_dirt_drive_q26(uint8_t macro);
+int32_t  st_fx_dirt_trim_q25(uint8_t macro);
+int32_t  st_fx_filter_g_q28(uint8_t macro);
+int32_t  st_fx_echo_feedback_q31(uint8_t macro);
+/* The echo delay and stutter fragment, in output frames, a parameter gives at
+ * `beat_out` output frames per beat (0 = no tempo). */
+uint32_t st_fx_echo_frames(uint8_t macro, uint32_t beat_out);
+uint32_t st_fx_stutter_frames(uint8_t macro, uint32_t beat_out);
 
 #endif /* ST_FX_H_ */

@@ -1,7 +1,7 @@
 /*
  * test_fx_wiring_gate.c -- does the FX rack actually reach the audio?
  *
- * WHY THIS FILE EXISTS. tests/test_fx_dsp.c proves the arithmetic and says so
+ * WHY THIS FILE EXISTS. tests/test_fx_gate.c proves the arithmetic and says so
  * itself, in its own last line: "host arithmetic only. Not production-linked
  * and not heard." tests/test_fx_ctl.c proves the button grammar, equally
  * standalone. Neither touches main.c. So the rack could have been correct
@@ -103,6 +103,18 @@ static void load_fixture(void)
  * Master volume and the loop seam are deliberately left at unity so nothing
  * but the rack can move a sample.
  * ---------------------------------------------------------------------- */
+/* Every parameter at its boot default: what the device plays if the player
+ * never touches one. */
+static const uint8_t k_macro[ST_FX_COUNT] = {
+	[ST_FX_FILTER]  = ST_FX_MACRO_DEFAULT_FILTER,
+	[ST_FX_ECHO]    = ST_FX_MACRO_DEFAULT_ECHO,
+	[ST_FX_DIRT]    = ST_FX_MACRO_DEFAULT_DIRT,
+	[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER,
+};
+
+/* What render() hands st_fx_prepare(); a case may point it elsewhere. */
+static const uint8_t *g_render_macro = k_macro;
+
 #define SCOPE_NONE   0
 #define SCOPE_STEM   1
 #define SCOPE_GLOBAL 2
@@ -130,7 +142,7 @@ static void render(int scope, uint8_t mask, uint32_t target_stem,
 	 * real one -- st_fx_prepare() fails the tempo-locked effects CLOSED
 	 * when frames_per_beat is zero, and a gate that silently tested the
 	 * closed path would prove nothing. */
-	st_fx_prepare(&fx, 24000u, 0u, mask);
+	st_fx_prepare(&fx, 24000u, ST_FX_RATE_ONE, mask, g_render_macro);
 
 	for (k = 0; k < n; k++) {
 		/* THE FRAME COUNTER IS MONOTONIC, THE FIXTURE READ WRAPS.
@@ -171,7 +183,7 @@ static void render(int scope, uint8_t mask, uint32_t target_stem,
 			int32_t fl = frame.stem_l[target_stem] << ST_FX_STEM_SHIFT;
 			int32_t fr = frame.stem_r[target_stem] << ST_FX_STEM_SHIFT;
 
-			st_fx_process(&fx, &fl, &fr, f);
+			st_fx_process(&fx, &fl, &fr);
 			frame.stem_l[target_stem] = fl >> ST_FX_STEM_SHIFT;
 			frame.stem_r[target_stem] = fr >> ST_FX_STEM_SHIFT;
 		}
@@ -183,7 +195,7 @@ static void render(int scope, uint8_t mask, uint32_t target_stem,
 			int32_t gl = (int32_t)stem_l << 8;
 			int32_t gr = (int32_t)stem_r << 8;
 
-			st_fx_process(&fx, &gl, &gr, f);
+			st_fx_process(&fx, &gl, &gr);
 			gl >>= 8;
 			gr >>= 8;
 			if (gl > INT16_MAX) gl = INT16_MAX;
@@ -298,10 +310,23 @@ static void t_filter_reaches_audio(void)
 {
 	double dry_hf, wet_hf;
 
+	/* The filter three quarters closed (position 16, 452 Hz): the wiring
+	 * question is whether the rack's PARAMETER reaches the audio as well
+	 * as its on/off, and at the default 1.8 kHz the fixture has too
+	 * little above the cutoff for a crude HF measure to be decisive. */
+	static const uint8_t closed[ST_FX_COUNT] = {
+		[ST_FX_FILTER]  = 16u,
+		[ST_FX_ECHO]    = ST_FX_MACRO_DEFAULT_ECHO,
+		[ST_FX_DIRT]    = ST_FX_MACRO_DEFAULT_DIRT,
+		[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER,
+	};
+
 	printf("\n-- Filter (T1) reaches the audio and removes highs\n");
 	render(SCOPE_GLOBAL, 0, 0, 0, N, dry_l, dry_r, false, 0);
+	g_render_macro = closed;
 	render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_FILTER), 0, 0, N,
 	       wet_l, wet_r, false, 0);
+	g_render_macro = k_macro;
 
 	CHECK(differing_samples(dry_l, wet_l, N) > N / 2u,
 	      "filter changed only %u of %u samples -- is it in the path?",
@@ -316,33 +341,48 @@ static void t_filter_reaches_audio(void)
 	       dry_hf, wet_hf, 100.0 * (1.0 - wet_hf / dry_hf));
 }
 
-static void t_gate_reaches_audio(void)
+static void t_stutter_reaches_audio(void)
 {
-	uint32_t dry_run, wet_run;
+	/* 24000 frames per beat, default position: a 1/16 note, 6000 frames. */
+	const uint32_t L = 6000u;
+	uint32_t k, first_differ = 0u, not_periodic = 0u, same_as_dry = 0u, counted = 0u;
 
-	printf("\n-- Gate/Stutter (T4) reaches the audio and produces silence\n");
+	printf("\n-- Stutter (T4) reaches the audio and repeats a captured fragment\n");
 	render(SCOPE_GLOBAL, 0, 0, 0, N, dry_l, dry_r, false, 0);
-	render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_GATE), 0, 0, N,
+	render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_STUTTER), 0, 0, N,
 	       wet_l, wet_r, false, 0);
 
-	dry_run = longest_zero_run(dry_l, N);
-	wet_run = longest_zero_run(wet_l, N);
-	CHECK(wet_run > dry_run * 4u + 100u,
-	      "gate produced no silent run: dry longest %u, wet longest %u",
-	      dry_run, wet_run);
-	/* A 1/16 gate at 24000 frames/beat closes for part of a 6000-frame
-	 * cycle. The run must be a real closure, not a stray sample, and must
-	 * not swallow the whole buffer either. */
-	CHECK(wet_run > 200u && wet_run < N,
-	      "gate silent run %u is not a plausible 1/16 closure", wet_run);
-	printf("     longest exact-zero run %u -> %u frames\n", dry_run, wet_run);
+	for (k = 0; k < L; k++) {
+		if (wet_l[k] != dry_l[k] || wet_r[k] != dry_r[k]) first_differ++;
+	}
+	CHECK(first_differ == 0u,
+	      "the first fragment is not the live mix (%u frames differ)", first_differ);
+	for (k = 3u * L; k < N; k++) {
+		if ((k % L) < 2u * ST_FX_STUTTER_SPLICE) {
+			continue;
+		}
+		counted++;
+		if (wet_l[k] != wet_l[k - L]) not_periodic++;
+		if (wet_l[k] == dry_l[k]) same_as_dry++;
+	}
+	CHECK(not_periodic == 0u,
+	      "the output does not repeat every fragment (%u of %u frames)",
+	      not_periodic, counted);
+	CHECK(same_as_dry < counted / 4u,
+	      "the output is still the live mix (%u of %u frames) -- is it in the path?",
+	      same_as_dry, counted);
+	CHECK(longest_zero_run(wet_l, N) < longest_zero_run(dry_l, N) + 64u,
+	      "the stutter produced silence the source does not have: it must "
+	      "repeat audio, not gate it");
+	printf("     %u frames checked: periodic at %u, %u coincide with the live mix\n",
+	       counted, L, same_as_dry);
 }
 
 static void t_dirt_reaches_audio(void)
 {
 	double dry_e, wet_e;
 
-	printf("\n-- Distortion (T3) reaches the audio and adds level\n");
+	printf("\n-- Distortion (T3) reaches the audio and keeps its level\n");
 	render(SCOPE_GLOBAL, 0, 0, 0, N, dry_l, dry_r, false, 0);
 	render(SCOPE_GLOBAL, ST_FX_BIT(ST_FX_DIRT), 0, 0, N,
 	       wet_l, wet_r, false, 0);
@@ -353,8 +393,11 @@ static void t_dirt_reaches_audio(void)
 
 	dry_e = total_energy(dry_l, N);
 	wet_e = total_energy(wet_l, N);
-	CHECK(wet_e > dry_e,
-	      "distortion did not raise level: dry %.1f, wet %.1f", dry_e, wet_e);
+	/* st68 asserted the opposite here -- "adds level" -- because it did:
+	 * that was the defect. */
+	CHECK(wet_e < dry_e * 1.6 && wet_e > dry_e * 0.5,
+	      "distortion moved the level by more than a few dB: dry %.1f, wet %.1f",
+	      dry_e, wet_e);
 	printf("     mean level %.1f -> %.1f\n", dry_e, wet_e);
 }
 
@@ -574,13 +617,13 @@ static void t_latch_outlives_the_overlay(void)
 		wet = dry;
 
 		if ((k % 256u) == 0u) {
-			st_fx_prepare(&fx, 24000u, 0u,
-				       held ? ST_FX_BIT(ST_FX_FILTER) : 0u);
+			st_fx_prepare(&fx, 24000u, ST_FX_RATE_ONE,
+				       held ? ST_FX_BIT(ST_FX_FILTER) : 0u, k_macro);
 		}
 		if (st_fx_running(&fx)) {
 			int32_t r = frame.stem_r[0];
 
-			st_fx_process(&fx, &wet, &r, k);
+			st_fx_process(&fx, &wet, &r);
 		}
 
 		if (held && k > ST_FX_ENGAGE_FRAMES) {
@@ -652,7 +695,7 @@ int main(void)
 
 	t_bypass_is_bit_exact();
 	t_filter_reaches_audio();
-	t_gate_reaches_audio();
+	t_stutter_reaches_audio();
 	t_dirt_reaches_audio();
 	t_echo_reaches_audio();
 	t_stem_scope_reaches_audio();

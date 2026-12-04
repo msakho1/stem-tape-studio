@@ -70,10 +70,12 @@ static void settle(drv_t *d, uint32_t ms)
 static void case_signal_order(void)
 {
 	g_cases++;
-	printf("\n-- DSP order is Filter, Distortion, Gate, Echo -- NOT button order\n");
-	CHECK(st_fx_signal_order[0] == ST_FX_FILTER, "1st in the chain is Filter (T1)");
-	CHECK(st_fx_signal_order[1] == ST_FX_DIRT,   "2nd is Distortion (T3)");
-	CHECK(st_fx_signal_order[2] == ST_FX_GATE,   "3rd is Gate/Stutter (T4)");
+	printf("\n-- DSP order is Stutter, Filter, Distortion, Echo -- NOT button order\n");
+	CHECK(st_fx_signal_order[0] == ST_FX_STUTTER,
+	      "1st in the chain is the Stutter (T4) -- it is a source, the rest "
+	      "process what it repeats");
+	CHECK(st_fx_signal_order[1] == ST_FX_FILTER, "2nd is Filter (T1)");
+	CHECK(st_fx_signal_order[2] == ST_FX_DIRT,   "3rd is Distortion (T3)");
 	CHECK(st_fx_signal_order[3] == ST_FX_ECHO,
 	      "4th is Delay/Echo (T2) -- it repeats the completed processed sound");
 }
@@ -406,9 +408,9 @@ static void case_momentary(void)
 	step(&d, 5);
 	CHECK(d.out.active_mask == 0x0Fu, "all four held together are all active");
 
-	d.in.track_down = ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_GATE);
+	d.in.track_down = ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_STUTTER);
 	step(&d, 5);
-	CHECK(d.out.active_mask == (ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_GATE)),
+	CHECK(d.out.active_mask == (ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_STUTTER)),
 	      "releasing two clears only those two");
 
 	d.in.track_down = 0u;
@@ -439,10 +441,10 @@ static void case_latch(void)
 	      "it keeps sounding after the Track button is released");
 
 	/* Latch a second one; both run. */
-	d.in.track_down = ST_FX_BIT(ST_FX_GATE);
+	d.in.track_down = ST_FX_BIT(ST_FX_STUTTER);
 	step(&d, 5);
 	d.in.track_down = 0u;        step(&d, 5);
-	CHECK(d.out.latch_mask == (ST_FX_BIT(ST_FX_DIRT) | ST_FX_BIT(ST_FX_GATE)),
+	CHECK(d.out.latch_mask == (ST_FX_BIT(ST_FX_DIRT) | ST_FX_BIT(ST_FX_STUTTER)),
 	      "several effects latch simultaneously in the one rack");
 
 	/* A momentary hold of an ALREADY LATCHED effect must not disable it. */
@@ -458,7 +460,7 @@ static void case_latch(void)
 	d.in.track_down = ST_FX_BIT(ST_FX_DIRT);
 	step(&d, 5);
 	d.in.track_down = 0u;        step(&d, 5);
-	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_GATE),
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_STUTTER),
 	      "FUNCTION + T3 again unlatches ONLY Distortion");
 }
 
@@ -691,7 +693,7 @@ static void case_parameters(void)
 	CHECK(d.out.macro[ST_FX_FILTER] == ST_FX_MACRO_DEFAULT_FILTER &&
 	      d.out.macro[ST_FX_ECHO] == ST_FX_MACRO_DEFAULT_ECHO &&
 	      d.out.macro[ST_FX_DIRT] == ST_FX_MACRO_DEFAULT_DIRT &&
-	      d.out.macro[ST_FX_GATE] == ST_FX_MACRO_DEFAULT_GATE,
+	      d.out.macro[ST_FX_STUTTER] == ST_FX_MACRO_DEFAULT_STUTTER,
 	      "boot defaults are published before the overlay was ever opened");
 
 	/* overlay closed: an effect button + Volume is not a parameter */

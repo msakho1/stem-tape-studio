@@ -69,7 +69,7 @@ typedef struct {
 #define R68_FILT_B2   200
 #define R68_FILT_A1 (-28205)
 #define R68_FILT_A2   12622
-static int32_t r68_biquad(r68_biquad_t *s, int ch, int32_t x,
+__attribute__((unused)) static int32_t r68_biquad(r68_biquad_t *s, int ch, int32_t x,
 		       int32_t b0, int32_t b1, int32_t b2, int32_t a1, int32_t a2)
 {
 	int64_t acc = (int64_t)b0 * x
@@ -102,7 +102,7 @@ static const uint16_t r68_dirt_tbl[R68_DIRT_TBL_N] = {
 #define R68_TAME_A1 (-10161)
 #define R68_TAME_A2   3939
 #define R68_DIRT_TRIM_Q15 27607
-static int32_t r68_shape_dirt(int32_t x_q23)
+__attribute__((unused)) static int32_t r68_shape_dirt(int32_t x_q23)
 {
 	int32_t sign = 1;
 	uint32_t mag, idx, frac;
@@ -123,13 +123,13 @@ static int32_t r68_shape_dirt(int32_t x_q23)
 	y = (int32_t)(((int64_t)y << R68_SHIFT) >> 15);
 	return sign * y;
 }
-static int32_t r68_clamp_q23(int32_t v)
+__attribute__((unused)) static int32_t r68_clamp_q23(int32_t v)
 {
 	if (v > R68_FULLSCALE - 1) return R68_FULLSCALE - 1;
 	if (v < -R68_FULLSCALE) return -R68_FULLSCALE;
 	return v;
 }
-static int32_t r68_mix_wet(int32_t dry, int32_t wet, uint16_t w)
+__attribute__((unused)) static int32_t r68_mix_wet(int32_t dry, int32_t wet, uint16_t w)
 {
 	int32_t d;
 	if (w == R68_WET_UNITY) {
@@ -142,11 +142,11 @@ static int32_t r68_mix_wet(int32_t dry, int32_t wet, uint16_t w)
 	return (int32_t)(((int64_t)dry * d + (int64_t)wet * (int32_t)w)
 			  >> R68_WET_SHIFT);
 }
-static void r68_reset(r68_fx_t *fx)
+__attribute__((unused)) static void r68_reset(r68_fx_t *fx)
 {
 	memset(fx, 0, sizeof(*fx));
 }
-static void r68_prepare(r68_fx_t *fx, uint32_t frames_per_beat,
+__attribute__((unused)) static void r68_prepare(r68_fx_t *fx, uint32_t frames_per_beat,
 		    uint32_t downbeat_frame, uint8_t active_mask)
 {
 	fx->frames_per_beat = frames_per_beat;
@@ -167,7 +167,7 @@ static void r68_prepare(r68_fx_t *fx, uint32_t frames_per_beat,
 	}
 	fx->active = active_mask;
 }
-static bool r68_running(const r68_fx_t *fx)
+__attribute__((unused)) static bool r68_running(const r68_fx_t *fx)
 {
 	uint8_t e;
 	if (fx->active != 0u || fx->echo_tail != 0u) {
@@ -180,7 +180,7 @@ static bool r68_running(const r68_fx_t *fx)
 	}
 	return false;
 }
-static uint16_t r68_wet_step(r68_fx_t *fx, uint8_t e)
+__attribute__((unused)) static uint16_t r68_wet_step(r68_fx_t *fx, uint8_t e)
 {
 	const uint16_t target = ((fx->active & R68_BIT(e)) != 0u)
 				? R68_WET_UNITY : 0u;
@@ -194,7 +194,7 @@ static uint16_t r68_wet_step(r68_fx_t *fx, uint8_t e)
 	fx->wet[e] = w;
 	return w;
 }
-static void r68_process(r68_fx_t *fx, int32_t *l, int32_t *r, uint32_t song_frame)
+__attribute__((unused)) static void r68_process(r68_fx_t *fx, int32_t *l, int32_t *r, uint32_t song_frame)
 {
 	int32_t dl = *l, dr = *r;
 	uint16_t w;

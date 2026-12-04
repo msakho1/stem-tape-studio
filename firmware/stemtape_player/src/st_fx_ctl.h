@@ -22,10 +22,11 @@
  * Physical button order is NOT the DSP order, and both matter:
  *
  *   button   effect          DSP position
- *   T1       Filter          1st
+ *   T1       Filter          2nd
  *   T2       Delay/Echo      4th   <-- last, so it repeats the finished sound
- *   T3       Distortion      2nd
- *   T4       Gate/Stutter    3rd
+ *   T3       Distortion      3rd
+ *   T4       Stutter         1st   <-- first: it is a source, and the other
+ *                                      three work on what it repeats
  *
  * Every mask in this header is in BUTTON order. st_fx_signal_order[] maps a
  * DSP slot to the button-order index, and it is the only place the two
@@ -42,16 +43,20 @@
 #define ST_FX_FILTER 0u   /* T1 */
 #define ST_FX_ECHO   1u   /* T2 */
 #define ST_FX_DIRT   2u   /* T3 */
-#define ST_FX_GATE   3u   /* T4 */
+#define ST_FX_STUTTER 3u  /* T4 */
 #define ST_FX_COUNT  4u
 
 #define ST_FX_BIT(e) ((uint8_t)(1u << (e)))
 
 /*
- * DSP ORDER: Filter -> Distortion -> Gate/Stutter -> Delay/Echo.
+ * DSP ORDER: Stutter -> Filter -> Distortion -> Delay/Echo.
  * Entry i is the button-order index of the i-th effect in the signal chain.
- * Filter shapes the source, Distortion works on the filtered source, the Gate
- * chops that result, and the Echo repeats the completed processed sound.
+ * The Stutter repeats a captured fragment of the source, the Filter shapes
+ * that, Distortion works on the filtered sound, and the Echo repeats the
+ * completed result. (st68's third slot held an amplitude gate, which chops
+ * whatever reaches it; a stutter has to capture the source before anything
+ * colours the capture, and a filter swept over a held stutter is the point
+ * of having both.)
  */
 extern const uint8_t st_fx_signal_order[ST_FX_COUNT];
 
@@ -103,7 +108,7 @@ typedef enum {
 #define ST_FX_MACRO_DEFAULT_FILTER  10u
 #define ST_FX_MACRO_DEFAULT_ECHO    10u
 #define ST_FX_MACRO_DEFAULT_DIRT     7u
-#define ST_FX_MACRO_DEFAULT_GATE     7u
+#define ST_FX_MACRO_DEFAULT_STUTTER     7u
 
 /* ---- input ------------------------------------------------------------ */
 typedef struct {

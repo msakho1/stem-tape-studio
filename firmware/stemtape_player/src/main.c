@@ -2884,6 +2884,18 @@ static uint8_t   s_fx_target;         /* 0..3, STEM scope */
 static bool      s_fx_stem_scope;     /* rack runs on s_fx_target, pre-mix */
 static bool      s_fx_global_scope;   /* rack runs on the mix, post-mix */
 static uint8_t   s_fx_active_mask;    /* momentary | latch, button order */
+/* st69: each effect's one parameter, 0..ST_FX_MACRO_MAX, button order. Written
+ * by the control pass from the overlay's own copy, read by the audio thread
+ * once per block; a byte each, so a block sees either the old position or the
+ * new one, and the rack glides between them either way. Initialised to the
+ * overlay's defaults so a block that runs before the first control pass is
+ * not handed zeros. */
+static uint8_t   s_fx_macro[ST_FX_COUNT] = {
+	[ST_FX_FILTER]  = ST_FX_MACRO_DEFAULT_FILTER,
+	[ST_FX_ECHO]    = ST_FX_MACRO_DEFAULT_ECHO,
+	[ST_FX_DIRT]    = ST_FX_MACRO_DEFAULT_DIRT,
+	[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER,
+};
 static uint8_t   s_fx_track_claim;    /* Track bits the overlay owns this pass */
 static st_fx_ctl_t g_stem_fx_ctl;
 static st_fx_out_t g_stem_fx_out;
@@ -2996,9 +3008,9 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 {
 	/* THE SONG'S CLOCK is the TRANSPORT head's position, never stem 0's --
 	 * the same number until stem 0 is the track being reversed, and then
-	 * stem 0 is running backwards while the song is not. Taken by index so
-	 * that the cursor offset added to it below belongs to the same head. */
-	const uint32_t fx_clock_stem = transport;
+	 * stem 0 is running backwards while the song is not. (st69: the FX rack
+	 * no longer takes a clock at all -- see st_fx.h, "the rack never touches
+	 * the transport" -- so this is the meter diagnostics' position only.) */
 	const uint32_t song_frame    = heads[transport].song_frame;
 
 	/* Hoisted out of the 48 kHz loop: with the overlay never opened this is
@@ -3190,9 +3202,9 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			/* INTO THE RACK'S OWN DOMAIN, AND BACK.
 			 *
 			 * The rack is Q23 throughout (ST_FX_SHIFT) -- the
-			 * distortion's tanh table is indexed against 2^23 full
-			 * scale, the gate's edge ramp and the echo's damping
-			 * coefficient are all fixed point against it. A v1.2
+			 * distortion's curve is indexed against 2^23 full
+			 * scale, and the filter's and the echo's coefficients
+			 * are all fixed point against it. A v1.2
 			 * stem sample WAS Q23, so the stem-scope insertion could
 			 * hand it over untouched; a v1.3 sample is Q15, which is
 			 * 256x smaller.
@@ -3200,7 +3212,7 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			 * Handing that straight to the rack would not fail
 			 * loudly. It would work, quietly and wrongly: every
 			 * sample lands in the bottom 1/256 of the shaper's
-			 * curve, where tanh(15x) is indistinguishable from a
+			 * curve, where tanh is indistinguishable from a
 			 * straight line, so "distortion" would become a gain
 			 * stage that does nothing. The GLOBAL scope below has
 			 * always done this shift, because the mixer has always
@@ -3209,15 +3221,13 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			int32_t fl = frame.stem_l[s_fx_target] << ST_FX_STEM_SHIFT;
 			int32_t fr = frame.stem_r[s_fx_target] << ST_FX_STEM_SHIFT;
 
-			/* THE RACK'S TIME INDEX IS ITS TARGET'S OWN POSITION.
-			 * STEM scope processes exactly one stem, so the echo's
-			 * clock is that stem's cursor -- which is the right
-			 * answer whether or not it is the one running
-			 * backwards, and was indistinguishable from the shared
-			 * cursor while all four moved together. */
-			st_fx_process(&g_stem_fx, &fl, &fr,
-				       (uint32_t)((int32_t)heads[s_fx_target].song_frame +
-						   dirs[s_fx_target] * (int32_t)cur[s_fx_target]));
+			/* SAMPLES IN, SAMPLES OUT. The rack is handed this
+			 * stem's audio and nothing about where it came from:
+			 * not a position, not a direction, not a stream. So
+			 * it is the same call whether the stem is forward,
+			 * reversed, pitched or inside a loop, and there is
+			 * nothing in it that could move a head. */
+			st_fx_process(&g_stem_fx, &fl, &fr);
 			/* st_fx_process() clamps its output to the Q23 range, so
 			 * the shift back cannot exceed the stored sample's own
 			 * range and needs no second saturation. */
@@ -3301,17 +3311,7 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			int32_t gl = (int32_t)stem_l << 8;
 			int32_t gr = (int32_t)stem_r << 8;
 
-			/* GLOBAL scope carries the whole mix, so its clock is
-			 * the TRANSPORT's own position -- `song_frame` is the
-			 * transport head's, and cur[] advances by the same
-			 * count for every forward head, so stem 0's cursor
-			 * offset is the transport's whenever stem 0 is going
-			 * forward. It is the transport itself whenever stem 0
-			 * is the one reversed, because then the transport is
-			 * some other stem and this offset would be backwards --
-			 * so the offset is taken from the transport's own
-			 * direction, which is always forward. */
-			st_fx_process(&g_stem_fx, &gl, &gr, song_frame + cur[fx_clock_stem]);
+			st_fx_process(&g_stem_fx, &gl, &gr);
 			gl >>= 8;
 			gr >>= 8;
 			if (gl > INT16_MAX) gl = INT16_MAX;
@@ -3571,13 +3571,6 @@ for (uint32_t s = 0; s < ST11_STEM_COUNT; s++) {
  * st_stem_mix.h's own "GAIN CEILING" note for the measurement. */
 st_stem_mix_prepare(stem_channels, &stem_prepared);
 
-/* THE FX RACK, ONCE PER BLOCK. Tempo-derived quantities (the echo's 0.375-beat
- * length, the gate's 1/16 cycle) come from the SAME st_beat_timing the LEDs and
- * the loop already use, so nothing here is a second clock. The active mask is
- * the control overlay's momentary|latch, published by stem_ctl_apply(). */
-st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
-	       g_stem_beat_timing.downbeat_frame, s_fx_active_mask);
-
 	/* ==== STORED-SONG PLAYBACK, RENDERED IN RUNS ====
 	 *
 	 * This used to be a 256-iteration per-frame loop that,
@@ -3639,6 +3632,19 @@ st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
 	const uint32_t rate_q16 = st_rs_rate_clamp(
 		(uint32_t)(((uint64_t)pitch_q16 *
 			     st_inertia_env_q16(&s_stem_inertia)) >> 16));
+
+	/* THE FX RACK, ONCE PER BLOCK. The tempo is the SAME st_beat_timing the
+	 * LEDs and the loop already use, so nothing here is a second clock. It
+	 * is in song frames; the pitch turns it into the tempo that is heard,
+	 * so an echo or a stutter stays on the beat when the rocker moves. The
+	 * PITCH, not rate_q16: the spin-up and spin-down envelope is a
+	 * transient the divisions should not chase. The mask and the four
+	 * parameters are the control overlay's, published by the control pass.
+	 *
+	 * Nothing about the transport goes in: no head, no position, no
+	 * residency (the wiring check holds that). */
+	st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat, pitch_q16,
+		       s_fx_active_mask, s_fx_macro);
 	/* The seam's duck length converted from output frames into the tape
 	 * the playhead covers while it runs. See the arm clamp below. */
 	const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);
@@ -10153,6 +10159,9 @@ int main(void)
 	 * defaulted to exactly one bar; calling it again mid-session would
 	 * silently discard a division the player had chosen. */
 	st_ctl_reset(&g_stem_ctl);
+	/* st69: the overlay now carries state that is not all-zeros -- each
+	 * effect's parameter boots at its default. */
+	st_fx_ctl_reset(&g_stem_fx_ctl);
 #endif
 	codec_init();                   /* release codec resets + scan the I2C bus */
 	audio_init();                   /* osc on, TAS2505 configured, I2S running  */
@@ -10592,6 +10601,9 @@ int main(void)
 			s_fx_stem_scope   = g_stem_fx_out.scope == ST_FX_SCOPE_STEM;
 			s_fx_global_scope = g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
 			s_fx_active_mask  = g_stem_fx_out.active_mask;
+			for (unsigned fxe = 0u; fxe < ST_FX_COUNT; fxe++) {
+				s_fx_macro[fxe] = g_stem_fx_out.macro[fxe];
+			}
 
 			/* CONSUMPTION. A volume press the overlay claimed must
 			 * not also step master volume, and a Track button it

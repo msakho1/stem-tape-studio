@@ -626,7 +626,7 @@ static void case_parameter_gesture(void)
 
 	CHECK(r.fxo.macro[ST_FX_ECHO] == ST_FX_MACRO_DEFAULT_ECHO &&
 	      r.fxo.macro[ST_FX_DIRT] == d0 &&
-	      r.fxo.macro[ST_FX_GATE] == ST_FX_MACRO_DEFAULT_GATE,
+	      r.fxo.macro[ST_FX_STUTTER] == ST_FX_MACRO_DEFAULT_STUTTER,
 	      "the three effects not held kept their parameters");
 	CHECK(r.master_events == 0, "master volume never moved (%d)", r.master_events);
 	CHECK(r.resizes == 0 && loop_latched(&r), "the loop was not resized (%d)", r.resizes);
@@ -698,7 +698,7 @@ static void case_rocker_is_always_pitch(void)
 	}
 	CHECK(r.master_events == 0 && r.resizes == 0 && r.target_changes == 0,
 	      "no master step, no resize, no target walk");
-	CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_GATE)) != 0u && loop_latched(&r),
+	CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_STUTTER)) != 0u && loop_latched(&r),
 	      "the held effect and the loop are both still there");
 }
 #endif /* !FXC_ST68 */

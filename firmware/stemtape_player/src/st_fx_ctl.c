@@ -6,9 +6,9 @@
 
 #include <string.h>
 
-/* Filter -> Distortion -> Gate -> Echo, as button-order indices. */
+/* Stutter -> Filter -> Distortion -> Echo, as button-order indices. */
 const uint8_t st_fx_signal_order[ST_FX_COUNT] = {
-	ST_FX_FILTER, ST_FX_DIRT, ST_FX_GATE, ST_FX_ECHO,
+	ST_FX_STUTTER, ST_FX_FILTER, ST_FX_DIRT, ST_FX_ECHO,
 };
 
 void st_fx_ctl_reset(st_fx_ctl_t *s)
@@ -19,7 +19,7 @@ void st_fx_ctl_reset(st_fx_ctl_t *s)
 	s->macro[ST_FX_FILTER] = ST_FX_MACRO_DEFAULT_FILTER;
 	s->macro[ST_FX_ECHO]   = ST_FX_MACRO_DEFAULT_ECHO;
 	s->macro[ST_FX_DIRT]   = ST_FX_MACRO_DEFAULT_DIRT;
-	s->macro[ST_FX_GATE]   = ST_FX_MACRO_DEFAULT_GATE;
+	s->macro[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER;
 }
 
 /* Wrap-safe elapsed time. */
