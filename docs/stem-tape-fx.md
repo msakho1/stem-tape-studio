@@ -7,7 +7,10 @@ inside a latched loop was reported not to engage.
 This document records what the review found in the source, what st69 changes,
 what is verified and by what, and how to test it on the device.
 
-**Status: built and host-verified. Not heard on hardware.** The transport
+**Status: built and host-verified. Not heard on hardware.** Candidate: tag
+`st69`, commit `3f00538`, 126,128 bytes, SHA-256
+`f8b51ff42864883196eca1bed91df8334447daf5da3fdf956fd62a6c4cb7b7cd`, in the
+`stemtape-player-audit` artifact as `stemtape_player.bin`. The transport
 baseline it is built on is st68 (`a4901aa`), hardware-confirmed 24/24 —
 `docs/stem-tape-shared-transport.md` §16.
 
@@ -106,6 +109,7 @@ Six commits, each reviewable alone:
 | `dbf9bd2` | DSP: swept filter, level-matched saturation, echo under the source, stutter |
 | `2ff015c` | performance: the rack runs once per run, not once per frame |
 | `bfa9114` | gates, mutations, the cost model in CI, budgets, tag st69 |
+| `f13a581`, `9df4a79`, `3f00538` | housekeeping, a CI report line, these figures — no source change, same binary |
 
 ### The rack never touches the transport
 
@@ -309,10 +313,12 @@ is the audio-thread time it leaves the streamer.
 | — insertion scratch (`g_stem_fx_ins`) | — | 4,096 |
 | `stem_render_run()` frame | 228 | 236 |
 | `stem_audio_block()` frame | 332 | 332 |
+| `st_fx_process_block()` frame | — | 100 |
 
-From the linked image (CI run 47434096160). The rack's own frame,
-`st_fx_process_block()`, is 112 B in a local build and is printed by CI from
-the commit after `bfa9114`; all three sit on the 3072-byte audio stack.
+From the linked image (CI runs 47434096160 on `bfa9114` and 47435770916 on
+`3f00538`, which produce the same bytes). Frames are each function's own
+`sub sp` in the image, saved registers not included; all three sit on the
+3072-byte audio stack, the rack's only while an effect is running.
 
 The `fx` category cap goes 36,864 → 53,760, with the reason recorded in the
 budget file. A stereo stutter capture of the same length is another 16,384 B
