@@ -615,11 +615,19 @@ static void t_latch_outlives_the_overlay(void)
 	st_fx_ctl_service(&ctl, &in, &out);
 	CHECK(out.fx_open, "the volume chord did not open the FX overlay");
 
-	/* FUNCTION held, then Track 1 down: LATCH the filter. */
+	/* FUNCTION held, Track 1 tapped once: LATCH the filter. Since st70 the
+	 * overlay latches on the dispatcher's word that the tap was single
+	 * (fn_tap_mask) -- a second tap would have made it a reverse -- so the
+	 * dispatcher's part is played here by setting that bit on the pass
+	 * after the release, which is when st_ctl_pass.h delivers it.
+	 * test_fx_compose_gate.c runs the two together for real. */
 	in.now_ms = 300u; in.function_down = true; in.track_down = 0x1u;
 	st_fx_ctl_service(&ctl, &in, &out);
 	in.now_ms = 320u; in.track_down = 0u; in.function_down = false;
 	st_fx_ctl_service(&ctl, &in, &out);
+	in.now_ms = 328u; in.fn_tap_mask = ST_FX_BIT(ST_FX_FILTER);
+	st_fx_ctl_service(&ctl, &in, &out);
+	in.fn_tap_mask = 0u;
 	CHECK((out.latch_mask & ST_FX_BIT(ST_FX_FILTER)) != 0u,
 	      "FUNCTION + Track 1 did not latch the filter (latch_mask=0x%02x)",
 	      (unsigned)out.latch_mask);
