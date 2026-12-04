@@ -2608,6 +2608,78 @@ jobs:
             cat audit/loop-pitch-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape SHARED TRANSPORT -- production transport code against a modelled streamer (st67)
+        # WHY THIS GATE EXISTS. st65 and st66 were green on every host gate
+        # and failed on hardware. The loop gates above are MODELS of main.c: a
+        # green run proves the model, and the model had left out the arming
+        # clamp, assumed a perfect streamer, and never let one stem miss
+        # alone. They are retained -- they still pin what they pinned -- but
+        # they are not evidence about the transport.
+        #
+        # THIS ONE LINKS THE TRANSPORT. Every decision that keeps four stems
+        # on one tape now lives in src/st_transport.h, which main.c calls and
+        # which tests/test_transport_gate.c compiles in unchanged, together
+        # with the real st_stem_stream.c, st_stem_bufmbox.c and
+        # st_rs_cursor.h. What is still transcribed is the ORDER main.c calls
+        # them in; the wiring check's section J fails if main.c stops making
+        # those calls in that order or moves a head any other way.
+        #
+        # WHAT IT IS NOT. The streamer, the loop pin, the control thread and
+        # the tape are modelled. There is no audio thread pre-empting a read
+        # and no eMMC. A green run says the logic holds one position for the
+        # forward stems under every sequence listed; it says nothing about
+        # what the device sounds like.
+        #
+        # THE MUTATIONS EDIT PRODUCTION SOURCE. Each of the 18 re-introduces
+        # one defect st67 removed (root causes A..I) in st_transport.h,
+        # st_stem_stream.c or st_stem_bufmbox.c, must still COMPILE, and must
+        # turn the gate red for a behavioural reason. Their failure text is
+        # the "before" measurement.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_stem_stream.c \
+            firmware/stemtape_player/src/st_stem_bufmbox.c \
+            firmware/stemtape_player/src/st_pitch.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/tests/test_transport_gate.c \
+            -o audit/test_transport_gate -lm
+          ./audit/test_transport_gate | tee audit/transport-gate.txt
+          grep -q 'TRANSPORT GATE PASSED' audit/transport-gate.txt
+          # The gate must keep asking the questions, not merely exit 0.
+          for Q in 'the invariant is enforced, and every enforcement is counted' \
+                   'every pitch step: one clock, shared lane, no stall' \
+                   'the return to unity' \
+                   'loops: every rate x short and long' \
+                   'engaged late (already past the loop end), and with no pin at all' \
+                   'the boundary, not the countdown, ends the lap' \
+                   'repeated loop resizing at pitch, then release' \
+                   'reverse: independent, parks at the start, rejoins the master' \
+                   'a stem that seeks alone onto the slot it still holds is refilled' \
+                   'a short coherent stall, everyone re-enters together' \
+                   'the other three play on, it returns in place' \
+                   'a stall that moves nothing, then a clean restart' \
+                   'never decodes that buffer' \
+                   'no amplification in a pitched loop' \
+                   'soak: random pitch, loops, resizes, reverse, switches and storage faults'; do
+            grep -qF "$Q" audit/transport-gate.txt || {
+              echo "::error::the transport gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_transport_mutations.py \
+            audit/transport-mutations.md | tee audit/transport-mut.txt
+          grep -q 'All 18 mutations compile and turn the gate red' audit/transport-mutations.md
+          {
+            echo '### Stem Tape shared-transport gate (st67)'
+            echo '```text'
+            cat audit/transport-gate.txt
+            echo '```'
+            cat audit/transport-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape ROCKER SEMITONES -- the Tape Looper's own pitch grid, reused
         # THE BRIEF: expose the semitone capability the Tape Looper already
         # has, rather than building a second pitch engine.

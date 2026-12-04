@@ -1,0 +1,1689 @@
+/*
+ * test_transport_gate.c -- THE INTEGRATED TRANSPORT GATE (st67).
+ *
+ * WHAT IS REAL AND WHAT IS MODELLED. Read this before trusting a green run.
+ *
+ *   REAL PRODUCTION CODE, linked or included unchanged:
+ *     st_transport.h      every transport decision: the invariant, the
+ *                         underrun policy, loop arm / due / jump / backstop,
+ *                         run bounds, the group commit, the per-stem release
+ *     st_stem_stream.c    song position, residency state, seek, advance
+ *     st_stem_bufmbox.c   the sector ring handoff, incl. claim-before-write
+ *     st_rs_cursor.h      the resampler cursor walk and the shared lane
+ *     st_resample.h, st_seam.h, st_planar.[ch], st_pitch.[ch]
+ *
+ *   TRANSCRIBED from main.c (kept honest by
+ *   .github/scripts/stemtape_player_transport_wiring_check.py, which fails
+ *   if main.c stops making these calls in this order):
+ *     audio_block()       the ORDER in which stem_audio_block() calls the
+ *                         functions above, the residency acquire, the
+ *                         request publish, the reverse-request block
+ *     render_run()        stem_render_run()'s cursor skeleton (no FX, no
+ *                         mix, no meter: positions and samples only)
+ *
+ *   MODELLED (not production, and the limit of what this gate can say):
+ *     the streamer        a single-threaded scheduler that calls the REAL
+ *                         producer functions and completes each read after
+ *                         a configurable cost. It is not the eMMC, not the
+ *                         Zephyr scheduler, and not concurrent.
+ *     the loop pin        base/count per region, loaded by that streamer
+ *     the control thread  loop bounds, reverse requests, rate
+ *     the tape            a synthetic song whose samples encode
+ *                         (stem, song frame), so alignment is checked in
+ *                         the RENDERED AUDIO, not only in the counters
+ *
+ * WHY THE OLD GATES PASSED WHILE THE DEVICE FAILED. test_loop_pitch_gate.c
+ * and friends are self-contained models of main.c's loop: a green run proved
+ * the model, and the model had quietly left out the arming clamp, had a
+ * perfect streamer, and never let one stem miss alone. Nothing here is a
+ * second copy of a transport decision; a wrong decision is wrong in the
+ * firmware too.
+ *
+ * THIS IS STILL NOT THE DEVICE. No timing, no audio thread pre-empting a
+ * read, no real storage. It establishes that the logic keeps four stems on
+ * one tape under every sequence below; what it sounds like is a hardware
+ * question.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "st_pitch.h"
+#include "st_planar.h"
+#include "st_resample.h"
+#include "st_rs_cursor.h"
+#include "st_seam.h"
+#include "st_stem_bufmbox.h"
+#include "st_stem_stream.h"
+#include "st_transport.h"
+#include "st_v11_format.h"
+
+#define NS          ST_PL_STEMS
+#define FPS         ST11_FRAMES_PER_SECTOR
+#define BLK_FRAMES  256u
+#define SLOTS       ST_STEM_MBOX_SLOTS
+#define REFILL      ST_LAT_REFILL_GROUPS
+#define PIN_DEPTH   ST_LAT_RESIDENCY_SECTORS
+#define JUMP_WRAP   2u
+#define TAPE_MOD    60000u
+
+static int g_checks, g_failures, g_cases;
+
+#define CHECK(cond, ...)                                                       \
+	do {                                                                   \
+		g_checks++;                                                    \
+		if (!(cond)) {                                                 \
+			if (g_failures < 40) {                                 \
+				printf("  FAIL %s:%d: ", __FILE__, __LINE__);  \
+				printf(__VA_ARGS__);                           \
+				printf("\n");                                  \
+			}                                                      \
+			g_failures++;                                          \
+		}                                                              \
+	} while (0)
+
+#define CASE(name)                                                             \
+	do {                                                                   \
+		g_cases++;                                                     \
+		printf("case %d: %s\n", g_cases, (name));                      \
+	} while (0)
+
+/* ------------------------------------------------------------------ tape */
+
+static int16_t tape_l(uint32_t frame)
+{
+	return (int16_t)((int32_t)(frame % TAPE_MOD) - 30000);
+}
+static int16_t tape_r(uint32_t stem)
+{
+	return (int16_t)((stem + 1u) * 1000u);
+}
+static void tape_group(uint8_t *buf, uint32_t stem, uint32_t group, uint32_t frames)
+{
+	uint32_t f;
+
+	memset(buf, 0, ST_PL_GROUP_BYTES);
+	for (f = 0; f < FPS; f++) {
+		const uint32_t fr = group * FPS + f;
+		uint32_t w;
+
+		if (fr >= frames) {
+			break;
+		}
+		w = ((uint32_t)(uint16_t)tape_l(fr)) | (((uint32_t)(uint16_t)tape_r(stem)) << 16);
+		memcpy(buf + st_pl_frame_off(f), &w, sizeof(w));
+	}
+}
+
+/* ------------------------------------------------- the machine under test */
+
+static st_stream_t       S[NS];
+static st_stem_mbox_t    MB[NS];
+static uint8_t           RING[NS][SLOTS][ST_PL_GROUP_BYTES];
+static int32_t           RING_TAG[NS][SLOTS];   /* group physically in the buffer, -1 = being written */
+static uint8_t           PINBUF[NS][2u * PIN_DEPTH][ST_PL_GROUP_BYTES];
+static int32_t           PIN_BASE[2], PIN_COUNT[2], PIN_WANT[2];
+static int32_t           PIN_TAG[2u * PIN_DEPTH];   /* group physically in each pin buffer */
+static uint8_t           SILENT[ST_PL_GROUP_BYTES];
+static uint8_t           ACTIVE_SLOT[NS];
+static bool              PIN_ADOPTED[NS];
+static uint32_t          PIN_BUSY;              /* regions the last block read from */
+static uint32_t          FRAC[NS];
+static bool              PV[NS];
+static st11_audio_frame_t PREV;
+static st_seam_t         SEAM;
+static uint8_t           JUMP_PEND;
+static uint32_t          JUMP_TO, SEAM_LO, SEAM_HI;
+static uint8_t           TRANSPORT;
+static st_xport_policy_t POL;
+static st_xport_diag_t   D;
+static uint32_t          SONG_FRAMES, SONG_SECTORS;
+
+/* the control thread's outputs */
+static struct {
+	uint32_t rate_q16;
+	bool     at_rest;       /* pitch at unity, no glide, inertia at unity */
+	bool     loop_active;
+	uint32_t lp_lo, lp_hi;
+	bool     exit_req;
+	uint32_t reverse_req;   /* 0 none, else stem + 1 */
+} C;
+
+/* the streamer model */
+typedef struct {
+	bool     active, is_pin, fail;
+	uint32_t stem, first, slot, n, region;
+	int32_t  base;
+	int64_t  remain_us;
+} inflight_t;
+
+static struct {
+	inflight_t in;
+	uint32_t   rr;
+	uint32_t   read_us[NS];
+	int64_t    blackout_us[NS];   /* reads for this stem fail while > 0 */
+	uint32_t   avail_us;          /* streamer CPU per audio block */
+	bool       pin_enabled, pin_just_loaded;
+	int64_t    slow_us[NS];       /* this stem's reads are slow while > 0 */
+	uint32_t   reads, stale, claim_lost;
+} ST;
+
+/* observations */
+static struct {
+	uint64_t out_frames, stalled_blocks, blocks;
+	uint64_t audible[NS];
+	uint32_t silent_blocks_now[NS], silent_blocks_max[NS];
+	uint32_t runs_this_block, runs_max;
+	uint32_t h_unity, h_locked, h_indep;
+	uint64_t master_src;            /* source frames the master consumed */
+	uint64_t lap_src;               /* ... since the last wrap           */
+	uint32_t laps, laps_exact, lap_short_max, lap_long_max;
+	bool     lap_valid;
+	uint32_t arm_min;               /* shortest countdown ever armed with */
+	uint32_t jump_slack_max;        /* frames_to_jump left when jumping   */
+	uint32_t post_boundary;         /* rendered frames at/after loop end  */
+	uint32_t ring_violations;       /* rendered from a buffer not holding `needed` */
+	uint32_t sample_bad, cross_bad, idx_bad;
+	uint32_t rev_seeked_by_wrap;
+	uint32_t block_spread_max, block_frac_bad;
+} O;
+
+static bool s_was_silent[NS];
+static uint32_t SETTLE[NS];
+static bool rejoin_frac_zero;
+static uint32_t g_lap_stall_worst, g_lap_stall_laps;
+static int g_lap_stall_half;
+static uint32_t g_runs_max_seen;      /* TG_REJOIN_FRAC_ZERO: the st66 rejoin */
+
+static void rs_drop(void)
+{
+	uint32_t k;
+
+	for (k = 0; k < NS; k++) {
+		PV[k] = false;
+		FRAC[k] = 0u;
+	}
+}
+static bool rs_all_aligned(void)
+{
+	uint32_t k;
+
+	for (k = 0; k < NS; k++) {
+		if (FRAC[k] != 0u) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void machine_init(uint32_t frames)
+{
+	uint32_t k, g;
+
+	memset(&C, 0, sizeof(C));
+	memset(&ST, 0, sizeof(ST));
+	memset(&O, 0, sizeof(O));
+	memset(&D, 0, sizeof(D));
+	memset(&POL, 0, sizeof(POL));
+	memset(&PREV, 0, sizeof(PREV));
+	memset(RING_TAG, 0xff, sizeof(RING_TAG));
+	memset(PIN_ADOPTED, 0, sizeof(PIN_ADOPTED));
+	memset(s_was_silent, 0, sizeof(s_was_silent));
+	memset(SETTLE, 0, sizeof(SETTLE));
+	PIN_BUSY = 0u;
+	SONG_FRAMES = frames;
+	SONG_SECTORS = (frames + FPS - 1u) / FPS;
+	C.rate_q16 = ST_RS_ONE;
+	C.at_rest = true;
+	O.arm_min = UINT32_MAX;
+	st_seam_reset(&SEAM);
+	JUMP_PEND = 0u;
+	TRANSPORT = 0u;
+	rs_drop();
+	for (k = 0; k < 2u; k++) {
+		PIN_BASE[k] = -1;
+		PIN_COUNT[k] = 0;
+		PIN_WANT[k] = -1;
+	}
+	for (k = 0; k < NS; k++) {
+		(void)st_stream_init(&S[k], 0u, SONG_SECTORS * ST11_BLOCKS_PER_SECTOR, frames,
+				      SONG_SECTORS, false);
+		st_stem_mbox_init(&MB[k], 0u);
+		/* stem_prime_group0() + stem_prime_read_ahead() */
+		for (g = 0; g < SLOTS && g < SONG_SECTORS; g++) {
+			tape_group(RING[k][g % SLOTS], k, g, frames);
+			RING_TAG[k][g % SLOTS] = (int32_t)g;
+			if (g > 0u) {
+				st_stem_mbox_publish_ready(&MB[k], g, g % SLOTS);
+			}
+		}
+		st_stream_play(&S[k]);
+		ST.read_us[k] = ST_LAT_READ_TYP_US;
+	}
+	ST.avail_us = 4300u;
+	ST.pin_enabled = true;
+}
+
+/* ---------------------------------------------------- the streamer model */
+
+static void streamer_finish(void)
+{
+	inflight_t *in = &ST.in;
+	uint32_t i, k;
+
+	if (in->is_pin) {
+		uint32_t filled = PIN_DEPTH;
+
+		if ((uint32_t)in->base >= SONG_SECTORS) {
+			filled = 0u;
+		} else if (filled > SONG_SECTORS - (uint32_t)in->base) {
+			filled = SONG_SECTORS - (uint32_t)in->base;
+		}
+		for (k = 0; k < NS; k++) {
+			for (i = 0; i < filled; i++) {
+				tape_group(PINBUF[k][in->region * PIN_DEPTH + i], k,
+					   (uint32_t)in->base + i, SONG_FRAMES);
+				PIN_TAG[in->region * PIN_DEPTH + i] = (int32_t)((uint32_t)in->base + i);
+			}
+		}
+		if (filled > 0u) {
+			PIN_COUNT[in->region] = (int32_t)filled;
+			PIN_BASE[in->region] = in->base;
+		}
+	} else {
+		const uint32_t rq = st_stem_mbox_producer_requested_sector(&MB[in->stem]);
+
+		ST.reads++;
+		if (in->first + in->n <= rq || in->first >= rq + SLOTS) {
+			ST.stale++;
+		}
+		if (!in->fail) {
+			for (i = 0; i < in->n; i++) {
+				tape_group(RING[in->stem][in->slot + i], in->stem, in->first + i,
+					   SONG_FRAMES);
+				RING_TAG[in->stem][in->slot + i] = (int32_t)(in->first + i);
+				st_stem_mbox_publish_ready(&MB[in->stem], in->first + i,
+							   st_stem_mbox_slot_of(in->first + i));
+			}
+		}
+	}
+	in->active = false;
+}
+
+static bool streamer_start(void)
+{
+	inflight_t *in = &ST.in;
+	uint32_t r, k;
+
+	/* the pin first, as streamer_thread() does -- ONE region, then a ring
+	 * read, then the other region */
+	for (r = 0; r < 2u && !ST.pin_just_loaded; r++) {
+		if (PIN_BASE[r] != PIN_WANT[r] && (PIN_BUSY & (1u << r)) != 0u) {
+			continue;       /* streamer_thread(): a busy region is left alone */
+		}
+		if (PIN_WANT[r] >= 0 && PIN_BASE[r] != PIN_WANT[r]) {
+			PIN_COUNT[r] = 0;
+			PIN_BASE[r] = -1;
+			for (k = 0; k < PIN_DEPTH; k++) {
+				PIN_TAG[r * PIN_DEPTH + k] = -1;   /* being rewritten from now */
+			}
+			in->active = true;
+			in->is_pin = true;
+			in->region = r;
+			in->base = PIN_WANT[r];
+			in->remain_us = (int64_t)NS * ST.read_us[0];
+			ST.pin_just_loaded = true;
+			return true;
+		}
+		if (PIN_WANT[r] < 0 && PIN_BASE[r] >= 0) {
+			PIN_COUNT[r] = 0;
+			PIN_BASE[r] = -1;
+		}
+	}
+	ST.pin_just_loaded = false;
+	ST.rr = (ST.rr + 1u) & (NS - 1u);
+	for (k = 0; k < NS; k++) {
+		const uint32_t stem = (ST.rr + k) & (NS - 1u);
+		uint32_t first, slot, n, i;
+
+		if (!st_stem_mbox_producer_next_run(&MB[stem], SONG_SECTORS, REFILL, &first, &slot,
+						     &n)) {
+			continue;
+		}
+		if (!st_stem_mbox_producer_claim(&MB[stem], slot, n)) {
+			ST.claim_lost++;
+			continue;
+		}
+		/* THE READ STARTS WRITING NOW. From here until it completes the
+		 * buffers hold neither the old group nor the new one. */
+		for (i = 0; i < n; i++) {
+			memset(RING[stem][slot + i], 0x5a, ST_PL_GROUP_BYTES);
+			RING_TAG[stem][slot + i] = -1;
+		}
+		in->active = true;
+		in->is_pin = false;
+		in->stem = stem;
+		in->first = first;
+		in->slot = slot;
+		in->n = n;
+		in->fail = (ST.blackout_us[stem] > 0);
+		in->remain_us = ST.read_us[stem];
+		return true;
+	}
+	return false;
+}
+
+static void streamer_run(int64_t us)
+{
+	uint32_t k;
+
+	for (k = 0; k < NS; k++) {
+		if (ST.blackout_us[k] > 0) {
+			ST.blackout_us[k] -= ST_XPORT_BLOCK_US;
+		}
+		if (ST.slow_us[k] > 0) {
+			ST.slow_us[k] -= ST_XPORT_BLOCK_US;
+			if (ST.slow_us[k] <= 0) {
+				ST.read_us[k] = ST_LAT_READ_TYP_US;
+			}
+		}
+	}
+	while (us > 0) {
+		if (!ST.in.active && !streamer_start()) {
+			break;
+		}
+		if (ST.in.remain_us > us) {
+			ST.in.remain_us -= us;
+			break;
+		}
+		us -= ST.in.remain_us;
+		streamer_finish();
+	}
+}
+
+static bool pin_lookup(uint32_t sector, uint32_t *idx)
+{
+	uint32_t r;
+
+	if (!ST.pin_enabled) {
+		return false;
+	}
+	for (r = 0; r < 2u; r++) {
+		if (PIN_BASE[r] < 0 || PIN_COUNT[r] <= 0) {
+			continue;
+		}
+		if (sector < (uint32_t)PIN_BASE[r] ||
+		    sector >= (uint32_t)PIN_BASE[r] + (uint32_t)PIN_COUNT[r]) {
+			continue;
+		}
+		*idx = r * PIN_DEPTH + (sector - (uint32_t)PIN_BASE[r]);
+		return true;
+	}
+	return false;
+}
+
+/* --------------------------------------------- stem_render_run, skeleton */
+
+static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uint32_t n,
+			uint32_t rate_q16, const uint32_t src_avail[NS], uint32_t used_out[NS],
+			const int8_t dirs[NS], const bool resident[NS], const uint32_t needed[NS],
+			const bool was_silent[NS], uint32_t bound_hi)
+{
+	uint32_t frac[NS], cur[NS], idx[NS];
+	uint32_t sp, k;
+	bool together = true;
+	bool settling[NS];      /* interpolator not yet on real, valid history */
+
+	for (sp = 0; sp < NS; sp++) {
+		frac[sp] = FRAC[sp];
+		cur[sp] = 0u;
+		/* A lane whose `prev` is not the tape's own frame behind the
+		 * cursor -- it is being primed this run (after a seek, a
+		 * rejoin or a direction change), or it was rendering the silent
+		 * group last run -- holds or blends from that for as many output
+		 * frames as the cursor takes to move on: one above 1x, a few
+		 * below, and across a run boundary if the run was a single
+		 * frame. Its POSITION is checked like any other lane's (idx_bad,
+		 * the block-boundary spread); its SAMPLES are not compared
+		 * against lanes with real history until its cursor has moved
+		 * three source frames. */
+		if (!PV[sp] || was_silent[sp]) {
+			SETTLE[sp] = 3u;
+		}
+		settling[sp] = SETTLE[sp] > 0u;
+		if (dirs[sp] < 0 || fig[sp] != fig[0]) {
+			together = false;
+		}
+	}
+	const bool unity = (rate_q16 == ST_RS_ONE) && rs_all_aligned() && together;
+	const bool locked = !unity && st_rs_cursor_locked(fig, dirs, src_avail, frac, PV);
+
+	if (unity) {
+		O.h_unity++;
+	} else if (locked) {
+		O.h_locked++;
+	} else {
+		O.h_indep++;
+	}
+
+	for (k = 0; k < n; k++) {
+		st11_audio_frame_t frame;
+		uint32_t abs_idx[NS];
+		int32_t ref_l = 0;
+		bool have_ref = false;
+
+		if (unity) {
+			st_pl_decode_frame_shared(grp, fig[0] + k, &frame);
+			for (sp = 0; sp < NS; sp++) {
+				cur[sp] = k;
+				abs_idx[sp] = needed[sp] * FPS + fig[0] + k;
+			}
+		} else {
+			st11_audio_frame_t nxt;
+
+			st_rs_cursor_index(fig, dirs, src_avail, cur, idx, locked);
+			st_rs_cursor_fetch(grp, idx, &nxt, locked);
+			for (sp = 0; sp < NS; sp++) {
+				abs_idx[sp] = needed[sp] * FPS + idx[sp];
+			}
+			st_rs_cursor_prime(&nxt, &PREV, PV, locked);
+			for (sp = 0; sp < NS; sp++) {
+				const int32_t pl = PREV.stem_l[sp];
+				const int32_t pr = PREV.stem_r[sp];
+
+				frame.stem_l[sp] = pl + (int32_t)(((int64_t)(nxt.stem_l[sp] - pl) *
+								    (int32_t)frac[sp]) >> 16);
+				frame.stem_r[sp] = pr + (int32_t)(((int64_t)(nxt.stem_r[sp] - pr) *
+								    (int32_t)frac[sp]) >> 16);
+			}
+			st_rs_cursor_advance(grp, fig, dirs, src_avail, idx, &nxt, rate_q16, frac,
+					      cur, &PREV, locked);
+		}
+
+		/* ---- THE AUDIO, CHECKED. Every audible stem's R is its own
+		 * marker (the right stem's bytes, not another's, not a buffer
+		 * being rewritten) and its L is the tape at the frame the
+		 * cursor is on. Every audible FORWARD stem carries the SAME L:
+		 * that is integer alignment, read out of the rendered samples. */
+		for (sp = 0; sp < NS; sp++) {
+			const bool skip_edge = settling[sp] && !unity;
+			const uint32_t a = abs_idx[sp];
+			int32_t l_at, l;
+
+			if (!st_xport_ordinary(&S[sp])) {
+				/* an independent lane answers only for its own bytes */
+				if (resident[sp] && !skip_edge && dirs[sp] < 0 &&
+				    frame.stem_r[sp] != tape_r(sp)) {
+					O.sample_bad++;
+				}
+				continue;
+			}
+			if (abs_idx[sp] != abs_idx[TRANSPORT]) {
+				O.idx_bad++;
+			}
+			if (!resident[sp]) {
+				continue;
+			}
+			O.audible[sp]++;
+			if (a >= bound_hi) {
+				O.post_boundary++;
+			}
+			if (skip_edge || (a % TAPE_MOD) < 2u || (a % TAPE_MOD) > TAPE_MOD - 3u) {
+				continue;
+			}
+			l = frame.stem_l[sp];
+			l_at = tape_l(a);
+			/* The blend sits between the frame AT the cursor and the
+			 * one behind it; above 1x the cursor's hard bound at a
+			 * sector join puts "behind" two frames back for that one
+			 * output frame (st_rs_cursor.h). On the unity path, or a
+			 * lane primed this frame, it is the frame itself. */
+			if (frame.stem_r[sp] != tape_r(sp) || l > l_at ||
+			    l_at - l > (unity ? 0 : 2)) {
+				O.sample_bad++;
+			}
+			if (!have_ref) {
+				ref_l = l;
+				have_ref = true;
+			} else if (l != ref_l) {
+				O.cross_bad++;
+			}
+		}
+		st_seam_tick(&SEAM);
+	}
+	O.out_frames += n;
+
+	if (unity) {
+		for (sp = 0; sp < NS; sp++) {
+			used_out[sp] = n;
+#ifndef TG_UNITY_KEEPS_STALE_PREV
+			PV[sp] = false;         /* main.c: the history is stale now */
+#endif
+		}
+		return;
+	}
+	st_rs_cursor_finish(frac, cur, src_avail, FRAC, used_out, locked);
+	for (sp = 0; sp < NS; sp++) {
+		SETTLE[sp] = (SETTLE[sp] > used_out[sp]) ? SETTLE[sp] - used_out[sp] : 0u;
+	}
+}
+
+/* ------------------------------------------ stem_audio_block, transcribed */
+
+static void end_of_song(void)
+{
+	uint32_t k;
+
+	for (k = 0; k < NS; k++) {
+		st_stream_end_of_song(&S[k]);
+	}
+	rs_drop();
+	JUMP_PEND = 0u;
+	st_seam_reset(&SEAM);
+}
+
+static void audio_block(void)
+{
+	const uint32_t rate_q16 = st_rs_rate_clamp(C.rate_q16);
+	const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);
+	uint32_t f = 0u;
+	uint32_t pin_used = 0u;
+	bool stalled = false;
+	bool block_resident[NS];
+	bool rendered = false;
+	uint32_t k;
+
+	for (k = 0; k < NS; k++) {
+		block_resident[k] = true;
+	}
+	if (JUMP_PEND == JUMP_WRAP && !C.loop_active) {
+		JUMP_PEND = 0u;
+	}
+	if (C.at_rest && rate_q16 == ST_RS_ONE && !rs_all_aligned()) {
+		rs_drop();
+	}
+
+	/* ---- the reverse-request block ---- */
+	if (C.reverse_req != 0u) {
+		const uint32_t rk = C.reverse_req - 1u;
+
+		C.reverse_req = 0u;
+		if (rk < NS) {
+			const bool turning_on = !S[rk].reverse;
+			const uint32_t master = S[TRANSPORT].song_frame;
+			uint32_t j;
+
+			for (j = 0; j < NS; j++) {
+				const bool want = turning_on && (j == rk);
+
+				if (want || !S[j].reverse) {
+					continue;
+				}
+				st_stream_set_reverse(&S[j], false);
+				if (S[j].song_frame != master) {
+					(void)st_stream_seek(&S[j], master);
+					D.seeks++;
+				}
+				PV[j] = false;
+				FRAC[j] = rejoin_frac_zero ? 0u : FRAC[TRANSPORT];
+			}
+			if (turning_on && !S[rk].reverse) {
+				st_stream_set_reverse(&S[rk], true);
+				PV[rk] = false;
+				FRAC[rk] = 0u;
+			}
+			for (j = 0; j < NS; j++) {
+				if (!S[j].reverse) {
+					TRANSPORT = (uint8_t)j;
+					break;
+				}
+			}
+		}
+	}
+
+	O.runs_this_block = 0u;
+	while (f < BLK_FRAMES) {
+		st_stream_t *const tr = &S[TRANSPORT];
+		uint32_t needed[NS], fis[NS], run_k[NS], pin_idx[NS], stem_used[NS];
+		bool from_pin[NS], resident[NS];
+		int8_t dirs[NS];
+		const uint8_t *grp[NS];
+		uint32_t run, out_n, sk, slack, bound_hi;
+		uint32_t wraps0, pos0;
+		bool lp_on = C.loop_active;
+		uint32_t lp_lo = lp_on ? C.lp_lo : 0u;
+		uint32_t lp_hi = lp_on ? C.lp_hi : 0u;
+
+		if (lp_on && lp_hi <= lp_lo) {
+			lp_on = false;
+		}
+		if (C.exit_req) {
+			C.exit_req = false;
+			if (JUMP_PEND == JUMP_WRAP) {
+				JUMP_PEND = 0u;
+				st_seam_cancel(&SEAM);
+			}
+		}
+
+		st_xport_converge(S, TRANSPORT, FRAC, &D);
+
+		uint32_t lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+
+		if (st_xport_wrap_arm(lp_on, &JUMP_PEND, JUMP_WRAP, &JUMP_TO, &SEAM_LO, &SEAM_HI,
+				      &SEAM, tr, lp_lo, lp_end, seam_src, FRAC[TRANSPORT],
+				      rate_q16)) {
+			const uint32_t armed = st_seam_frames_to_jump(&SEAM);
+
+			if (O.lap_valid && armed < O.arm_min) {
+				O.arm_min = armed;
+			}
+		}
+
+		slack = st_seam_frames_to_jump(&SEAM);
+		if (st_xport_wrap_due(JUMP_PEND, &SEAM, tr, SEAM_HI)) {
+			uint32_t rev_before[NS];
+
+			for (sk = 0; sk < NS; sk++) {
+				rev_before[sk] = S[sk].song_frame;
+			}
+			rs_drop();
+			wraps0 = D.wraps;
+			(void)st_xport_wrap_jump(S, TRANSPORT, JUMP_TO, &SEAM, &D);
+			JUMP_PEND = 0u;
+			lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+			for (sk = 0; sk < NS; sk++) {
+				if (S[sk].reverse && S[sk].song_frame != rev_before[sk]) {
+					O.rev_seeked_by_wrap++;
+				}
+			}
+			if (D.wraps != wraps0) {
+				if (slack != UINT16_MAX && slack > O.jump_slack_max) {
+					O.jump_slack_max = slack;
+				}
+				if (O.lap_valid) {
+					const uint32_t len = lp_hi - lp_lo;
+
+					O.laps++;
+					if (O.lap_src == len) {
+						O.laps_exact++;
+					} else if (O.lap_src < len) {
+						if (len - O.lap_src > O.lap_short_max) {
+							O.lap_short_max = len - (uint32_t)O.lap_src;
+						}
+					} else if (O.lap_src - len > O.lap_long_max) {
+						O.lap_long_max = (uint32_t)O.lap_src - len;
+					}
+				}
+				O.lap_src = 0u;
+				O.lap_valid = true;
+			}
+		}
+
+		for (sk = 0; sk < NS; sk++) {
+			needed[sk] = st_stream_required_sector(&S[sk]);
+			from_pin[sk] = false;
+			pin_idx[sk] = 0u;
+		}
+		for (sk = 0; sk < NS; sk++) {
+			from_pin[sk] = pin_lookup(needed[sk], &pin_idx[sk]);
+			if (from_pin[sk]) {
+				pin_used |= (pin_idx[sk] >= PIN_DEPTH) ? 2u : 1u;
+			}
+			(void)st_xport_adopt(&S[sk], &MB[sk], needed[sk], from_pin[sk],
+					     &PIN_ADOPTED[sk], &ACTIVE_SLOT[sk]);
+			resident[sk] = (S[sk].ready_sector == needed[sk]) &&
+				       (S[sk].state != ST_STREAM_START_OF_SONG);
+		}
+		st_xport_settle(S, MB, resident, from_pin, &D);
+
+		for (sk = 0; sk < NS; sk++) {
+			uint32_t pin_end = 0u;
+
+			if (from_pin[sk]) {
+				const uint32_t r = (pin_idx[sk] >= PIN_DEPTH) ? 1u : 0u;
+
+				if (PIN_BASE[r] >= 0 && PIN_COUNT[r] > 0) {
+					pin_end = (uint32_t)PIN_BASE[r] + (uint32_t)PIN_COUNT[r];
+				}
+			}
+			st_stem_mbox_set_requested_sector(
+				&MB[sk], st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
+						       pin_end, SONG_SECTORS, REFILL));
+		}
+
+		if (st_xport_policy(&POL, S, TRANSPORT, resident, &D) == ST_XPORT_STALL) {
+			st_seam_advance(&SEAM, BLK_FRAMES - f);
+			stalled = (tr->state == ST_STREAM_PLAYING || tr->state == ST_STREAM_UNDERRUN);
+			break;
+		}
+
+		run = st_xport_bounds(S, TRANSPORT, resident, needed, lp_on, lp_lo, lp_end, fis,
+				      dirs, run_k);
+		run = st_xport_arm_clamp(run, lp_on, JUMP_PEND, tr, lp_lo, lp_end, seam_src);
+		if (run == 0u) {
+			st_seam_advance(&SEAM, BLK_FRAMES - f);
+			break;
+		}
+		{
+			uint32_t frac_max = FRAC[0];
+
+			for (sk = 1; sk < NS; sk++) {
+				if (FRAC[sk] > frac_max) {
+					frac_max = FRAC[sk];
+				}
+			}
+			out_n = st_rs_out_frames(run, frac_max, rate_q16);
+		}
+		if (out_n > BLK_FRAMES - f) {
+			out_n = BLK_FRAMES - f;
+		}
+		if (JUMP_PEND) {
+			const uint32_t to_jump = st_seam_frames_to_jump(&SEAM);
+
+			if (to_jump > 0u && out_n > to_jump) {
+				out_n = to_jump;
+			}
+		}
+		if (out_n == 0u) {
+			st_seam_advance(&SEAM, BLK_FRAMES - f);
+			break;
+		}
+
+		for (sk = 0; sk < NS; sk++) {
+			if (!resident[sk]) {
+				grp[sk] = SILENT;
+				block_resident[sk] = false;
+			} else if (from_pin[sk]) {
+				grp[sk] = PINBUF[sk][pin_idx[sk]];
+				if (PIN_TAG[pin_idx[sk]] != (int32_t)needed[sk]) {
+					O.ring_violations++;
+				}
+			} else {
+				grp[sk] = RING[sk][ACTIVE_SLOT[sk]];
+				/* THE RING HANDOFF, CHECKED: the buffer this lane
+				 * is about to decode must physically hold the group
+				 * it needs -- not one mid-rewrite, not another. */
+				if (RING_TAG[sk][ACTIVE_SLOT[sk]] != (int32_t)needed[sk]) {
+					O.ring_violations++;
+				}
+			}
+		}
+		pos0 = tr->song_frame;
+		bound_hi = (lp_on && pos0 >= lp_lo && pos0 < lp_end) ? lp_end : UINT32_MAX;
+		if (JUMP_PEND == JUMP_WRAP) {
+			/* a wrap is on its way: nothing at or past the boundary
+			 * it was armed for may sound, whatever the window says */
+			bound_hi = SEAM_HI;
+		}
+		render_run(grp, fis, out_n, rate_q16, run_k, stem_used, dirs, resident, needed,
+			   s_was_silent, bound_hi);
+		for (sk = 0; sk < NS; sk++) {
+			s_was_silent[sk] = !resident[sk];
+		}
+		rendered = true;
+		f += out_n;
+		O.runs_this_block++;
+
+		{
+			const uint32_t before = tr->song_frame;
+			const bool eof = st_xport_commit(S, TRANSPORT, stem_used, resident, FRAC,
+							  PV, &D);
+
+			O.master_src += stem_used[TRANSPORT];
+			O.lap_src += stem_used[TRANSPORT];
+			(void)before;
+			if (lp_on && lp_end > lp_lo) {
+				if (st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, FRAC,
+						      PV, &D)) {
+					O.lap_src = 0u;
+					O.lap_valid = false;
+				}
+			}
+			if (eof && !lp_on) {
+				end_of_song();
+				st_seam_advance(&SEAM, BLK_FRAMES - f);
+				break;
+			}
+		}
+	}
+
+	PIN_BUSY = pin_used;
+
+	/* ---- per-block observations: the harness's OWN view of the invariant,
+	 * taken from the raw state rather than from the transport's counters -- */
+	O.blocks++;
+	if (stalled) {
+		O.stalled_blocks++;
+	}
+	if (O.runs_this_block > O.runs_max) {
+		O.runs_max = O.runs_this_block;
+	}
+	for (k = 0; k < NS; k++) {
+		if (!st_xport_ordinary(&S[k]) || !st_xport_ordinary(&S[TRANSPORT])) {
+			continue;
+		}
+		if (S[k].song_frame != S[TRANSPORT].song_frame) {
+			const uint32_t a = S[k].song_frame, b = S[TRANSPORT].song_frame;
+			const uint32_t sp = (a > b) ? (a - b) : (b - a);
+
+			if (sp > O.block_spread_max) {
+				O.block_spread_max = sp;
+			}
+		}
+		if (FRAC[k] != FRAC[TRANSPORT]) {
+			O.block_frac_bad++;
+		}
+	}
+	for (k = 0; k < NS; k++) {
+		/* a stem is "silent this block" if the tape moved and it did not sound */
+		if (rendered && !block_resident[k] && S[k].state != ST_STREAM_START_OF_SONG) {
+			if (++O.silent_blocks_now[k] > O.silent_blocks_max[k]) {
+				O.silent_blocks_max[k] = O.silent_blocks_now[k];
+			}
+		} else if (rendered) {
+			O.silent_blocks_now[k] = 0u;
+		}
+	}
+}
+
+static void step(uint32_t blocks)
+{
+	uint32_t i;
+
+	for (i = 0; i < blocks; i++) {
+		audio_block();
+		streamer_run(ST.avail_us);
+	}
+}
+
+/* ---------------------------------------------------------- the controls */
+
+static uint32_t rate_for_half(int half)
+{
+	st_pitch_t p;
+
+	st_pitch_reset(&p);
+	p.half = (int8_t)half;
+	return st_rs_rate_clamp(st_pitch_ratio_q16(&p));
+}
+static void set_rate(uint32_t r)
+{
+	C.rate_q16 = r;
+	C.at_rest = (r == ST_RS_ONE);
+}
+static void loop_on(uint32_t lo, uint32_t hi)
+{
+	C.lp_lo = lo;
+	C.lp_hi = hi;
+	C.loop_active = true;
+	PIN_WANT[0] = (int32_t)(lo / FPS);
+	PIN_WANT[1] = (int32_t)(hi / FPS);
+	O.lap_valid = false;
+}
+static void loop_off(void)
+{
+	C.loop_active = false;
+	C.exit_req = true;
+	PIN_WANT[0] = -1;
+	PIN_WANT[1] = -1;
+	O.lap_valid = false;
+}
+static uint32_t master(void)
+{
+	return S[TRANSPORT].song_frame;
+}
+
+/* The checks every scenario ends with. `healthy` = the storage model was
+ * never made to fail, so nothing may have stalled past the first blocks. */
+static void check_invariants(const char *what)
+{
+	CHECK(D.pos_repairs == 0u, "%s: an ordinary stem left the master's frame %u time(s), "
+	      "max spread %u", what, (unsigned)D.pos_repairs, (unsigned)D.pos_spread_max);
+	CHECK(D.frac_repairs == 0u, "%s: an ordinary stem left the master's fraction %u time(s)",
+	      what, (unsigned)D.frac_repairs);
+	CHECK(D.used_mismatch == 0u, "%s: ordinary lanes consumed different source counts %u "
+	      "time(s)", what, (unsigned)D.used_mismatch);
+	CHECK(O.block_spread_max == 0u, "%s: raw positional spread %u at a block boundary", what,
+	      (unsigned)O.block_spread_max);
+	CHECK(O.block_frac_bad == 0u, "%s: raw fractional mismatch at %u block boundaries", what,
+	      (unsigned)O.block_frac_bad);
+	CHECK(O.idx_bad == 0u, "%s: %u output frames where a forward lane's cursor was not the "
+	      "master's", what, (unsigned)O.idx_bad);
+	CHECK(O.sample_bad == 0u, "%s: %u rendered samples were not the tape at the cursor "
+	      "(wrong stem, wrong frame, or a buffer being rewritten)", what,
+	      (unsigned)O.sample_bad);
+	CHECK(O.cross_bad == 0u, "%s: %u output frames where two audible forward stems carried "
+	      "different source frames", what, (unsigned)O.cross_bad);
+	CHECK(O.ring_violations == 0u, "%s: rendered %u run(s) from a ring buffer that did not "
+	      "hold the needed group", what, (unsigned)O.ring_violations);
+	CHECK(O.post_boundary == 0u, "%s: %u frames rendered at or past the loop end", what,
+	      (unsigned)O.post_boundary);
+	CHECK(O.rev_seeked_by_wrap == 0u, "%s: the loop wrap moved a reversed stem %u time(s)",
+	      what, (unsigned)O.rev_seeked_by_wrap);
+	/* Every boundary in a block (sector end, arming frame, loop end, a
+	 * reversed lane's own sector end) costs two runs off unity: the floored
+	 * run up to it and the one forced frame across it. A handful is normal;
+	 * the pathology this guards against is one frame per run, 256 a block. */
+	CHECK(O.runs_max <= 16u, "%s: %u render runs in one block", what, (unsigned)O.runs_max);
+	if (O.runs_max > g_runs_max_seen) {
+		g_runs_max_seen = O.runs_max;
+	}
+}
+static void check_all_audible(const char *what)
+{
+	uint32_t k;
+	uint64_t before[NS];
+
+	for (k = 0; k < NS; k++) {
+		before[k] = O.audible[k];
+	}
+	step(40u);
+	for (k = 0; k < NS; k++) {
+		if (S[k].reverse || S[k].state == ST_STREAM_END_OF_SONG) {
+			continue;
+		}
+		CHECK(O.audible[k] > before[k], "%s: stem %u is not sounding", what, (unsigned)k);
+	}
+}
+
+/* --------------------------------------------------------------- the cases */
+
+static void test_converge_repairs_and_counts(void)
+{
+	CASE("the invariant is enforced, and every enforcement is counted");
+	machine_init(600000u);
+	step(20u);
+	CHECK(D.pos_repairs == 0u && D.frac_repairs == 0u, "repairs before any fault");
+	(void)st_stream_seek(&S[2], master() + 37u);
+	FRAC[3] = FRAC[TRANSPORT] + 123u;
+	st_xport_converge(S, TRANSPORT, FRAC, &D);
+	CHECK(S[2].song_frame == master(), "a displaced forward stem was not brought back");
+	CHECK(FRAC[3] == FRAC[TRANSPORT], "a displaced fraction was not brought back");
+	CHECK(D.pos_repairs == 1u && D.pos_spread_max == 37u, "position repair not counted "
+	      "(%u, spread %u)", (unsigned)D.pos_repairs, (unsigned)D.pos_spread_max);
+	CHECK(D.frac_repairs == 1u && D.frac_spread_max == 123u, "fraction repair not counted");
+	st_stream_set_reverse(&S[1], true);
+	(void)st_stream_seek(&S[1], 1000u);
+	st_xport_converge(S, TRANSPORT, FRAC, &D);
+	CHECK(S[1].song_frame == 1000u, "a REVERSED stem was dragged to the master");
+}
+
+static void test_ordinary_playback(void)
+{
+	CASE("initial and extended ordinary playback, to the end of the song");
+	machine_init(600000u);
+	step(2400u);
+	check_invariants("unity");
+	CHECK(O.stalled_blocks == 0u, "unity: %u stalled blocks on healthy storage",
+	      (unsigned)O.stalled_blocks);
+	CHECK(O.h_locked == 0u && O.h_indep == 0u, "unity playback left the unity path");
+	CHECK(S[0].state == ST_STREAM_END_OF_SONG && S[3].state == ST_STREAM_END_OF_SONG,
+	      "the song did not end for all four");
+	CHECK(O.master_src == 600000u, "master consumed %llu of 600000 frames",
+	      (unsigned long long)O.master_src);
+	CHECK(O.audible[0] == O.audible[1] && O.audible[1] == O.audible[2] &&
+	      O.audible[2] == O.audible[3] && O.audible[0] == 600000u,
+	      "stems were not audible for the same frames");
+	CHECK(ST.stale == 0u, "%u superseded reads in plain playback", (unsigned)ST.stale);
+}
+
+static void test_every_pitch(void)
+{
+	int half;
+
+	CASE("every pitch step: one clock, shared lane, no stall");
+	for (half = ST_PITCH_MIN_HALF; half <= ST_PITCH_MAX_HALF; half++) {
+		const uint32_t r = rate_for_half(half);
+		char what[32];
+		uint64_t expect;
+
+		machine_init(600000u);
+		set_rate(r);
+		step(1500u);
+		snprintf(what, sizeof(what), "half=%d", half);
+		check_invariants(what);
+		CHECK(O.stalled_blocks == 0u, "%s: %u stalled blocks", what,
+		      (unsigned)O.stalled_blocks);
+		if (r != ST_RS_ONE) {
+			CHECK(O.h_indep <= 1u, "%s: %u runs fell off the shared lane", what,
+			      (unsigned)O.h_indep);
+		}
+		expect = ((uint64_t)O.out_frames * r) >> 16;
+		/* the cursor's hard bound gives up a fraction of a frame at a
+		 * sector join above 1x; the same fraction on every stem */
+		CHECK(O.master_src + 2u + expect / FPS >= expect && O.master_src <= expect + 2u,
+		      "%s: master consumed %llu, rate says %llu", what,
+		      (unsigned long long)O.master_src, (unsigned long long)expect);
+	}
+}
+
+static void test_pitch_changes_and_return(void)
+{
+	uint32_t i, seed = 12345u;
+
+	CASE("repeated pitch changes across the range, glides, and the return to unity");
+	machine_init(6000000u);
+	for (i = 0; i < 400u; i++) {
+		int half;
+
+		seed = seed * 1664525u + 1013904223u;
+		half = ST_PITCH_MIN_HALF +
+		       (int)((seed >> 8) % (uint32_t)(ST_PITCH_MAX_HALF - ST_PITCH_MIN_HALF + 1));
+		set_rate(rate_for_half(half));
+		step(7u + (seed >> 20) % 23u);
+	}
+	/* an inertia-style glide: the rate moves every block, down to a
+	 * crawl and back */
+	for (i = 0; i < 300u; i++) {
+		set_rate(ST_RS_ONE - i * 215u);
+		C.at_rest = false;
+		step(1u);
+	}
+	for (i = 300u; i > 0u; i--) {
+		set_rate(ST_RS_ONE - i * 215u);
+		C.at_rest = false;
+		step(1u);
+	}
+	check_invariants("pitch changes");
+	CHECK(O.stalled_blocks == 0u, "pitch changes: %u stalled blocks",
+	      (unsigned)O.stalled_blocks);
+	{
+		const uint32_t unity_before = O.h_unity;
+
+		set_rate(ST_RS_ONE);
+		step(50u);
+		CHECK(rs_all_aligned(), "back at unity the fractions are not all zero");
+		CHECK(O.h_unity > unity_before + 40u, "the unity path did not resume");
+	}
+	check_invariants("after return to unity");
+}
+
+static void run_loop_case(int half, uint32_t start, uint32_t len, uint32_t engage_at,
+			   bool pin, uint32_t laps_wanted)
+{
+	char what[96];
+	uint32_t guard = 0u, seeks0;
+	uint64_t stalled_lap1 = 0u;
+
+	machine_init(900000u);
+	ST.pin_enabled = pin;
+	set_rate(rate_for_half(half));
+	while (master() < engage_at && guard++ < 20000u) {
+		step(1u);
+	}
+	seeks0 = D.seeks;
+	loop_on(start, start + len);
+	step(1u);
+	snprintf(what, sizeof(what), "loop half=%d start=%u len=%u at=%u pin=%d", half,
+		 (unsigned)start, (unsigned)len, (unsigned)engage_at, (int)pin);
+	CHECK(D.seeks == seeks0 + 4u * D.wraps, "%s: engaging the loop seeked", what);
+	guard = 0u;
+	while (D.wraps + D.backstops < laps_wanted && guard++ < 400000u) {
+		step(1u);
+		if (D.wraps + D.backstops <= 1u) {
+			stalled_lap1 = O.stalled_blocks;
+		}
+	}
+	CHECK(D.wraps + D.backstops >= laps_wanted, "%s: only %u wraps", what,
+	      (unsigned)(D.wraps + D.backstops));
+	check_invariants(what);
+	CHECK(D.backstops == 0u, "%s: %u wraps went un-seamed through the backstop", what,
+	      (unsigned)D.backstops);
+	CHECK(D.seeks - seeks0 == 4u * D.wraps, "%s: %u seeks for %u wraps (want 4 each: one "
+	      "per stem, once)", what, (unsigned)(D.seeks - seeks0), (unsigned)D.wraps);
+	CHECK(O.laps > 0u && O.laps_exact == O.laps, "%s: %u of %u laps were not exactly %u "
+	      "source frames (short by up to %u, long by up to %u)", what,
+	      (unsigned)(O.laps - O.laps_exact), (unsigned)O.laps, (unsigned)len,
+	      (unsigned)O.lap_short_max, (unsigned)O.lap_long_max);
+	if (len > 2u * ST_SEAM_FRAMES + 64u) {
+		CHECK(O.arm_min >= ST_SEAM_FRAMES - 3u, "%s: a fade was armed with only %u "
+		      "frames to run", what, (unsigned)O.arm_min);
+	}
+	CHECK(O.jump_slack_max <= 1u, "%s: a jump was taken with %u fade frames still to run",
+	      what, (unsigned)O.jump_slack_max);
+	CHECK(master() >= start && master() < start + len, "%s: master at %u is outside the "
+	      "loop", what, (unsigned)master());
+	if (pin) {
+		/* The first lap may wait on the pin itself being loaded (this
+		 * model requests it at the instant of engaging; the firmware
+		 * asks a full hold earlier). Every LATER lap must be free. */
+		const uint32_t later = (uint32_t)(O.stalled_blocks - stalled_lap1);
+
+		if (later > g_lap_stall_worst) {
+			g_lap_stall_worst = later;
+			g_lap_stall_laps = D.wraps;
+			g_lap_stall_half = half;
+		}
+		/* WHAT THIS BOUND IS AND IS NOT. Where the pinned stretch hands
+		 * back to the ring, the ring must have its first sector ready;
+		 * whether it does is a race between the tape and the storage,
+		 * and this model's storage (a flat 5.07 ms per read whatever its
+		 * length, 80% of each block) is not the device's. The TRANSPORT
+		 * claim is that a late sector there is a short COHERENT stall
+		 * that moves nothing -- checked by every invariant above. This
+		 * line only fails if the handoff costs more than two blocks a
+		 * lap, which no storage timing excuses. */
+		CHECK(later <= 2u * D.wraps, "%s: %u stalled blocks after the first lap over %u "
+		      "laps, loop pinned", what, (unsigned)later, (unsigned)D.wraps);
+	}
+	/* RELEASE: no seek, no jump back, the tape simply carries on. */
+	{
+		const uint32_t s0 = D.seeks, w0 = D.wraps + D.backstops;
+		const uint32_t p0 = master();
+		const uint64_t src0 = O.master_src;
+
+		loop_off();
+		step(60u);
+		CHECK(D.seeks == s0, "%s: releasing the loop seeked", what);
+		CHECK(D.wraps + D.backstops == w0, "%s: wrapped after release", what);
+		CHECK(master() == p0 + (uint32_t)(O.master_src - src0), "%s: release displaced "
+		      "the playhead", what);
+		check_invariants(what);
+		check_all_audible(what);
+	}
+}
+
+static void test_loops_at_every_rate(void)
+{
+	static const int halves[] = { -24, -13, -5, -1, 0, 1, 3, 4, 5 };
+	static const uint32_t lens[] = { 700u, 2400u, 6000u, 24000u, 96000u };
+	static const uint32_t starts[] = { 51000u, 51017u, 76500u, 102255u };
+	uint32_t h, l, s;
+
+	CASE("loops: every rate x short and long x aligned and unaligned starts, pinned");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		for (l = 0; l < sizeof(lens) / sizeof(lens[0]); l++) {
+			for (s = 0; s < sizeof(starts) / sizeof(starts[0]); s++) {
+				run_loop_case(halves[h], starts[s], lens[l], starts[s] + 300u,
+					      true, lens[l] > 20000u ? 4u : 12u);
+			}
+		}
+	}
+	printf("    pinned loops: worst post-first-lap stall %u blocks over %u laps (half=%d) -- "
+	       "storage-model dependent\n", (unsigned)g_lap_stall_worst,
+	       (unsigned)g_lap_stall_laps, g_lap_stall_half);
+	CASE("loops: engaged late (already past the loop end), and with no pin at all");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		run_loop_case(halves[h], 51017u, 2400u, 51017u + 9000u, true, 10u);
+		run_loop_case(halves[h], 51017u, 6000u, 51017u + 300u, false, 10u);
+		run_loop_case(halves[h], 76500u, 24000u, 76500u + 300u, false, 4u);
+	}
+}
+
+/* THE BOUNDARY IS THE AUTHORITY. The seam's countdown is an estimate made at
+ * the rate of the block it was armed in. Let the rate climb while fades are
+ * running and the transport reaches the loop end before the countdown does;
+ * it must wrap THERE, not sit on the boundary and then play past it. */
+static void test_loop_under_a_rising_rate(void)
+{
+	uint32_t pass, i;
+
+	CASE("a loop while the rate glides: the boundary, not the countdown, ends the lap");
+	for (pass = 0; pass < 2u; pass++) {
+		machine_init(900000u);
+		set_rate(ST_RS_ONE / 2u);
+		step(200u);
+		loop_on(master() + 800u, master() + 800u + (pass ? 1111u : 700u));
+		for (i = 0; i < 6000u; i++) {
+			/* a triangle between 0.5x and 1.15x at 3% of unity per
+			 * block -- as steep as an inertia brake or start gets */
+			const uint32_t ph = i % 44u;
+			const uint32_t up = (ph < 22u) ? ph : 44u - ph;
+
+			set_rate(ST_RS_ONE / 2u + up * 1966u);
+			C.at_rest = false;
+			step(1u);
+		}
+		check_invariants("gliding loop");
+		CHECK(D.wraps > 200u, "gliding loop: only %u wraps", (unsigned)D.wraps);
+		CHECK(O.lap_long_max == 0u, "gliding loop: a lap ran %u source frames past its "
+		      "length", (unsigned)O.lap_long_max);
+		/* A FALLING rate is the other side of the same estimate: the
+		 * countdown bottoms out a few frames before the boundary and
+		 * the jump is taken there, at zero gain. Bounded by the rate
+		 * step across one fade: 3% of 128 frames. */
+		CHECK(O.lap_short_max <= 5u, "gliding loop: a lap was cut %u frames short",
+		      (unsigned)O.lap_short_max);
+		CHECK(D.backstops == 0u, "gliding loop: %u un-seamed wraps",
+		      (unsigned)D.backstops);
+	}
+}
+
+static void test_loop_resize(void)
+{
+	static const int halves[] = { -7, 0, 3, 5 };
+	uint32_t h, i;
+
+	CASE("repeated loop resizing at pitch, then release");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		const uint32_t lo = 61200u;
+		uint32_t len = 24000u, seeks0, wraps0;
+		char what[48];
+
+		machine_init(900000u);
+		set_rate(rate_for_half(halves[h]));
+		step(260u);
+		loop_on(lo, lo + len);
+		for (i = 0; i < 40u; i++) {
+			step(90u + i * 7u);
+			seeks0 = D.seeks;
+			wraps0 = D.wraps + D.backstops;
+			len = (i & 1u) ? len * 2u : len / 2u;
+			if (len < 1500u) {
+				len = 12000u;
+			}
+			loop_on(lo, lo + len);
+			step(1u);
+			if (D.wraps + D.backstops == wraps0) {
+				CHECK(D.seeks == seeks0, "resize seeked without wrapping");
+			}
+		}
+		snprintf(what, sizeof(what), "resize half=%d", halves[h]);
+		check_invariants(what);
+		loop_off();
+		step(100u);
+		check_invariants(what);
+		check_all_audible(what);
+	}
+}
+
+static void test_reverse(void)
+{
+	static const int halves[] = { -7, 0, 3, 5 };
+	uint32_t h;
+
+	CASE("reverse: independent, parks at the start, rejoins the master, inside loops too");
+	for (h = 0; h < sizeof(halves) / sizeof(halves[0]); h++) {
+		char what[48];
+		uint32_t p_rev, guard;
+
+		snprintf(what, sizeof(what), "reverse half=%d", halves[h]);
+		machine_init(900000u);
+		set_rate(rate_for_half(halves[h]));
+		step(300u);
+
+		/* engage on stem 2: it runs backwards, the others stay one tape */
+		C.reverse_req = 3u;
+		step(1u);
+		p_rev = S[2].song_frame;
+		step(120u);
+		CHECK(S[2].reverse && S[2].song_frame < p_rev, "%s: stem 2 did not run backwards",
+		      what);
+		CHECK(S[0].song_frame == S[1].song_frame && S[1].song_frame == S[3].song_frame,
+		      "%s: the forward stems separated", what);
+		check_invariants(what);
+
+		/* switch to stem 0 (the master!): 2 rejoins first, then 0 reverses */
+		C.reverse_req = 1u;
+		step(1u);
+		CHECK(!S[2].reverse && S[0].reverse, "%s: switch did not take", what);
+		CHECK(TRANSPORT == 1u, "%s: the master did not move to the lowest forward stem",
+		      what);
+		CHECK(S[2].song_frame == master(), "%s: the outgoing stem rejoined %u, master %u",
+		      what, (unsigned)S[2].song_frame, (unsigned)master());
+		step(80u);
+		check_invariants(what);
+
+		/* release */
+		C.reverse_req = 1u;
+		step(1u);
+		CHECK(!S[0].reverse && TRANSPORT == 0u, "%s: release did not take", what);
+		CHECK(S[0].song_frame == S[1].song_frame, "%s: the released stem is at %u, master "
+		      "%u", what, (unsigned)S[0].song_frame, (unsigned)S[1].song_frame);
+		{
+			const uint32_t indep0 = O.h_indep;
+
+			step(200u);
+			CHECK(O.h_indep - indep0 <= 2u, "%s: the shared lane did not re-engage "
+			      "after the release (%u per-lane runs in 200 blocks)", what,
+			      (unsigned)(O.h_indep - indep0));
+		}
+		check_invariants(what);
+		check_all_audible(what);
+
+		/* inside a pitched loop */
+		loop_on(master() + 2000u, master() + 2000u + 12000u);
+		guard = 0u;
+		while (D.wraps < 2u && guard++ < 20000u) {
+			step(1u);
+		}
+		C.reverse_req = 2u;
+		guard = 0u;
+		while (D.rev_wraps < 2u && guard++ < 40000u) {
+			step(1u);
+		}
+		CHECK(D.rev_wraps >= 2u, "%s: the reversed stem never wrapped inside the loop",
+		      what);
+		CHECK(S[1].song_frame >= C.lp_lo && S[1].song_frame < C.lp_hi,
+		      "%s: reversed stem at %u left the loop", what, (unsigned)S[1].song_frame);
+		check_invariants(what);
+		C.reverse_req = 2u;
+		step(1u);
+		CHECK(S[1].song_frame == master() && master() >= C.lp_lo && master() < C.lp_hi,
+		      "%s: release inside the loop did not rejoin the loop master", what);
+		step(300u);
+		check_invariants(what);
+		check_all_audible(what);
+		loop_off();
+
+		/* run a reversed stem off the front of the song: parked, silent, safe */
+		machine_init(900000u);
+		set_rate(rate_for_half(halves[h]));
+		step(40u);
+		C.reverse_req = 4u;
+		step(400u);
+		CHECK(S[3].state == ST_STREAM_START_OF_SONG && S[3].song_frame == 0u,
+		      "%s: reversed stem did not park at the start", what);
+		CHECK(O.runs_max <= 16u, "%s: a parked head pinned the run length (%u runs)", what,
+		      (unsigned)O.runs_max);
+		C.reverse_req = 4u;
+		step(60u);
+		CHECK(!S[3].reverse && S[3].song_frame == master(), "%s: parked stem did not "
+		      "rejoin the master", what);
+		check_invariants(what);
+		check_all_audible(what);
+	}
+}
+
+/* ROOT CAUSE D, CONSTRUCTED. One stem seeks ALONE to a sector that maps to
+ * the very slot it still holds, while the other three stay resident. With a
+ * release only when all four miss, the producer may never fill that slot. */
+static void test_lone_seek_onto_held_slot(void)
+{
+	uint32_t delta;
+
+	CASE("a stem that seeks alone onto the slot it still holds is refilled");
+	for (delta = SLOTS; delta <= 4u * SLOTS; delta += SLOTS) {
+		uint32_t guard = 0u;
+		char what[48];
+
+		machine_init(900000u);
+		step(200u);
+		/* reverse stem 1 for exactly `delta`/2 sectors of travel each way,
+		 * so the master is `delta` sectors ahead of it at release */
+		C.reverse_req = 2u;
+		step(1u);
+		while (st_stream_required_sector(&S[0]) - st_stream_required_sector(&S[1]) <
+		       delta && guard++ < 4000u) {
+			step(1u);
+		}
+		while ((st_stream_required_sector(&S[0]) - st_stream_required_sector(&S[1])) %
+		       SLOTS != 0u && guard++ < 4000u) {
+			step(1u);
+		}
+		C.reverse_req = 2u;
+		step(60u);
+		snprintf(what, sizeof(what), "lone seek delta=%u", (unsigned)delta);
+		CHECK(O.silent_blocks_now[1] == 0u && POL.stall_blocks == 0u && !POL.degraded,
+		      "%s: stem 1 was never refilled (stall %u, degraded %d)", what,
+		      (unsigned)POL.stall_blocks, (int)POL.degraded);
+		CHECK(D.stall_max <= ST_XPORT_STALL_PATIENCE_BLOCKS, "%s: stalled %u blocks", what,
+		      (unsigned)D.stall_max);
+		check_invariants(what);
+		check_all_audible(what);
+	}
+}
+
+static void test_asymmetric_starvation(void)
+{
+	uint32_t k;
+
+	CASE("one stem late for a moment: a short coherent stall, everyone re-enters together");
+	for (k = 0; k < NS; k++) {
+		char what[48];
+
+		machine_init(900000u);
+		set_rate(rate_for_half(4));
+		step(300u);
+		/* two worst-case reads back to back on this stem: late, well
+		 * inside patience */
+		ST.read_us[k] = ST_LAT_READ_WORST_US;
+		step(12u);
+		ST.read_us[k] = ST_LAT_READ_TYP_US;
+		step(400u);
+		snprintf(what, sizeof(what), "late stem %u", (unsigned)k);
+		check_invariants(what);
+		CHECK(D.degraded_runs == 0u, "%s: a transient miss went degraded (%u runs) "
+		      "instead of a coherent stall", what, (unsigned)D.degraded_runs);
+		CHECK(D.stall_max <= ST_XPORT_STALL_PATIENCE_BLOCKS, "%s: stalled %u blocks", what,
+		      (unsigned)D.stall_max);
+		check_all_audible(what);
+	}
+
+	CASE("one stem's storage dead for 600 ms: the other three play on, it returns in place");
+	for (k = 0; k < NS; k++) {
+		char what[48];
+		uint64_t aud_other0, aud_k0;
+		uint32_t indep0;
+		const uint32_t other = (k + 1u) & 3u;
+
+		machine_init(900000u);
+		set_rate(rate_for_half(3));
+		step(300u);
+		ST.blackout_us[k] = 600000;
+		step(30u);                 /* let the ring drain and patience run out */
+		aud_other0 = O.audible[other];
+		aud_k0 = O.audible[k];
+		indep0 = O.h_indep;
+		step(60u);
+		snprintf(what, sizeof(what), "dead stem %u", (unsigned)k);
+		CHECK(O.audible[other] > aud_other0 + 10000u, "%s: the healthy stems did not keep "
+		      "playing (+%llu frames)", what,
+		      (unsigned long long)(O.audible[other] - aud_other0));
+		CHECK(O.audible[k] == aud_k0, "%s: the dead stem sounded", what);
+		CHECK(D.stall_max <= ST_XPORT_STALL_PATIENCE_BLOCKS, "%s: the mix was held %u "
+		      "blocks (patience is %u)", what, (unsigned)D.stall_max,
+		      (unsigned)ST_XPORT_STALL_PATIENCE_BLOCKS);
+		CHECK(O.h_indep - indep0 <= 2u, "%s: a silent stem knocked the others off the "
+		      "shared lane (%u per-lane runs in 60 blocks)", what,
+		      (unsigned)(O.h_indep - indep0));
+		step(200u);                /* storage comes back */
+		check_invariants(what);
+		check_all_audible(what);
+		CHECK(O.silent_blocks_now[k] == 0u, "%s: still silent after recovery", what);
+		CHECK(S[k].song_frame == master(), "%s: recovered stem is not at the master", what);
+	}
+
+	CASE("every stem starved at once: a stall that moves nothing, then a clean restart");
+	{
+		uint32_t p0;
+		uint64_t src0;
+
+		machine_init(900000u);
+		set_rate(rate_for_half(5));
+		step(300u);
+		for (k = 0; k < NS; k++) {
+			ST.blackout_us[k] = 200000;
+		}
+		step(20u);
+		p0 = master();
+		src0 = O.master_src;
+		step(10u);
+		CHECK(master() == p0 && O.master_src == src0, "a total stall moved the tape");
+		for (k = 0; k < NS; k++) {
+			CHECK(S[k].song_frame == p0, "stem %u moved during a total stall",
+			      (unsigned)k);
+		}
+		step(300u);
+		check_invariants("total starvation");
+		check_all_audible("total starvation");
+	}
+}
+
+/* ROOT CAUSE G, CONSTRUCTED: a head turns round and re-enters the sector
+ * behind it while the producer is rewriting that very slot. */
+static void test_reentry_during_refill(void)
+{
+	uint32_t off;
+
+	CASE("re-entering a sector whose slot is being refilled never decodes that buffer");
+	for (off = 1u; off < 200u; off += 13u) {
+		uint32_t guard = 0u;
+
+		machine_init(900000u);
+		ST.read_us[2] = 3u * ST_LAT_READ_WORST_US;     /* long reads: a wide window */
+		step(300u);
+		while ((master() % FPS) > off + 256u && guard++ < 50u) {
+			step(1u);
+		}
+		while ((master() % FPS) < off && guard++ < 50u) {
+			step(1u);
+		}
+		C.reverse_req = 3u;
+		step(60u);
+		C.reverse_req = 3u;
+		step(120u);
+		CHECK(O.ring_violations == 0u && O.sample_bad == 0u, "off=%u: decoded a buffer "
+		      "mid-rewrite (%u runs, %u bad samples)", (unsigned)off,
+		      (unsigned)O.ring_violations, (unsigned)O.sample_bad);
+		check_invariants("re-entry");
+	}
+}
+
+static void test_soak(void)
+{
+	uint32_t seed = 0xC0FFEEu, i, k;
+	uint32_t ops = 0u;
+
+	CASE("soak: random pitch, loops, resizes, reverse, switches and storage faults");
+	machine_init(40000000u);
+	for (i = 0; i < 60000u; i++) {
+		uint32_t r;
+
+		seed = seed * 1664525u + 1013904223u;
+		r = (seed >> 9) % 1000u;
+		if (r < 60u) {
+			set_rate(rate_for_half(ST_PITCH_MIN_HALF +
+					       (int)((seed >> 3) %
+						     (uint32_t)(ST_PITCH_MAX_HALF -
+								ST_PITCH_MIN_HALF + 1))));
+			ops++;
+		} else if (r < 90u && !C.loop_active) {
+			const uint32_t lo = master() + (seed >> 5) % 4000u;
+			const uint32_t len = 900u + (seed >> 7) % 60000u;
+
+			if (lo + len + 100000u < SONG_FRAMES) {
+				loop_on(lo, lo + len);
+				ops++;
+			}
+		} else if (r < 110u && C.loop_active) {
+			const uint32_t len = 900u + (seed >> 7) % 60000u;
+
+			loop_on(C.lp_lo, C.lp_lo + len);
+			ops++;
+		} else if (r < 135u && C.loop_active) {
+			loop_off();
+			ops++;
+		} else if (r < 175u) {
+			C.reverse_req = 1u + (seed >> 11) % NS;
+			ops++;
+		} else if (r < 185u) {
+			ST.blackout_us[(seed >> 13) % NS] = 20000 + (int64_t)((seed >> 4) % 300000u);
+			ops++;
+		} else if (r < 200u) {
+			/* a burst of worst-case reads on one stem, not a card that
+			 * is permanently three times too slow to play at all */
+			k = (seed >> 13) % NS;
+			ST.read_us[k] = ST_LAT_READ_WORST_US;
+			ST.slow_us[k] = 30000 + (int64_t)((seed >> 4) % 120000u);
+			ops++;
+		} else if (r < 205u) {
+			ST.pin_enabled = !ST.pin_enabled;
+		}
+		step(1u + (seed >> 24) % 9u);
+		if (S[TRANSPORT].state == ST_STREAM_END_OF_SONG) {
+			break;
+		}
+	}
+	check_invariants("soak");
+	CHECK(ops > 5000u, "soak did almost nothing (%u ops)", (unsigned)ops);
+	CHECK(D.stall_max <= 400u, "soak: one stall lasted %u blocks", (unsigned)D.stall_max);
+	/* settle: everything healthy, no reverse, no loop */
+	for (k = 0; k < NS; k++) {
+		ST.blackout_us[k] = 0;
+		ST.read_us[k] = ST_LAT_READ_TYP_US;
+		if (S[k].reverse) {
+			C.reverse_req = k + 1u;
+			step(2u);
+		}
+	}
+	loop_off();
+	set_rate(ST_RS_ONE);
+	step(400u);
+	check_invariants("soak, settled");
+	check_all_audible("soak, settled");
+	printf("    soak: %llu blocks, %u ops, %u wraps, %u backstops, %u rev wraps, %u seeks, "
+	       "%u reads (%u superseded), stalled %llu blocks (max %u), %u degraded runs\n",
+	       (unsigned long long)O.blocks, (unsigned)ops, (unsigned)D.wraps,
+	       (unsigned)D.backstops, (unsigned)D.rev_wraps, (unsigned)D.seeks, (unsigned)ST.reads,
+	       (unsigned)ST.stale, (unsigned long long)O.stalled_blocks, (unsigned)D.stall_max,
+	       (unsigned)D.degraded_runs);
+}
+
+static void test_storage_demand(void)
+{
+	static const int halves[] = { 0, 5 };
+	uint32_t h;
+
+	CASE("storage demand is what the tape consumed: no amplification in a pitched loop");
+	for (h = 0; h < 2u; h++) {
+		uint64_t groups, need;
+
+		machine_init(900000u);
+		ST.pin_enabled = false;                /* every wrap is a real seek */
+		set_rate(rate_for_half(halves[h]));
+		step(300u);
+		loop_on(master() + 3000u, master() + 3000u + 30000u);
+		step(4000u);
+		groups = O.master_src / FPS + 1u;
+		/* 4 stems, REFILL groups per read; each unpinned wrap may strand
+		 * one ring of read-ahead per stem */
+		need = (groups * NS) / REFILL + (uint64_t)(D.wraps + 1u) * NS * 3u;
+		CHECK(ST.reads <= need, "half=%d: %u reads for %llu groups of tape and %u wraps "
+		      "(budget %llu)", halves[h], (unsigned)ST.reads, (unsigned long long)groups,
+		      (unsigned)D.wraps, (unsigned long long)need);
+		CHECK(D.seeks == 4u * D.wraps, "half=%d: %u seeks for %u wraps", halves[h],
+		      (unsigned)D.seeks, (unsigned)D.wraps);
+		check_invariants("storage demand");
+		printf("    half=%d: %u reads, %u superseded, %u wraps, %u seeks, stalled %llu of "
+		       "%llu blocks\n", halves[h], (unsigned)ST.reads, (unsigned)ST.stale,
+		       (unsigned)D.wraps, (unsigned)D.seeks,
+		       (unsigned long long)O.stalled_blocks, (unsigned long long)O.blocks);
+	}
+}
+
+int main(void)
+{
+#ifdef TG_REJOIN_FRAC_ZERO
+	rejoin_frac_zero = true;
+#endif
+	test_converge_repairs_and_counts();
+	test_ordinary_playback();
+	test_every_pitch();
+	test_pitch_changes_and_return();
+	test_loops_at_every_rate();
+	test_loop_under_a_rising_rate();
+	test_loop_resize();
+	test_reverse();
+	test_lone_seek_onto_held_slot();
+	test_asymmetric_starvation();
+	test_reentry_during_refill();
+	test_storage_demand();
+	test_soak();
+
+	printf("\n");
+	if (g_failures != 0) {
+		printf("TRANSPORT GATE FAILED (%d cases, %d checks, %d failures)\n", g_cases,
+		       g_checks, g_failures);
+		return 1;
+	}
+	printf("TRANSPORT GATE PASSED (%d cases, %d checks, 0 failures)\n", g_cases, g_checks);
+	printf("most render runs in any one block, all cases: %u\n", (unsigned)g_runs_max_seen);
+	printf("NOTE: production transport, stream, mailbox and cursor code against a MODELLED "
+	       "streamer and tape.\n      It is not the device and proves nothing about what "
+	       "the device sounds like.\n");
+	return 0;
+}
