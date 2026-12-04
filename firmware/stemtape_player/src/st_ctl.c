@@ -121,11 +121,18 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 	out->track_mask &= (uint8_t)~in->track_consumed_mask;
 
 	/* ---- FUNCTION + DOUBLE-TAP TRACK: per-track reverse ---------------
-	 * The SAME published mask, one pass later, is what makes a press an
-	 * edge -- so this extends the arbitration that already exists rather
-	 * than decoding the rail a second time. Bits the FX overlay has
-	 * claimed are already gone from it, which is why an effect held on a
-	 * Track button cannot also toggle reverse.
+	 * Edges come from the settled ladder mask, one pass against the next.
+	 *
+	 * st70: FROM THE WHOLE MASK, NOT THE ONE THE MIXER SOLOS WITH. Until
+	 * st70 this read out->track_mask, from which the FX overlay's claimed
+	 * buttons have just been removed -- and with the overlay open it
+	 * claims every Track button. So in FX mode this detector never saw a
+	 * tap, reverse could not be engaged, released or switched there, and
+	 * FUNCTION + Track toggled an effect's latch instead (that latch is
+	 * the light that flashed). The overlay's claim is about SOLO: a held
+	 * effect must not solo its stem. It was never a reason to hide the
+	 * button from a FUNCTION gesture, which an effect press is not --
+	 * rev_fn_held below already requires FUNCTION for the whole press.
 	 *
 	 * ONE TRACK AT A TIME, physically: the ladder classifies a chord as a
 	 * chord, so two Track bits rising together is not two taps -- it is a
@@ -133,7 +140,7 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 	 * one track.
 	 */
 	{
-		const uint8_t trk = out->track_mask;
+		const uint8_t trk = st_ladder_mask(&c->ladder);
 		const uint8_t down_edges = (uint8_t)(trk & ~c->trk_prev);
 		const uint8_t up_edges   = (uint8_t)(c->trk_prev & ~trk);
 
@@ -193,6 +200,20 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 		 * here on a timer, so this needs no per-pass work at all -- and
 		 * a first tap left pending forever is harmless, because the
 		 * elapsed test is what rejects it. */
+		/* st70: THE SECOND TAP NEVER CAME. A pending first tap that has
+		 * outlived the double-tap window is a single FUNCTION + Track
+		 * tap, and is reported once. It used to be left pending for
+		 * ever, which was harmless while nothing wanted to know; the FX
+		 * overlay's latch now does. With fn_tap_resolves_on_release it
+		 * also resolves when FUNCTION is let go with the button up. */
+		if (c->rev_tap_trk >= 0 && trk == 0u &&
+		    ((in->now_ms - c->rev_tap_ms) > ST_CTL_REVERSE_DBLTAP_MS ||
+		     (in->fn_tap_resolves_on_release && !in->function_down))) {
+			out->fn_tap       = true;
+			out->fn_tap_track = (uint8_t)c->rev_tap_trk;
+			c->rev_tap_trk    = -1;
+		}
+
 		c->trk_prev = trk;
 	}
 

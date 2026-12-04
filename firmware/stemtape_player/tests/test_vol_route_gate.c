@@ -12,11 +12,13 @@
  *     st_loop.c        the loop engine it drives
  *     st_ladder.c      the PLAY/Track rail decode
  *
- *   TRANSCRIBED from main.c's control pass (pinned by the wiring check, J-6):
- *     the ORDER: decode -> st_vol_route_overlay_in -> st_fx_ctl_service ->
- *     consumption -> st_vol_route_loop_tap -> st_ctl_service ->
- *     st_vol_route_master; and the pitch rocker's fresh-click test, which reads
- *     the route's vcommit/vbefore.
+ *     st_ctl_pass.h    THE CONTROL PASS -- the function main.c's loop calls
+ *                      (st70; until then this file transcribed its order)
+ *
+ *   TRANSCRIBED from main.c, after the pass returns (pinned by the wiring
+ *   check, J-6): st_vol_route_master on the reading the pass hands back, and
+ *   the pitch rocker's fresh-click test, which reads the route's
+ *   vcommit/vbefore.
  *
  *   MODELLED: the ADC. A press or release is a sequence of one reading per
  *   8 ms control pass, and the sequences here put one or two readings of an
@@ -36,6 +38,7 @@
 #include <string.h>
 
 #include "st_ctl.h"
+#include "st_ctl_pass.h"
 #include "st_fx_ctl.h"
 #include "st_loop.h"
 #include "st_vol_ladder.h"
@@ -81,6 +84,7 @@ typedef struct {
 	st_fx_out_t    fxo;
 	st_ctl_t       ctl;
 	st_ctl_out_t   co;
+	st_ladder_t    fxlad;        /* the overlay's own ladder */
 	uint32_t       now;
 	uint32_t       frame;
 	int            ain1;         /* the AIN1 reading this pass */
@@ -100,6 +104,7 @@ static void rig_init(rig_t *r)
 	memset(r, 0, sizeof(*r));
 	st_vol_route_reset(&r->vr);
 	st_ctl_reset(&r->ctl);
+	st_ladder_reset(&r->fxlad);
 	r->frame = 1000000u;
 	r->ain1 = A_IDLE;
 	r->ain0 = T_IDLE;
@@ -108,48 +113,27 @@ static void rig_init(rig_t *r)
 /* ONE control pass, in main.c's order. */
 static void pass(rig_t *r)
 {
-	enum vol_btn st_vraw = st_vol_decode(r->ain1);
+	const st_ctl_pass_t p = {
+		.fx_ladder = &r->fxlad, .vol = &r->vr, .fx = &r->fx, .fxo = &r->fxo,
+		.ctl = &r->ctl, .co = &r->co,
+	};
 	const int st_vol_raw = r->ain1;
-	enum vol_btn st_vdeb;
-	st_fx_in_t fi;
-	st_ctl_in_t ci;
-	int tap, step;
+	st_ctl_pass_in_t pi;
+	enum vol_btn st_vraw;
+	int step;
 
-#ifdef VR_RAW_TO_OVERLAY
-	st_vdeb = st_vraw;
-	(void)st_vol_route_overlay_in(&r->vr, st_vraw, r->co.vol_owned);
-#else
-	st_vdeb = st_vol_route_overlay_in(&r->vr, st_vraw, r->co.vol_owned);
-#endif
-	memset(&fi, 0, sizeof(fi));
-	{
-		const bool chord = (st_vdeb == VOL_BOTH);
-
-		fi.vol_minus_down = chord || (st_vdeb == VOL_DOWN);
-		fi.vol_plus_down  = chord || (st_vdeb == VOL_UP);
-	}
-	fi.function_down = r->fn;
-	fi.track_down    = 0u;
-	fi.now_ms        = r->now;
-	st_fx_ctl_service(&r->fx, &fi, &r->fxo);
-	if (r->fxo.vol_minus_consumed || r->fxo.vol_plus_consumed) {
-		st_vraw = VOL_NONE;
-	}
-	tap = st_vol_route_loop_tap(&r->vr, r->fxo.vol_minus_fire, r->fxo.vol_plus_fire,
-				    r->co.vol_owned);
-
-	memset(&ci, 0, sizeof(ci));
-	ci.ladder_raw      = r->ain0;
-	ci.vol_dir         = (st_vraw == VOL_DOWN) ? -1 : (st_vraw == VOL_UP) ? 1 : 0;
-	ci.vol_tap_dir     = (int8_t)tap;
-	ci.function_down   = r->fn;
-	ci.stem_song       = true;
-	ci.playing         = true;
-	ci.song_frame      = r->frame;
-	ci.song_frames     = SONG;
-	ci.frames_per_beat = FPB;
-	ci.now_ms          = r->now;
-	st_ctl_service(&r->ctl, &ci, &r->co);
+	st_ctl_pass_ladder(&p, r->ain0);
+	memset(&pi, 0, sizeof(pi));
+	pi.trk_raw         = r->ain0;
+	pi.vraw            = st_vol_decode(st_vol_raw);
+	pi.function_down   = r->fn;
+	pi.now_ms          = r->now;
+	pi.stem_song       = true;
+	pi.playing         = true;
+	pi.song_frame      = r->frame;
+	pi.song_frames     = SONG;
+	pi.frames_per_beat = FPB;
+	st_vraw = st_ctl_pass_route(&p, &pi);
 	if (r->co.loop_resize) {
 		r->resizes++;
 	}

@@ -103,6 +103,13 @@ typedef struct {
 	 * reading as always, and the loop works with an effect held. */
 	uint8_t  track_consumed_mask;
 
+	/* st70. A FUNCTION + single Track tap resolves (see fn_tap below) the
+	 * moment FUNCTION is released, instead of waiting out the double-tap
+	 * window. Set while the FX overlay is open, where that tap is a latch
+	 * and a player lifting FUNCTION means "now". Clear, a first tap stays
+	 * pending across a FUNCTION release exactly as it always has. */
+	bool     fn_tap_resolves_on_release;
+
 	/* VOLUME, decoded to a direction from st_vol_decode() (see
 	 * src/st_vol_ladder.h): -1 = Volume -, 0 = none, +1 = Volume +.
 	 * The two-button chord is VOL_BOTH and maps to 0 here -- it belongs
@@ -166,6 +173,21 @@ typedef struct {
 	 * is exactly how a UI and an engine come to disagree. */
 	bool     reverse_toggle;
 	uint8_t  reverse_track;    /* 0..3, meaningful only when reverse_toggle */
+
+	/* ---- st70: FUNCTION + ONE Track tap, as a one-shot ----------------
+	 * The same detector that recognises the double tap reports the case
+	 * where the second tap never came: a FUNCTION-held tap of track
+	 * `fn_tap_track` whose double-tap window ran out (or, with
+	 * fn_tap_resolves_on_release, whose FUNCTION was let go).
+	 *
+	 * ONE DETECTOR, TWO OUTCOMES, never both. FUNCTION + Track is the FX
+	 * overlay's latch and FUNCTION + double-tap Track is reverse; before
+	 * st70 each was decided by its own code looking at its own copy of the
+	 * rail, and the overlay hid its buttons from this one. Deciding both
+	 * here is what makes "a double tap reverses, a single tap latches"
+	 * true by construction rather than by two timers agreeing. */
+	bool     fn_tap;
+	uint8_t  fn_tap_track;     /* 0..3, meaningful only when fn_tap */
 
 	/* ---- what main.c must NOT also act on ----------------------------- */
 	bool     function_consumed;/* this FUNCTION press belongs to the loop */

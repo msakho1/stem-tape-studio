@@ -4,7 +4,7 @@ stemtape_player_vol_route_mutations.py -- prove tests/test_vol_route_gate.c goes
 red when the volume routing is broken, one way at a time (st68).
 
 Each mutation edits PRODUCTION SOURCE (src/st_vol_route.h or src/st_ctl.c) --
-except VR-1, a compile-time switch for the one line that lives in main.c, which
+including VR-1, which since st70 mutates the shared control pass (st_ctl_pass.h), which
 the wiring check (J-6) pins -- and re-introduces one part of what made master
 volume drop on hardware in st67. Every mutant must COMPILE and fail for a
 behavioural reason; one that does not build proves nothing and is a hole.
@@ -22,11 +22,14 @@ SRC = "firmware/stemtape_player/src"
 GATE = "firmware/stemtape_player/tests/test_vol_route_gate.c"
 DEPS = [f"{SRC}/st_fx_ctl.c", f"{SRC}/st_ctl.c", f"{SRC}/st_loop.c", f"{SRC}/st_ladder.c"]
 VR = f"{SRC}/st_vol_route.h"
+PASS = f"{SRC}/st_ctl_pass.h"
 CTL = f"{SRC}/st_ctl.c"
 
 MUTATIONS = [
-    ("VR-1 the FX overlay is fed the raw rail again (st67)", None, "", "",
-     ["-DVR_RAW_TO_OVERLAY"],
+    ("VR-1 the FX overlay is fed the raw rail again (st67)", PASS,
+     "\tconst enum vol_btn st_vdeb = st_vol_route_overlay_in(p->vol, st_vraw, loop_owns);\n",
+     "\t(void)st_vol_route_overlay_in(p->vol, st_vraw, loop_owns);\n"
+     "\tconst enum vol_btn st_vdeb = st_vraw;\n", [],
      "One reading of the rail sweeping through the Vol- band on a rocker-up or "
      "Vol+ edge is a Vol- tap to the overlay, and a master-volume step down."),
 

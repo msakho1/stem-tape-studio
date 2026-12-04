@@ -25,6 +25,8 @@ DEPS = [f"{SRC}/st_fx_ctl.c", f"{SRC}/st_ctl.c", f"{SRC}/st_loop.c", f"{SRC}/st_
         f"{SRC}/st_led_mvp.c", f"{SRC}/st_beat_phase.c"]
 FXC = f"{SRC}/st_fx_ctl.c"
 LED = f"{SRC}/st_led_mvp.c"
+PASS = f"{SRC}/st_ctl_pass.h"
+CTL = f"{SRC}/st_ctl.c"
 
 MUTATIONS = [
     ("FC-1 the target walk ignores the loop's claim on Volume (st68)", FXC,
@@ -60,8 +62,8 @@ MUTATIONS = [
      "A held Vol+ walks the parameter past its last defined position."),
 
     ("FC-7 the parameter gesture works with the overlay closed", FXC,
-     "\tconst uint8_t held = s->open ? s->prev_track : 0u;\n",
-     "\tconst uint8_t held = s->prev_track;\n", [],
+     "\tconst uint8_t held = s->open ? (uint8_t)(s->prev_track & ~s->fn_press) : 0u;\n",
+     "\tconst uint8_t held = (uint8_t)(s->prev_track & ~s->fn_press);\n", [],
      "A solo held with a Volume press, overlay closed, moves a parameter "
      "instead of master volume."),
 
@@ -70,12 +72,12 @@ MUTATIONS = [
      "A press held for one second steps the parameter 8 times rather than "
      "5 to 7."),
 
-    ("FC-9 main.c does not tell the overlay the loop owns Volume", None, "", "",
-     ["-DFXC_NO_LOOP_OWNS"],
+    ("FC-9 the pass does not tell the overlay the loop owns Volume", PASS,
+     "\tfi.loop_owns_volume = loop_owns;\n", "", [],
      "FC-1 and FC-5 together, from the wiring side."),
 
-    ("FC-10 main.c does not tell the overlay PLAY hides the Track rail", None, "", "",
-     ["-DFXC_NO_HIDDEN"],
+    ("FC-10 the pass does not tell the overlay PLAY hides the Track rail", PASS,
+     "\tfi.track_hidden     = st_ladder_play(p->fx_ladder);\n", "", [],
      "FC-2, from the wiring side."),
 
     ("FC-11 an effect held does not claim its Track button", FXC,

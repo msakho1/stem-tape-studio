@@ -126,6 +126,19 @@ typedef struct {
 	 * and PLAY or FUNCTION is down). Volume presses are the loop's resize
 	 * for as long as this is true, and the overlay stands aside. */
 	bool     loop_owns_volume;
+	/* st70. THE DISPATCHER'S VERDICT ON A FUNCTION + TRACK TAP: bit k set on
+	 * the one pass a single FUNCTION-held tap of Track (k+1) resolved (no
+	 * second tap came), else 0. This is the latch gesture. The overlay no
+	 * longer decides it from the button edge, because the same press may be
+	 * the first half of FUNCTION + double-tap, which is reverse -- and only
+	 * one detector can know which (st_ctl.h, fn_tap). */
+	uint8_t  fn_tap_mask;
+	/* st70. The pitch rocker, debounced, from the same rail reading as the
+	 * Volume buttons. With FUNCTION held and the overlay open in STEM scope
+	 * it walks the FX target -- the route to target selection that is
+	 * still there while a loop owns FUNCTION + Volume. */
+	bool     rocker_up_down;
+	bool     rocker_down_down;
 	uint32_t now_ms;
 } st_fx_in_t;
 
@@ -149,7 +162,12 @@ typedef struct {
 	bool          vol_minus_consumed;
 	bool          vol_plus_consumed;
 	bool          function_consumed;
-	uint8_t       track_consumed;   /* bit k = Track (k+1) claimed */
+	uint8_t       track_consumed;   /* bit k = Track (k+1) claimed: it must
+					 * not solo. (It is still visible to the
+					 * dispatcher's FUNCTION gestures.) */
+	/* st70. The rocker press belongs to the overlay (a target walk) and
+	 * must not also be a pitch step, for as long as it stays down. */
+	bool          rocker_consumed;
 
 	/* Ordinary volume actions the overlay has decided NOT to claim. Each is
 	 * true for exactly one pass, on the frame the chord window ruled the
@@ -200,6 +218,11 @@ typedef struct {
 	bool          prev_plus;
 	bool          prev_function;
 	uint8_t       prev_track;      /* the EFFECTIVE mask: held through PLAY */
+	uint8_t       fn_press;        /* presses that began under FUNCTION: not
+					* momentary effects (st70) */
+	bool          prev_rocker_up;
+	bool          prev_rocker_down;
+	bool          rocker_hold;     /* this rocker press is a target walk */
 
 	/* st69: parameters */
 	uint8_t       macro[ST_FX_COUNT];

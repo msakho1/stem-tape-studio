@@ -152,6 +152,7 @@ Usage: stemtape_player_stem_playback_wiring_check.py <main.c> <out-report.md>
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -279,7 +280,11 @@ REQUIRED_CALLS = {
         # Requiring the CALL is what stops any of it regressing to an inline
         # re-implementation, or to decode_tracks()' single identity, which
         # cannot express "two pressed" at all.
-        "st_ctl_service",
+        #
+        # st70: the call is made by st_ctl_pass_route() (src/st_ctl_pass.h),
+        # the one control pass main.c and the composition gates share.
+        # Sections J-6 and K-1 check that header makes it, and in what order.
+        "st_ctl_pass_route",
         # ...and its result must actually be applied to the device.
         "stem_ctl_apply",
         # COLD BOOT. The one-bar default and every gesture edge are reset
@@ -445,7 +450,7 @@ REQUIRED_SUBSTRINGS = {
         # ONE SAMPLE PER PASS, fed to the ONE classifier. The dispatcher must
         # be given the pass's own ladder reading, and the inherited decode
         # must be given that same reading -- never a second conversion.
-        "ci.ladder_raw     = st_trk_raw",
+        "pi.trk_raw        = st_trk_raw",
         "int trk_raw = st_trk_raw",
         # THE INHERITED DECODE IS BLIND IN STEM MODE. With a stem song
         # selected it is handed TRK_NONE, so no classic gesture -- including
@@ -869,7 +874,7 @@ def main() -> int:
         # get right and which remains necessary but not sufficient.
         after = "\n".join(clines[svc_i:])
         before = "\n".join(clines[loop_i:svc_i])
-        for later in ("st_ctl_service(&g_stem_ctl", "stem_ctl_apply()"):
+        for later in ("st_ctl_pass_route(&stem_pass", "stem_ctl_apply()"):
             if later in before:
                 report.append("- **MISSING/BAD**: `" + later + "` runs BEFORE the "
                                "escape hatch")
@@ -1558,31 +1563,50 @@ def main() -> int:
     #      a master-volume step down), and change master volume in exactly one
     #      place, from the route's verdict.
     main_code = code_only(substrings_in_function(lines, func_of_line, "main"))
+    # st70: the pass itself is src/st_ctl_pass.h, which main.c and the gates
+    # both include. The order is checked THERE, and main.c is checked for
+    # calling it -- once, with the real readings, before master volume.
+    pass_path = os.path.join(os.path.dirname(os.path.abspath(main_c_path)), "st_ctl_pass.h")
+    try:
+        pass_code = strip_c_comments(open(pass_path, errors="ignore").read())
+    except OSError:
+        pass_code = ""
     vr_order = ["st_vol_route_overlay_in(", "st_fx_ctl_service(", "st_vol_route_loop_tap(",
-                "st_ctl_service(", "st_vol_route_master("]
-    vr_pos = [main_code.find(n) for n in vr_order]
-    vr_ok = all(q >= 0 for q in vr_pos) and vr_pos == sorted(vr_pos)
+                "st_ctl_service("]
+    vr_pos = [pass_code.find(n) for n in vr_order]
+    n_route = len(re.findall(r"\bst_ctl_pass_route\(&stem_pass, &pi\)", main_code))
+    p_route = main_code.find("st_ctl_pass_route(")
+    p_master = main_code.find("st_vol_route_master(")
+    vr_ok = (all(q >= 0 for q in vr_pos) and vr_pos == sorted(vr_pos) and
+             n_route == 1 and 0 <= p_route < p_master and
+             re.search(r"st_vraw\s*=\s*st_ctl_pass_route\(", main_code) is not None and
+             re.search(r"pi\.vraw\s*=\s*st_vraw", main_code) is not None)
     fed_deb = (re.search(r"fi\.vol_minus_down\s*=\s*chord\s*\|\|\s*\(st_vdeb\s*==\s*VOL_DOWN\)",
-                         main_code) and
+                         pass_code) and
                re.search(r"fi\.vol_plus_down\s*=\s*chord\s*\|\|\s*\(st_vdeb\s*==\s*VOL_UP\)",
-                         main_code) and
-               re.search(r"bool\s+chord\s*=\s*\(st_vdeb\s*==\s*VOL_BOTH\)", main_code))
+                         pass_code) and
+               re.search(r"bool\s+chord\s*=\s*\(st_vdeb\s*==\s*VOL_BOTH\)", pass_code) and
+               re.search(r"st_vdeb\s*=\s*st_vol_route_overlay_in\(p->vol,\s*st_vraw,\s*loop_owns\)",
+                         pass_code))
     n_master = len(re.findall(r"\bg_master_vol_q8\s*=", main_code))
-    if vr_ok and fed_deb and n_master == 1 and "ci.vol_tap_dir" in main_code:
-        report.append("- present: the control pass routes every Volume-rail press "
+    tap_ok = re.search(r"ci\.vol_tap_dir\s*=\s*\(int8_t\)tap", pass_code) is not None
+    if vr_ok and fed_deb and n_master == 1 and tap_ok:
+        report.append("- present: the control pass (`st_ctl_pass.h`, called once from "
+                       "`main()` with the real readings) routes every Volume-rail press "
                        "through `st_vol_route.h` (overlay_in -> overlay -> loop_tap "
-                       "-> dispatcher -> master), feeds the overlay the debounced "
-                       "reading, hands a loop-owned tap to the dispatcher, and "
-                       "writes master volume in exactly one place")
+                       "-> dispatcher, then master in `main()`), feeds the overlay the "
+                       "debounced reading, hands a loop-owned tap to the dispatcher, and "
+                       "`main()` writes master volume in exactly one place")
     else:
         why = []
         if not vr_ok:
-            why.append("the route calls are missing or out of order")
+            why.append("the route calls are missing or out of order, or main() does "
+                       "not call st_ctl_pass_route() exactly once before master volume")
         if not fed_deb:
             why.append("the FX overlay is not fed the debounced reading")
         if n_master != 1:
             why.append("master volume is written in %d places (want 1)" % n_master)
-        if "ci.vol_tap_dir" not in main_code:
+        if not tap_ok:
             why.append("a loop-owned tap is not handed to the dispatcher")
         report.append("- **MISSING/BAD**: volume routing: " + "; ".join(why))
         fail = True
@@ -1632,28 +1656,49 @@ def main() -> int:
     # K-1. The control pass tells the overlay the two things st69 needs it
     #      to know, boots its parameters, and publishes them.
     k1 = {
+        "the overlay's own ladder is fed at the top of the loop":
+            "st_ctl_pass_ladder(&stem_pass, st_trk_raw)" in main_code,
         "the overlay's own ladder feeds its Track mask":
-            re.search(r"fi\.track_down\s*=\s*st_ladder_mask\(&fx_track_ladder\)", main_code),
+            re.search(r"fi\.track_down\s*=\s*st_ladder_mask\(p->fx_ladder\)", pass_code),
         "PLAY hiding the Track rail is reported (track_hidden)":
-            re.search(r"fi\.track_hidden\s*=\s*st_ladder_play\(&fx_track_ladder\)", main_code),
+            re.search(r"fi\.track_hidden\s*=\s*st_ladder_play\(p->fx_ladder\)", pass_code),
         "the loop's claim on Volume is reported (loop_owns_volume)":
-            re.search(r"fi\.loop_owns_volume\s*=\s*g_stem_ctl_out\.vol_owned", main_code),
+            re.search(r"fi\.loop_owns_volume\s*=\s*loop_owns", pass_code) and
+            re.search(r"loop_owns\s*=\s*p->co->vol_owned", pass_code),
+        "the dispatcher's FUNCTION-tap verdict reaches the overlay as its latch (st70)":
+            re.search(r"fi\.fn_tap_mask\s*=\s*fn_tap", pass_code) and
+            re.search(r"fn_tap\s*=\s*p->co->fn_tap", pass_code),
+        "the overlay's claim reaches the dispatcher as a mask":
+            re.search(r"ci\.track_consumed_mask\s*=\s*p->fxo->track_consumed", pass_code),
+        "a FUNCTION tap resolves on release while the overlay is open (st70)":
+            re.search(r"ci\.fn_tap_resolves_on_release\s*=\s*p->fxo->fx_open", pass_code),
+        "the rocker reaches the overlay, and a press it took is consumed (st70)":
+            re.search(r"fi\.rocker_up_down\s*=\s*\(st_vdeb\s*==\s*VOL_TEMPO_UP\)", pass_code) and
+            re.search(r"p->fxo->rocker_consumed", pass_code),
         "the parameters are published to the audio thread":
             re.search(r"s_fx_macro\[fxe\]\s*=\s*g_stem_fx_out\.macro\[fxe\]", main_code),
         "the overlay is reset at boot (its parameters are not all-zero)":
             "st_fx_ctl_reset(&g_stem_fx_ctl)" in main_code,
+        "main() hands the pass its own six instances":
+            all(n in main_code for n in (".fx_ladder = &fx_track_ladder", ".vol       = &s_vol_route",
+                                         ".fx        = &g_stem_fx_ctl", ".fxo       = &g_stem_fx_out",
+                                         ".ctl       = &g_stem_ctl", ".co        = &g_stem_ctl_out")),
     }
-    k1_order = (main_code.find("fi.loop_owns_volume") < main_code.find("st_fx_ctl_service(")
-                < main_code.find("s_fx_macro[fxe]") < main_code.find("st_ctl_service("))
+    k1_order = (0 <= pass_code.find("fi.loop_owns_volume") < pass_code.find("st_fx_ctl_service(")
+                < pass_code.find("st_ctl_service(") and
+                0 <= main_code.find("st_ctl_pass_route(") < main_code.find("s_fx_macro[fxe]")
+                < main_code.find("stem_ctl_apply()"))
     if all(k1.values()) and k1_order:
         report.append("- present: the control pass feeds the overlay its own Track "
-                       "ladder, `track_hidden` and `loop_owns_volume`, resets it at "
-                       "boot, and publishes the four parameters")
+                       "ladder, `track_hidden`, `loop_owns_volume`, the rocker and the "
+                       "dispatcher's FUNCTION-tap verdict; hands the dispatcher the "
+                       "overlay's claim as a mask; `main()` resets the overlay at boot "
+                       "and publishes the four parameters")
     else:
         why = [name for name, ok in k1.items() if not ok]
         if not k1_order:
             why.append("the inputs are not set before st_fx_ctl_service(), or the "
-                       "parameters are not published after it")
+                       "parameters are not published after the pass")
         report.append("- **MISSING/BAD**: FX control wiring: " + "; ".join(why))
         fail = True
 

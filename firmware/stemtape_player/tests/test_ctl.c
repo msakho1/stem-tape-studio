@@ -114,6 +114,12 @@ static uint8_t g_fx_claim;
  * fires rather than read afterwards. */
 static int     g_rev_seen;
 static uint8_t g_rev_track;
+/* st70: the single FUNCTION + Track tap, also a one-shot; and every Track bit
+ * that reached the mixer as a solo. */
+static int     g_fn_tap_seen;
+static uint8_t g_fn_tap_track;
+static uint8_t g_solo_seen;
+static bool    g_resolve_on_release;
 
 static void pass(rig_t *r, int raw, int8_t vol, bool fn)
 {
@@ -124,6 +130,7 @@ static void pass(rig_t *r, int raw, int8_t vol, bool fn)
 	memset(&in, 0, sizeof(in));
 	in.ladder_raw     = raw;
 	in.track_consumed_mask = g_fx_claim;
+	in.fn_tap_resolves_on_release = g_resolve_on_release;
 	in.vol_dir        = vol;
 	in.function_down  = fn;
 	in.stem_song      = true;
@@ -145,6 +152,11 @@ static void pass(rig_t *r, int raw, int8_t vol, bool fn)
 		g_rev_seen++;
 		g_rev_track = r->out.reverse_track;
 	}
+	if (r->out.fn_tap) {
+		g_fn_tap_seen++;
+		g_fn_tap_track = r->out.fn_tap_track;
+	}
+	g_solo_seen |= r->out.track_mask;
 
 	entered_this_pass = r->out.loop_enter;
 	exited_this_pass  = r->out.loop_exit;
@@ -915,15 +927,62 @@ static void case_reverse_gesture(void)
 	      "35. FUNCTION let go before the button is released does not complete the gesture -- the "
 	      "press must be modified END TO END");
 
-	/* ---- 7. a Track claimed by the FX overlay cannot toggle reverse --- */
-	g_rev_seen = 0;
+	/* ---- 7. a Track the FX overlay claims still reverses (st70) --------
+	 * Until st70 this case asserted the OPPOSITE -- "while the FX overlay
+	 * owns a Track button it is an effect, not a reverse toggle" -- and so
+	 * held the hardware defect in place as a requirement: with the overlay
+	 * open it owns all four, and reverse was unreachable in FX mode. The
+	 * claim is about solo, and that half is still asserted. */
+	int i;
+
+	g_rev_seen = 0; g_rev_track = 0xFF; g_solo_seen = 0u; g_fn_tap_seen = 0;
 	rig_init(&r, 0u);
-	g_fx_claim = 1u << 2;
+	g_fx_claim = 0xFu;
 	trk_press(&r, 2, true, 4, 4);
 	trk_press(&r, 2, true, 4, 4);
+	CHECK(g_rev_seen == 1 && g_rev_track == 2u,
+	      "36. FUNCTION + double-tap reverses a Track the FX overlay has claimed");
+	CHECK(g_solo_seen == 0u,
+	      "37. and that claimed Track never reached the mixer as a solo (0x%x)", g_solo_seen);
+	CHECK(g_fn_tap_seen == 0,
+	      "38. a double tap is NOT also reported as a single FUNCTION tap (%d)", g_fn_tap_seen);
 	g_fx_claim = 0u;
+
+	/* ---- 8. FUNCTION + ONE tap is reported once, when the window is out */
+	g_rev_seen = 0; g_fn_tap_seen = 0; g_fn_tap_track = 0xFF;
+	rig_init(&r, 0u);
+	trk_press(&r, 1, true, 4, 4);
+	CHECK(g_fn_tap_seen == 0, "39. nothing is reported while a second tap could still come");
+	for (i = 0; i < 70; i++) {
+		pass(&r, RAW_IDLE, 0, true);        /* 560 ms, FUNCTION still held */
+	}
+	CHECK(g_fn_tap_seen == 1 && g_fn_tap_track == 1u && g_rev_seen == 0,
+	      "40. after the double-tap window: one single-tap report for that track, no reverse "
+	      "(taps=%d revs=%d)", g_fn_tap_seen, g_rev_seen);
+	trk_press(&r, 1, true, 4, 4);
 	CHECK(g_rev_seen == 0,
-	      "36. while the FX overlay owns a Track button it is an effect, not a reverse toggle");
+	      "41. a tap after a RESOLVED single tap starts a new gesture, it does not complete "
+	      "a double");
+
+	/* ---- 9. ...or at once when FUNCTION is let go, if asked to --------- */
+	g_rev_seen = 0; g_fn_tap_seen = 0;
+	rig_init(&r, 0u);
+	trk_press(&r, 3, true, 4, 4);
+	for (i = 0; i < 4; i++) {
+		pass(&r, RAW_IDLE, 0, false);
+	}
+	CHECK(g_fn_tap_seen == 0,
+	      "42. by default a first tap stays pending across a FUNCTION release, as it always has");
+	rig_init(&r, 0u);
+	g_resolve_on_release = true;
+	trk_press(&r, 3, true, 4, 4);
+	for (i = 0; i < 4; i++) {
+		pass(&r, RAW_IDLE, 0, false);
+	}
+	g_resolve_on_release = false;
+	CHECK(g_fn_tap_seen == 1 && g_fn_tap_track == 3u,
+	      "43. with fn_tap_resolves_on_release, letting FUNCTION go reports the single tap "
+	      "at once (%d)", g_fn_tap_seen);
 
 	(void)rev_count;
 }

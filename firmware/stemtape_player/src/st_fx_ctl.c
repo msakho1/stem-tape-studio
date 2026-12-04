@@ -178,14 +178,56 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 }
 
 /*
- * TARGET WALKING. FUNCTION + one Volume, STEM scope only. Fires on the press
- * once the chord window has ruled out a two-volume chord, so it can never be
- * confused with overlay entry. One deliberate press = exactly one stem; there
- * is no repeat, because the contract defines no repeat timing for it.
+ * TARGET WALKING, STEM scope only. FUNCTION + the pitch rocker, always; and
+ * FUNCTION + one Volume while no loop is running (fired once the chord window
+ * has ruled out a two-volume chord, so it can never be confused with overlay
+ * entry). One deliberate press = exactly one stem; there is no repeat.
  */
+static void target_walk(st_fx_ctl_t *s, st_fx_out_t *out, bool up)
+{
+	if (up) {
+		s->target_stem = (uint8_t)((s->target_stem + 1u) % ST_FX_STEM_COUNT);
+	} else {
+		s->target_stem = (uint8_t)((s->target_stem + ST_FX_STEM_COUNT - 1u)
+					    % ST_FX_STEM_COUNT);
+	}
+	out->target_changed = true;
+}
+
 static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 {
-	if (!s->open || s->scope != ST_FX_SCOPE_STEM || !in->function_down) {
+	const bool ru = in->rocker_up_down, rd = in->rocker_down_down;
+	const bool here = s->open && s->scope == ST_FX_SCOPE_STEM && in->function_down;
+
+	/* st70: FUNCTION + ROCKER WALKS THE TARGET, loop or no loop.
+	 *
+	 * FUNCTION + Volume is the only gesture that resizes a latched loop,
+	 * so while a loop is running it cannot also be the target walk (st69
+	 * gave it to the loop, and with that the target could not be moved at
+	 * all during a loop). The rocker is on the same rail, two bands away,
+	 * and FUNCTION + rocker meant nothing while a stem song is selected --
+	 * main.c's FUNCTION branch runs instead of the pitch code. So it
+	 * becomes the route that is always there; FUNCTION + Volume keeps
+	 * walking the target whenever no loop is running, exactly as before.
+	 *
+	 * One press, one stem. The press is held as the overlay's until the
+	 * rocker is released, so letting FUNCTION go first cannot turn the
+	 * rest of it into a pitch step. */
+	if (!ru && !rd) {
+		s->rocker_hold = false;
+	}
+	if (here && ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {
+		target_walk(s, out, ru);
+		s->rocker_hold = true;
+	}
+	if (s->rocker_hold) {
+		out->rocker_consumed = true;
+		out->function_consumed = in->function_down;
+	}
+	s->prev_rocker_up = ru;
+	s->prev_rocker_down = rd;
+
+	if (!here) {
 		return;
 	}
 	/* st69: WHILE A LOOP IS RUNNING, FUNCTION + Volume IS THE LOOP'S.
@@ -193,15 +235,12 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 	 * It is the only gesture that resizes a latched loop, and it is also
 	 * this walk. st68 let both happen: a quick tap walked the target and
 	 * left the loop alone, a press held past the chord window walked the
-	 * target AND resized the loop -- one press, two actions, and which
-	 * two depended on how long the finger stayed down.
-	 *
-	 * The loop wins, for the reason st68 gave Volume to the loop in the
-	 * first place (st_vol_route.h): its modifier is held, so the press is
-	 * its. Returning before the fire flags are touched is what hands the
-	 * tap on to st_vol_route_loop_tap(). The cost is stated in the
-	 * overlay's own documentation: the target cannot be walked while a
-	 * loop is running. */
+	 * target AND resized the loop -- one press, two actions. The loop
+	 * wins, for the reason st68 gave Volume to the loop in the first place
+	 * (st_vol_route.h): its modifier is held, so the press is its.
+	 * Returning before the fire flags are touched is what hands the tap on
+	 * to st_vol_route_loop_tap(). The target is then walked with the
+	 * rocker, above. */
 	if (in->loop_owns_volume) {
 		return;
 	}
@@ -209,18 +248,12 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 		return;
 	}
 	/* The volume press belongs to the overlay, not to master volume. */
-	if (out->vol_minus_fire) {
-		s->target_stem = (uint8_t)((s->target_stem + ST_FX_STEM_COUNT - 1u)
-					    % ST_FX_STEM_COUNT);
-	} else {
-		s->target_stem = (uint8_t)((s->target_stem + 1u) % ST_FX_STEM_COUNT);
-	}
+	target_walk(s, out, out->vol_plus_fire);
 	out->vol_minus_fire = false;
 	out->vol_plus_fire = false;
 	out->vol_minus_consumed = in->vol_minus_down;
 	out->vol_plus_consumed = in->vol_plus_down;
 	out->function_consumed = true;
-	out->target_changed = true;
 }
 
 /*
@@ -262,7 +295,9 @@ static void macro_step(st_fx_ctl_t *s, st_fx_out_t *out, uint8_t held, int dir)
 
 static void param_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 {
-	const uint8_t held = s->open ? s->prev_track : 0u;
+	/* st70: only buttons held AS EFFECTS. A press that began under FUNCTION
+	 * is a latch or a reverse tap, not a hand on an effect. */
+	const uint8_t held = s->open ? (uint8_t)(s->prev_track & ~s->fn_press) : 0u;
 	const bool m = in->vol_minus_down;
 	const bool p = in->vol_plus_down;
 	const bool mine = held != 0u && !in->function_down && !in->loop_owns_volume;
@@ -312,7 +347,9 @@ static void param_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 /*
  * MOMENTARY AND LATCH.
  *
- *   FUNCTION already down, then Track down  -> latch toggle, no momentary.
+ *   FUNCTION held, ONE tap of a Track       -> latch toggle (st70: decided by
+ *                                              the dispatcher, which also
+ *                                              knows a double tap is reverse).
  *   Track down with FUNCTION up             -> momentary on until release.
  *
  * The two are independent bits and `active = momentary | latch`, which is what
@@ -327,8 +364,14 @@ static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out,
 	if (!s->open) {
 		/* Closing the overlay ends momentary sound but keeps latches. */
 		s->momentary = 0u;
+		s->fn_press = 0u;
 		return;
 	}
+
+	/* st70: THE LATCH, on the dispatcher's word. A single FUNCTION-held tap
+	 * of a Track resolved on the previous pass: toggle that effect, and
+	 * only that one. */
+	s->latch ^= (uint8_t)(in->fn_tap_mask & 0xFu);
 
 	for (e = 0; e < ST_FX_COUNT; e++) {
 		const uint8_t bit = ST_FX_BIT(e);
@@ -337,7 +380,14 @@ static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out,
 
 		if (now_down && !was_down) {
 			if (in->function_down) {
-				s->latch ^= bit;          /* toggle this one only */
+				/* st70: NOT A LATCH YET, AND NOT AN EFFECT. This
+				 * press may be a latch (one tap) or half of a
+				 * reverse (two); the dispatcher decides and
+				 * reports back. Until st70 the latch toggled
+				 * here, on the edge -- so a reverse double-tap
+				 * in FX mode toggled an effect on and off, or
+				 * on, and reversed nothing. */
+				s->fn_press |= bit;
 				out->function_consumed = true;
 			} else {
 				s->momentary |= bit;
@@ -345,6 +395,7 @@ static void bank_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out,
 			out->track_consumed |= bit;
 		} else if (!now_down && was_down) {
 			s->momentary &= (uint8_t)~bit;
+			s->fn_press &= (uint8_t)~bit;
 			out->track_consumed |= bit;
 		} else if (now_down) {
 			/* Held: keep claiming it so no Track solo/chord handler

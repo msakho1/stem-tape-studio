@@ -37,14 +37,35 @@ typedef struct {
 	int          vol_minus_fires, vol_plus_fires;
 } drv_t;
 
+static uint8_t g_drv_prev_track, g_drv_fn_press;
+
 static void drv_init(drv_t *d)
 {
 	memset(d, 0, sizeof(*d));
+	g_drv_prev_track = 0u;
+	g_drv_fn_press = 0u;
 	st_fx_ctl_reset(&d->s);
 }
 
+/* st70: THE DISPATCHER'S HALF, STOOD IN FOR. A FUNCTION + Track tap is a latch
+ * only once st_ctl.c reports it as a SINGLE tap (it may have been the first
+ * half of a reverse double-tap). This driver has no dispatcher, so it reports
+ * every FUNCTION-held tap as single on the pass after its release -- which is
+ * what the real one does with fn_tap_resolves_on_release once FUNCTION lifts,
+ * minus the wait. The timing, and the double tap that must NOT latch, are
+ * tests/test_ctl.c's and tests/test_fx_compose_gate.c's, with the real one. */
 static void step(drv_t *d, uint32_t dt_ms)
 {
+	const uint8_t down = (uint8_t)(d->in.track_down & ~g_drv_prev_track);
+	const uint8_t up = (uint8_t)(g_drv_prev_track & ~d->in.track_down);
+
+	if (d->in.function_down) {
+		g_drv_fn_press |= down;
+	}
+	d->in.fn_tap_mask = (uint8_t)(up & g_drv_fn_press);
+	g_drv_fn_press &= (uint8_t)~up;
+	g_drv_prev_track = d->in.track_down;
+
 	d->in.now_ms += dt_ms;
 	st_fx_ctl_service(&d->s, &d->in, &d->out);
 	if (d->out.opened) d->opens++;
@@ -434,9 +455,14 @@ static void case_latch(void)
 	d.in.function_down = true;   step(&d, 10);
 	d.in.track_down = ST_FX_BIT(ST_FX_DIRT);
 	step(&d, 5);
-	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_DIRT), "FUNCTION + T3 latches Distortion");
-	CHECK(d.out.momentary_mask == 0u, "and does NOT also start a momentary");
+	CHECK(d.out.latch_mask == 0u && d.out.momentary_mask == 0u,
+	      "FUNCTION + T3 down: neither a latch yet nor a momentary -- it may "
+	      "still be half of a reverse double-tap");
+	CHECK((d.out.track_consumed & ST_FX_BIT(ST_FX_DIRT)) != 0u,
+	      "but the button is claimed, so it does not solo");
 	d.in.track_down = 0u;        step(&d, 5);
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_DIRT),
+	      "the dispatcher reports it as a single tap: Distortion latches");
 	CHECK(d.out.active_mask == ST_FX_BIT(ST_FX_DIRT),
 	      "it keeps sounding after the Track button is released");
 

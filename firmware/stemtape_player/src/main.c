@@ -362,6 +362,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_fx.h"
 #include "st_fx_ctl.h"
 #include "st_fx_insert.h"
+#include "st_ctl_pass.h"
 #include "st_ctl.h"
 #include "st_loop.h"
 #include "st_stix.h"
@@ -2901,7 +2902,6 @@ static uint8_t   s_fx_macro[ST_FX_COUNT] = {
 	[ST_FX_DIRT]    = ST_FX_MACRO_DEFAULT_DIRT,
 	[ST_FX_STUTTER] = ST_FX_MACRO_DEFAULT_STUTTER,
 };
-static uint8_t   s_fx_track_claim;    /* Track bits the overlay owns this pass */
 static st_fx_ctl_t g_stem_fx_ctl;
 static st_fx_out_t g_stem_fx_out;
 /* WHO A VOLUME-RAIL PRESS BELONGS TO (st_vol_route.h). Control thread only. */
@@ -2909,8 +2909,6 @@ static st_vol_route_t s_vol_route = {
 	.deb_cand = VOL_NONE, .deb = VOL_NONE, .vcommit = VOL_NONE,
 	.vbefore = VOL_NONE, .vcand = VOL_NONE, .vrep_t = -1,
 };
-/* This pass's withheld tap routed to the loop (-1, 0, +1). */
-static int s_vol_tap __attribute__((unused));
 
 static uint32_t  s_stem_jump_to;     /* song frame to land on */
 static uint32_t  s_stem_seam_lo;     /* window latched at arm time... */
@@ -10269,6 +10267,17 @@ int main(void)
 	 * dispatcher keeps being fed the zeroed value, which is what stops a
 	 * claimed Track from also soloing. */
 	st_ladder_t fx_track_ladder;
+#if SP1_XFER_ENABLE
+	/* st70: everything one control pass works on (st_ctl_pass.h). */
+	const st_ctl_pass_t stem_pass = {
+		.fx_ladder = &fx_track_ladder,
+		.vol       = &s_vol_route,
+		.fx        = &g_stem_fx_ctl,
+		.fxo       = &g_stem_fx_out,
+		.ctl       = &g_stem_ctl,
+		.co        = &g_stem_ctl_out,
+	};
+#endif
 
 	st_ladder_reset(&fx_track_ladder);
 
@@ -10310,7 +10319,11 @@ int main(void)
 		/* Tick the overlay's ladder on the TRUE reading, here, before
 		 * anything can zero st_trk_raw. See its declaration for why the
 		 * overlay cannot read the dispatcher's mask instead. */
+#if SP1_XFER_ENABLE
+		st_ctl_pass_ladder(&stem_pass, st_trk_raw);
+#else
 		st_ladder_update(&fx_track_ladder, st_trk_raw);
+#endif
 
 		(void)power_hold_service(st_ladder_mask(&fx_track_ladder) != 0u ||
 					  st_ladder_play(&fx_track_ladder),
@@ -10533,114 +10546,52 @@ int main(void)
 			}
 		}
 #endif
-		/* THE FX CONTROL OVERLAY, before st_ctl_service() so anything it
-		 * claims cannot also reach the loop/track dispatcher. */
+		/* ONE CONTROL PASS (st_ctl_pass.h): the Volume route, the FX
+		 * overlay, the loop's tap, consumption, and the dispatcher, in
+		 * that order. It is a header rather than forty lines here so
+		 * the composition gates run THIS code instead of a copy of it
+		 * -- see that file's own note on what the copies let through.
+		 *
+		 * Before main.c's FUNCTION branch, so a press the overlay or
+		 * the loop consumed cannot also reach it. */
+		bool stem_ctl = false;
 #if SP1_XFER_ENABLE
+		stem_ctl = atomic_get(&g_stem_song_selected) != 0;
 		{
-			st_fx_in_t fi;
-			/* st68: the overlay is fed the DEBOUNCED reading every
-			 * other consumer of this rail already used. Fed the raw
-			 * decode, it read the rail sweeping through the Vol-
-			 * band on a rocker-up or Vol+ press or release as a
-			 * quick Vol- tap, and fired a master-volume step down
-			 * (st_vol_route.h). */
-			const enum vol_btn st_vdeb = st_vol_route_overlay_in(
-				&s_vol_route, st_vraw, g_stem_ctl_out.vol_owned);
-			bool chord = (st_vdeb == VOL_BOTH);
+			st_ctl_pass_in_t pi;
 
-			memset(&fi, 0, sizeof(fi));
-			/* A ladder reports ONE state, so a real chord arrives as
-			 * VOL_BOTH rather than as two independent downs. Both
-			 * flags are raised together and the arrival window sees
-			 * a zero-gap chord, which is the same-scan case the
-			 * overlay's state machine already handles. */
-			fi.vol_minus_down = chord || (st_vdeb == VOL_DOWN);
-			fi.vol_plus_down  = chord || (st_vdeb == VOL_UP);
-			fi.function_down  = pwr_pressed();
-			/* From the overlay's OWN ladder, fed the true raw above.
-			 * NOT g_stem_ctl_out.track_mask: that is derived from the
-			 * value this block zeroes a few lines further down, which
-			 * fed the release/re-press oscillation described where
-			 * fx_track_ladder is declared. */
-			fi.track_down     = st_ladder_mask(&fx_track_ladder);
-			/* st69: PLAY hides the Track buttons (one ladder, PLAY at
-			 * the top), so the overlay is told when its Track mask
-			 * is unknowable rather than left to read it as a release
-			 * -- an effect held across a PLAY press stays engaged. */
-			fi.track_hidden   = st_ladder_play(&fx_track_ladder);
-			/* st69: while a loop modifier is held the loop owns
-			 * Volume, and FUNCTION + Volume resizes the loop instead
-			 * of ALSO walking the FX target. Last pass's answer, as
-			 * for st_vol_route_overlay_in() above: st_ctl_service()
-			 * runs after the overlay. */
-			fi.loop_owns_volume = g_stem_ctl_out.vol_owned;
-			fi.now_ms         = (uint32_t)k_uptime_get();
+			memset(&pi, 0, sizeof(pi));
+			pi.trk_raw        = st_trk_raw;
+			pi.vraw           = st_vraw;
+			pi.function_down  = pwr_pressed();
+			pi.now_ms         = (uint32_t)k_uptime_get();
+			pi.stem_song      = stem_ctl;
+			pi.playing        = (g_playing != 0);
+			/* THE AUDIO THREAD'S OWN playhead, via the atomic mirror
+			 * it refreshes every block -- not a control-thread
+			 * estimate. This is the frame a PLAY-down edge captures. */
+			pi.song_frame     = (uint32_t)atomic_get(&g_stem_song_frame_pub);
+			pi.song_frames    = ST_STEM_GEOM.frames;
+			pi.frames_per_beat = g_stem_beat_timing.frames_per_beat;
 
-			st_fx_ctl_service(&g_stem_fx_ctl, &fi, &g_stem_fx_out);
-			/* A tap the overlay withheld while the loop owns Volume is
-			 * the loop's resize, not master volume (st_vol_route.h). */
-			s_vol_tap = st_vol_route_loop_tap(&s_vol_route,
-							   g_stem_fx_out.vol_minus_fire,
-							   g_stem_fx_out.vol_plus_fire,
-							   g_stem_ctl_out.vol_owned);
+			/* What comes back is the Volume-rail reading left for
+			 * master volume and the pitch rocker: VOL_NONE if the
+			 * overlay took the press. */
+			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
 
-			s_fx_target       = g_stem_fx_out.target_stem;
-			/* NO fx_open TERM. The overlay decides which effects
+			/* PUBLISH THE OVERLAY TO THE AUDIO THREAD.
+			 * NO fx_open TERM. The overlay decides which effects
 			 * are ACTIVE; the rack decides how long it is still
 			 * making sound. Gating the insertion on the overlay
-			 * cut a latched effect off mid-ramp -- see these two
+			 * cut a latched effect off mid-ramp -- see these
 			 * flags' own declaration for the whole defect. */
+			s_fx_target       = g_stem_fx_out.target_stem;
 			s_fx_stem_scope   = g_stem_fx_out.scope == ST_FX_SCOPE_STEM;
 			s_fx_global_scope = g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
 			s_fx_active_mask  = g_stem_fx_out.active_mask;
 			for (unsigned fxe = 0u; fxe < ST_FX_COUNT; fxe++) {
 				s_fx_macro[fxe] = g_stem_fx_out.macro[fxe];
 			}
-
-			/* CONSUMPTION. A volume press the overlay claimed must
-			 * not also step master volume, and a Track button it
-			 * claimed must not also solo. */
-			if (g_stem_fx_out.vol_minus_consumed ||
-			    g_stem_fx_out.vol_plus_consumed) {
-				st_vraw = VOL_NONE;
-			}
-			/* The claim is carried as a MASK, not by zeroing the
-			 * rail. PLAY shares this rail with the four Track
-			 * buttons, so st_trk_raw = 0 erased PLAY as well --
-			 * which made the loop gesture invisible whenever an
-			 * effect was held, and looping inside FX mode
-			 * impossible. st_ctl_service() now subtracts these
-			 * bits after decoding and leaves PLAY alone. */
-			s_fx_track_claim = g_stem_fx_out.track_consumed;
-		}
-#endif
-		bool stem_ctl = false;
-#if SP1_XFER_ENABLE
-		stem_ctl = atomic_get(&g_stem_song_selected) != 0;
-		{
-			st_ctl_in_t ci;
-
-			memset(&ci, 0, sizeof(ci));
-			ci.ladder_raw     = st_trk_raw;
-			ci.track_consumed_mask = s_fx_track_claim;
-			/* Only the master-volume pair maps to a loop division. The
-			 * varispeed rocker (VOL_TEMPO_UP/DOWN) is a different
-			 * control and must never resize a loop. */
-			ci.vol_dir        = (st_vraw == VOL_DOWN) ? -1
-					     : (st_vraw == VOL_UP) ? 1 : 0;
-			ci.vol_tap_dir    = (int8_t)s_vol_tap;
-			ci.function_down  = pwr_pressed();
-			ci.stem_song      = stem_ctl;
-			ci.playing        = (g_playing != 0);
-			/* THE AUDIO THREAD'S OWN playhead, via the atomic mirror
-			 * it refreshes every block -- not a control-thread
-			 * estimate. This is the frame a PLAY-down edge captures. */
-			ci.song_frame     = (uint32_t)atomic_get(&g_stem_song_frame_pub);
-			ci.song_frames    = ST_STEM_GEOM.frames;
-			ci.frames_per_beat = g_stem_beat_timing.frames_per_beat;
-			ci.now_ms         = (uint32_t)k_uptime_get();
-
-			st_ctl_service(&g_stem_ctl, &ci, &g_stem_ctl_out);
 		}
 		stem_ctl_apply();
 #endif

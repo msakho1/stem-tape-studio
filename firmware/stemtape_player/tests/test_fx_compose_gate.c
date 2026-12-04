@@ -1,39 +1,44 @@
 /*
- * test_fx_compose_gate.c -- FX, LOOP, REVERSE AND VOLUME ON THE SAME BUTTONS
- * (st69).
+ * test_fx_compose_gate.c -- FX, LOOP, REVERSE, PITCH AND VOLUME ON THE SAME
+ * BUTTONS (st69, rebuilt on the production pass in st70).
  *
- * The question this answers: with a loop running and the FX overlay open,
- * does every press do exactly ONE thing, and the thing the player meant?
+ * The question this answers: whatever else is going on -- a loop, a reversed
+ * stem, the FX overlay open or shut -- does every press do exactly ONE thing,
+ * and the thing the player meant?
  *
  * WHAT IS REAL AND WHAT IS MODELLED.
  *
  *   REAL PRODUCTION CODE, linked or included unchanged:
+ *     st_ctl_pass.h    THE CONTROL PASS ITSELF -- the same function main.c's
+ *                      loop calls: which module runs when, and which output
+ *                      feeds which input (st70; until then this file carried
+ *                      a transcription of it, and the transcription is how
+ *                      reverse stayed unreachable in FX mode with this gate
+ *                      green)
  *     st_fx_ctl.c      the overlay: chord, scope, target, momentary, latch,
- *                      and st69's parameter gesture
+ *                      parameter
  *     st_ctl.c         the loop / track / reverse dispatcher
  *     st_loop.c        the loop engine it drives
- *     st_ladder.c      the PLAY + Track rail decode -- BOTH instances main.c
- *                      keeps: the dispatcher's own and the overlay's
+ *     st_ladder.c      the PLAY + Track rail decode -- BOTH instances
  *     st_vol_route.h   who a Volume press belongs to, and the master step
  *     st_vol_ladder.h  the AIN1 band decode
  *     st_led_mvp.c     the LED frame the device would draw
  *
- *   TRANSCRIBED from main.c's control pass (pinned by the wiring check):
- *     the ORDER -- overlay ladder -> st_vol_route_overlay_in ->
- *     st_fx_ctl_service -> st_vol_route_loop_tap -> consumption ->
- *     st_ctl_service -> the FUNCTION branch's `continue` -> master volume --
- *     and which st_fx_in_t field is fed from where.
+ *   TRANSCRIBED from main.c, after the pass returns (pinned by the wiring
+ *   check, J-6): an unconsumed FUNCTION hold takes main.c's FUNCTION branch,
+ *   which `continue`s before master volume and the rocker and sleeps 25 ms
+ *   rather than 8 -- so every FUNCTION gesture here is decoded at the slower
+ *   cadence the device really decodes it at.
  *
- *   MODELLED: the two ADC rails, as one reading per 8 ms pass. Readings are
- *   the measured band centres; edges are instantaneous. test_vol_route_gate.c
- *   is where edges that dwell in a neighbouring band are tested.
+ *   MODELLED: the two ADC rails and the FUNCTION pin, one reading per pass.
+ *   Readings are the measured band centres; edges are instantaneous.
+ *   test_vol_route_gate.c is where edges that dwell in a neighbouring band
+ *   are tested.
  *
- *   NOT HERE: audio. An active effect is a bit in a mask, not a sound.
- *   test_fx_gate.c checks what the rack does with that mask.
- *
- * Built with -DFXC_ST68 this compiles against the st68 overlay (no
- * track_hidden, no loop_owns_volume, no parameters) and transcribes st68's
- * pass. That is the BEFORE: run it to see which of these st68 failed.
+ *   NOT HERE: audio. An active effect is a bit in a mask and a reverse is a
+ *   toggle request, not a sound. test_fx_gate.c checks what the rack does
+ *   with that mask; test_compose_audio_gate.c carries a reverse toggle made
+ *   here into the real transport and listens to it.
  */
 
 #include <stdbool.h>
@@ -42,6 +47,7 @@
 #include <string.h>
 
 #include "st_ctl.h"
+#include "st_ctl_pass.h"
 #include "st_fx_ctl.h"
 #include "st_ladder.h"
 #include "st_led_mvp.h"
@@ -84,7 +90,8 @@ static int g_checks, g_failures, g_cases;
 #define T_4      1213
 #define T_PLAY   1813
 
-#define PASS_MS 8u
+#define PASS_MS    8u
+#define PASS_FN_MS 25u     /* main.c's FUNCTION branch: k_msleep(25) */
 #define FPB     30733u
 #define SONG    (FPB * 4u * 400u)
 
@@ -103,6 +110,8 @@ typedef struct {
 	int            master_steps, master_events;
 	int            resizes, loop_enters, loop_latches, loop_exits;
 	int            play_taps, reverse_toggles;
+	uint8_t        reversed;     /* the toggles, applied: bit k = stem k reversed */
+	int            fn_taps;
 	int            pitch_up, pitch_down;
 	int            opens, closes, target_changes;
 	int            macro_steps[ST_FX_COUNT];
@@ -124,87 +133,62 @@ static void rig_init(rig_t *r)
 	r->ain0 = T_IDLE;
 }
 
-/* ONE control pass, in main.c's order. */
+/* ONE control pass: the production one. */
 static void pass(rig_t *r)
 {
-	const int st_trk_raw = r->ain0;
+	const st_ctl_pass_t p = {
+		.fx_ladder = &r->fxlad, .vol = &r->vr, .fx = &r->fx, .fxo = &r->fxo,
+		.ctl = &r->ctl, .co = &r->co,
+	};
 	const int st_vol_raw = r->ain1;
-	enum vol_btn st_vraw = st_vol_decode(st_vol_raw);
-	enum vol_btn st_vdeb;
-	st_fx_in_t fi;
-	st_ctl_in_t ci;
-	int tap;
+	st_ctl_pass_in_t pi;
+	enum vol_btn st_vraw;
+	bool fn_branch;
 	unsigned e;
 
-	st_ladder_update(&r->fxlad, st_trk_raw);
+	st_ctl_pass_ladder(&p, r->ain0);
 
-	st_vdeb = st_vol_route_overlay_in(&r->vr, st_vraw, r->co.vol_owned);
-	memset(&fi, 0, sizeof(fi));
-	{
-		const bool chord = (st_vdeb == VOL_BOTH);
-
-		fi.vol_minus_down = chord || (st_vdeb == VOL_DOWN);
-		fi.vol_plus_down  = chord || (st_vdeb == VOL_UP);
-	}
-	fi.function_down = r->fn;
-	fi.track_down    = st_ladder_mask(&r->fxlad);
-#ifndef FXC_ST68
-#ifndef FXC_NO_HIDDEN
-	fi.track_hidden     = st_ladder_play(&r->fxlad);
-#endif
-#ifndef FXC_NO_LOOP_OWNS
-	fi.loop_owns_volume = r->co.vol_owned;
-#endif
-#endif
-	fi.now_ms        = r->now;
-	st_fx_ctl_service(&r->fx, &fi, &r->fxo);
-	tap = st_vol_route_loop_tap(&r->vr, r->fxo.vol_minus_fire, r->fxo.vol_plus_fire,
-				    r->co.vol_owned);
-	if (r->fxo.vol_minus_consumed || r->fxo.vol_plus_consumed) {
-		st_vraw = VOL_NONE;
-	}
-
-	memset(&ci, 0, sizeof(ci));
-	ci.ladder_raw          = st_trk_raw;
-	ci.track_consumed_mask = r->fxo.track_consumed;
-	ci.vol_dir         = (st_vraw == VOL_DOWN) ? -1 : (st_vraw == VOL_UP) ? 1 : 0;
-	ci.vol_tap_dir     = (int8_t)tap;
-	ci.function_down   = r->fn;
-	ci.stem_song       = true;
-	ci.playing         = true;
-	ci.song_frame      = r->frame;
-	ci.song_frames     = SONG;
-	ci.frames_per_beat = FPB;
-	ci.now_ms          = r->now;
-	st_ctl_service(&r->ctl, &ci, &r->co);
+	memset(&pi, 0, sizeof(pi));
+	pi.trk_raw         = r->ain0;
+	pi.vraw            = st_vol_decode(st_vol_raw);
+	pi.function_down   = r->fn;
+	pi.now_ms          = r->now;
+	pi.stem_song       = true;
+	pi.playing         = true;
+	pi.song_frame      = r->frame;
+	pi.song_frames     = SONG;
+	pi.frames_per_beat = FPB;
+	st_vraw = st_ctl_pass_route(&p, &pi);
 
 	if (r->co.loop_resize)    r->resizes++;
 	if (r->co.loop_enter)     r->loop_enters++;
 	if (r->co.loop_latch)     r->loop_latches++;
 	if (r->co.loop_exit)      r->loop_exits++;
 	if (r->co.play_tap)       r->play_taps++;
-	if (r->co.reverse_toggle) r->reverse_toggles++;
+	if (r->co.fn_tap)         r->fn_taps++;
+	if (r->co.reverse_toggle) {
+		r->reverse_toggles++;
+		r->reversed ^= (uint8_t)(1u << (r->co.reverse_track & 3u));
+	}
 	r->solo_seen |= r->co.track_mask;
 
 	if (r->fxo.opened)         r->opens++;
 	if (r->fxo.closed)         r->closes++;
 	if (r->fxo.target_changed) r->target_changes++;
-#ifndef FXC_ST68
 	for (e = 0; e < ST_FX_COUNT; e++) {
 		if ((r->fxo.macro_stepped & ST_FX_BIT(e)) != 0u) {
 			r->macro_steps[e]++;
 		}
 	}
-#else
-	(void)e;
-#endif
 	if ((r->fxo.active_mask & r->watch) != r->watch) {
 		r->watch_dropouts++;
 	}
 
 	/* main.c's FUNCTION branch: an unconsumed FUNCTION hold `continue`s the
-	 * pass before master volume is serviced at all. */
-	if (!(r->fn && !r->co.function_consumed)) {
+	 * pass before master volume and the rocker are serviced at all, and
+	 * sleeps 25 ms. */
+	fn_branch = r->fn && !r->co.function_consumed;
+	if (!fn_branch) {
 		const int step = st_vol_route_master(
 			&r->vr, st_vraw, st_vol_decode(st_vol_raw) == VOL_NONE,
 			r->fxo.vol_minus_fire, r->fxo.vol_plus_fire,
@@ -228,15 +212,19 @@ static void pass(rig_t *r)
 		}
 	}
 
-	r->frame += 48u * PASS_MS;
-	r->now += PASS_MS;
+	{
+		const uint32_t dt = fn_branch ? PASS_FN_MS : PASS_MS;
+
+		r->frame += 48u * dt;
+		r->now += dt;
+	}
 }
 
 static void run(rig_t *r, uint32_t ms)
 {
-	uint32_t t;
+	const uint32_t end = r->now + ms;
 
-	for (t = 0; t < ms; t += PASS_MS) {
+	while ((int32_t)(end - r->now) > 0) {
 		pass(r);
 	}
 }
@@ -409,10 +397,8 @@ static void case_resize_while_fx_is_active(void)
 	      r.watch_dropouts);
 	CHECK(loop_latched(&r), "the loop is still latched");
 	CHECK(r.master_events == 0, "master volume never moved (%d)", r.master_events);
-#ifndef FXC_ST68
 	CHECK(r.macro_steps[ST_FX_FILTER] == 0,
 	      "and the held filter's parameter did not move: FUNCTION was down");
-#endif
 }
 
 static void case_target_walk_without_a_loop(void)
@@ -435,11 +421,9 @@ static void case_target_walk_without_a_loop(void)
 	      (unsigned)r.fxo.target_stem);
 	CHECK(r.resizes == 0 && r.master_events == 0,
 	      "no resize, no master step (%d, %d)", r.resizes, r.master_events);
-#ifndef FXC_ST68
 	CHECK(r.macro_steps[ST_FX_FILTER] == 0 &&
 	      r.fxo.macro[ST_FX_FILTER] == ST_FX_MACRO_DEFAULT_FILTER,
 	      "and the held effect's parameter did not move: FUNCTION makes it a walk");
-#endif
 }
 
 static void case_play_does_not_drop_a_held_effect(void)
@@ -481,11 +465,9 @@ static void case_play_does_not_drop_a_held_effect(void)
 		CHECK(r.resizes == resizes0 + 2,
 		      "PLAY + Vol- twice with an effect held: two resizes (%d)",
 		      r.resizes - resizes0);
-#ifndef FXC_ST68
 		CHECK(r.macro_steps[ST_FX_DIRT] == 0,
 		      "and the held distortion's parameter did not move (%d)",
 		      r.macro_steps[ST_FX_DIRT]);
-#endif
 		CHECK(r.master_events == 0, "nor master volume (%d)", r.master_events);
 		CHECK(r.watch_dropouts == 0, "the effect is still engaged under PLAY");
 	}
@@ -577,7 +559,6 @@ static void case_volume_alone_is_still_master_volume(void)
 	CHECK(r.resizes == 0 && r.target_changes == 0, "nothing else moved");
 }
 
-#ifndef FXC_ST68
 static void case_parameter_gesture(void)
 {
 	rig_t r;
@@ -701,14 +682,10 @@ static void case_rocker_is_always_pitch(void)
 	CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_STUTTER)) != 0u && loop_latched(&r),
 	      "the held effect and the loop are both still there");
 }
-#endif /* !FXC_ST68 */
 
 int main(void)
 {
 	printf("== FX / loop / reverse / volume composition ==\n");
-#ifdef FXC_ST68
-	printf("(built against the st68 overlay: this is the BEFORE)\n");
-#endif
 	case_engage_inside_a_latched_loop();
 	case_resize_while_fx_is_active();
 	case_target_walk_without_a_loop();
@@ -716,10 +693,8 @@ int main(void)
 	case_momentary_loop_resize_with_fx_latched();
 	case_global_entry_under_a_latched_loop();
 	case_volume_alone_is_still_master_volume();
-#ifndef FXC_ST68
 	case_parameter_gesture();
 	case_rocker_is_always_pitch();
-#endif
 
 	printf("\n");
 	if (g_failures != 0) {
