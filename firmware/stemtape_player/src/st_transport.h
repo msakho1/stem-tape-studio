@@ -147,6 +147,8 @@ typedef struct {
 	uint32_t runs_max;        /* most runs in one block                     */
 	uint32_t unity_runs;      /* runs on the unity (copy) path              */
 	uint32_t locked_runs;     /* non-unity runs on the shared lane          */
+	uint32_t group_runs;      /* non-unity runs: forward stems shared, a
+				   * reversed stem on its own (st68)          */
 	uint32_t indep_runs;      /* non-unity runs walked per lane             */
 	uint32_t stall_blocks;    /* blocks cut short by a coherent stall       */
 	uint32_t stall_all;       /*   ... because no ordinary stem was there   */
@@ -324,10 +326,9 @@ ST_XPORT_INLINE void st_xport_settle(st_stream_t s[], st_stem_mbox_t mb[],
 }
 
 /*
- * WHAT TO ASK THE PRODUCER FOR. Not resident: the sector itself, and nothing
- * else until it arrives. Resident and reversed: `refill` sectors behind, so
- * one read lands the run the head is about to walk back through. Resident
- * and forward: the next sector --
+ * WHAT TO ASK THE PRODUCER FOR. Forward, not resident: the sector itself,
+ * and nothing else until it arrives. Reversed: the start of a whole batch
+ * (below). Resident and forward: the next sector --
  *
  * -- UNLESS THE STEM IS BEING SERVED FROM THE LOOP PIN (st67), in which case
  * the first sector PAST the pinned region (`pin_end`). The pin already holds
@@ -345,11 +346,34 @@ ST_XPORT_INLINE uint32_t st_xport_want(const st_stream_t *st, uint32_t needed,
 {
 	uint32_t ahead;
 
+	if (st->reverse) {
+		/* A REVERSED HEAD READS WHOLE BATCHES (st68). The producer
+		 * always reads FORWARD from the request, `refill` sectors to a
+		 * read, aligned to the ring's batch boundaries. A head
+		 * travelling backward that asked for `needed - refill` was
+		 * served one sector per read: each time it crossed into a new
+		 * sector exactly one more sector below the window became
+		 * missing, and that one sector was the whole read. A read's
+		 * fixed cost is about half of a one-group read (st_planar.h:
+		 * us = 650 + 159 * blocks), so a reversed stem cost as many
+		 * read commands as the three forward stems together -- on the
+		 * path (pitch + reverse) that also lost the shared resampler.
+		 *
+		 * Asking for the START of the batch below the one being played
+		 * makes that batch one read: its slots are the ones the batch
+		 * two below last used, which the head has already left. Not
+		 * resident, it asks for the start of its OWN batch, so the
+		 * urgent read brings the sectors it is about to walk back into
+		 * rather than the ones after it in the song. */
+		const uint32_t b = needed / refill;
+
+		if (!resident) {
+			return b * refill;
+		}
+		return (b > 0u) ? (b - 1u) * refill : 0u;
+	}
 	if (!resident) {
 		return needed;
-	}
-	if (st->reverse) {
-		return (needed >= refill) ? needed - refill : 0u;
 	}
 	ahead = needed + 1u;
 	if (from_pin && pin_end > ahead) {
@@ -493,6 +517,24 @@ ST_XPORT_INLINE bool st_xport_wrap_due(uint8_t pend, const st_seam_t *seam,
 	}
 	return st_seam_jump_due(seam) ||
 	       (st_xport_ordinary(tr) && tr->song_frame >= seam_hi);
+}
+
+/*
+ * A WRAP ARMED FOR A LOOP THAT IS NO LONGER RUNNING (released, or exited)
+ * is dropped, and its fade is TURNED AROUND, not left to finish. st67 cleared
+ * the pending flag here and left the fade going down: it ran on to zero gain
+ * and only then came back up -- a dip to silence of up to 5 ms on every
+ * release that landed inside the last fade length of a lap, with no wrap at
+ * the bottom of it. st_seam_cancel() reverses the ramp from where it is; on a
+ * fade that is not running it does nothing.
+ */
+ST_XPORT_INLINE void st_xport_wrap_abandon(uint8_t *pend, uint8_t kind, bool lp_on,
+					    st_seam_t *seam)
+{
+	if (*pend == kind && !lp_on) {
+		*pend = 0u;
+		st_seam_cancel(seam);
+	}
 }
 
 /*

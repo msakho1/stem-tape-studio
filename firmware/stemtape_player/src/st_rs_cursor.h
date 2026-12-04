@@ -477,4 +477,234 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_finish(const uint32_t frac[ST_PL_STEMS],
 	}
 }
 
+/*
+ * ======================================================================
+ * GROUPED: THE FORWARD STEMS ARE ONE CURSOR, A REVERSED ONE IS ITS OWN (st68)
+ * ======================================================================
+ * The moment one stem is reversed st_rs_cursor_locked() is false -- correctly:
+ * that lane's cursor really is a different cursor -- and st67 then walked all
+ * FOUR lanes independently. But the other three are the shared transport's
+ * ordinary stems: st_transport.h gives every one of them the master's
+ * frame_in_group, direction, run bound and fraction, so they are still
+ * provably one cursor. Walking them three times is the same waste the locked
+ * path removed for four, on exactly the path (pitch + reverse) that also pays
+ * a reversed stem's extra reads.
+ *
+ * `group` is a lane mask; `lead` is its lowest lane. Every lane in the mask
+ * satisfies the same five conditions st_rs_cursor_locked() requires of all
+ * four, relative to `lead`, so -- by the same induction -- every
+ * cursor-domain quantity is identical across the group at every iteration and
+ * sharing it is bit-identical, not approximate. Lanes outside the mask take
+ * the existing independent per-lane code, unchanged. The AUDIO work (decode,
+ * prime, blend, prev) stays per lane for every lane.
+ *
+ * A group of fewer than two lanes is no group: st_rs_cursor_group() returns 0
+ * and the caller uses the independent helpers.
+ */
+ST_RS_CURSOR_INLINE uint32_t st_rs_cursor_group(const uint32_t frame_in_group[ST_PL_STEMS],
+						 const int8_t dirs[ST_PL_STEMS],
+						 const uint32_t src_avail[ST_PL_STEMS],
+						 const uint32_t frac[ST_PL_STEMS],
+						 const bool prev_valid[ST_PL_STEMS],
+						 uint32_t *lead_out)
+{
+	uint32_t lead;
+
+	/* THE LEAD IS THE FIRST LANE THAT HAS A PARTNER, not simply the first
+	 * forward lane. A reversed head parked at the start of the song, or one
+	 * whose sector is missing, is rendered from the silent group at the
+	 * master's offset with a FORWARD direction (st_xport_bounds()) and its
+	 * own fraction -- so it can be lane 0 and forward and still match
+	 * nobody, and taking it as the lead would refuse the three lanes that
+	 * do match each other. Four lanes: at most three candidate leads. */
+	for (lead = 0u; lead + 1u < ST_PL_STEMS; lead++) {
+		uint32_t sp, mask, n;
+
+		if (dirs[lead] <= 0) {
+			continue;
+		}
+		mask = 1u << lead;
+		n = 1u;
+		for (sp = lead + 1u; sp < ST_PL_STEMS; sp++) {
+			if (dirs[sp] > 0 &&
+			    frame_in_group[sp] == frame_in_group[lead] &&
+			    src_avail[sp]      == src_avail[lead]      &&
+			    frac[sp]           == frac[lead]           &&
+			    prev_valid[sp]     == prev_valid[lead]) {
+				mask |= 1u << sp;
+				n++;
+			}
+		}
+		if (n >= 2u) {
+			*lead_out = lead;
+			return mask;
+		}
+	}
+	return 0u;
+}
+
+/* Index: the group's from its lead, the others' each from its own. */
+ST_RS_CURSOR_INLINE void st_rs_cursor_index_g(const uint32_t frame_in_group[ST_PL_STEMS],
+					       const int8_t dirs[ST_PL_STEMS],
+					       const uint32_t src_avail[ST_PL_STEMS],
+					       const uint32_t cur[ST_PL_STEMS],
+					       uint32_t idx[ST_PL_STEMS],
+					       uint32_t group, uint32_t lead)
+{
+	uint32_t sp;
+	const uint32_t cl = (cur[lead] >= src_avail[lead]) ? (src_avail[lead] - 1u) : cur[lead];
+	const uint32_t il = (uint32_t)((int32_t)frame_in_group[lead] + dirs[lead] * (int32_t)cl);
+
+	uint32_t m;
+
+	for (m = group; m != 0u; m &= m - 1u) {
+		idx[__builtin_ctz(m)] = il;
+	}
+	for (m = ~group & ((1u << ST_PL_STEMS) - 1u); m != 0u; m &= m - 1u) {
+		uint32_t c;
+
+		sp = (uint32_t)__builtin_ctz(m);
+		c = (cur[sp] >= src_avail[sp]) ? (src_avail[sp] - 1u) : cur[sp];
+		idx[sp] = (uint32_t)((int32_t)frame_in_group[sp] + dirs[sp] * (int32_t)c);
+	}
+}
+
+/*
+ * Fetch: one INLINE decode per lane, at that lane's own index. The four
+ * indices differ (a reversed lane is elsewhere), so st_rs_cursor_fetch()
+ * would take st_pl_decode_frame() -- the out-of-line, cross-translation-unit
+ * call per output frame that st45 and st65 each removed from a hot path and
+ * that pitched reverse had been paying again. Same arithmetic, inline:
+ * tests/test_planar.c pins the two decodes equal.
+ */
+ST_RS_CURSOR_INLINE void st_rs_cursor_fetch_g(const uint8_t *const grp[ST_PL_STEMS],
+					       const uint32_t idx[ST_PL_STEMS],
+					       st11_audio_frame_t *nxt)
+{
+	uint32_t sp;
+
+	for (sp = 0; sp < ST_PL_STEMS; sp++) {
+		st_pl_decode_stem_inline(grp[sp], idx[sp], &nxt->stem_l[sp], &nxt->stem_r[sp]);
+	}
+}
+
+/*
+ * Advance: the group walks ONCE, on its lead, and each group lane takes the
+ * same steps -- decoding its OWN frame behind the cursor at the shared pidx;
+ * every other lane walks on its own exactly as st_rs_cursor_advance() does
+ * unlocked.
+ */
+ST_RS_CURSOR_INLINE void st_rs_cursor_advance_g(const uint8_t *const grp[ST_PL_STEMS],
+						 const uint32_t frame_in_group[ST_PL_STEMS],
+						 const int8_t dirs[ST_PL_STEMS],
+						 const uint32_t src_avail[ST_PL_STEMS],
+						 const uint32_t idx[ST_PL_STEMS],
+						 const st11_audio_frame_t *nxt,
+						 uint32_t rate_q16,
+						 uint32_t frac[ST_PL_STEMS],
+						 uint32_t cur[ST_PL_STEMS],
+						 st11_audio_frame_t *prev,
+						 uint32_t group, uint32_t lead)
+{
+	uint32_t sp, m;
+	uint32_t f0 = frac[lead] + rate_q16;
+	uint32_t c0 = cur[lead];
+
+	while (f0 >= ST_RS_ONE) {
+		f0 -= ST_RS_ONE;
+		c0++;
+		if (c0 >= src_avail[lead]) {
+			c0 = src_avail[lead];
+			for (m = group; m != 0u; m &= m - 1u) {
+				sp = (uint32_t)__builtin_ctz(m);
+				prev->stem_l[sp] = nxt->stem_l[sp];
+				prev->stem_r[sp] = nxt->stem_r[sp];
+			}
+			f0 &= (ST_RS_ONE - 1u);
+			break;
+		}
+		{
+			uint32_t pc = c0 - 1u;
+			uint32_t pidx;
+
+			if (pc >= src_avail[lead]) {
+				pc = src_avail[lead] - 1u;
+			}
+			pidx = (uint32_t)((int32_t)frame_in_group[lead] +
+					   dirs[lead] * (int32_t)pc);
+			for (m = group; m != 0u; m &= m - 1u) {
+				sp = (uint32_t)__builtin_ctz(m);
+				if (pidx == idx[sp]) {
+					prev->stem_l[sp] = nxt->stem_l[sp];
+					prev->stem_r[sp] = nxt->stem_r[sp];
+				} else {
+					st_pl_decode_stem_inline(grp[sp], pidx,
+								 &prev->stem_l[sp],
+								 &prev->stem_r[sp]);
+				}
+			}
+		}
+	}
+	for (m = group; m != 0u; m &= m - 1u) {
+		sp = (uint32_t)__builtin_ctz(m);
+		frac[sp] = f0;
+		cur[sp]  = c0;
+	}
+	for (m = ~group & ((1u << ST_PL_STEMS) - 1u); m != 0u; m &= m - 1u) {
+		sp = (uint32_t)__builtin_ctz(m);
+		frac[sp] += rate_q16;
+		while (frac[sp] >= ST_RS_ONE) {
+			frac[sp] -= ST_RS_ONE;
+			cur[sp]++;
+			if (cur[sp] >= src_avail[sp]) {
+				cur[sp] = src_avail[sp];
+				prev->stem_l[sp] = nxt->stem_l[sp];
+				prev->stem_r[sp] = nxt->stem_r[sp];
+				frac[sp] &= (ST_RS_ONE - 1u);
+				break;
+			}
+			{
+				uint32_t pc = cur[sp] - 1u;
+				uint32_t pidx;
+
+				if (pc >= src_avail[sp]) {
+					pc = src_avail[sp] - 1u;
+				}
+				pidx = (uint32_t)((int32_t)frame_in_group[sp] +
+						   dirs[sp] * (int32_t)pc);
+				if (pidx == idx[sp]) {
+					prev->stem_l[sp] = nxt->stem_l[sp];
+					prev->stem_r[sp] = nxt->stem_r[sp];
+				} else {
+					st_pl_decode_stem_inline(grp[sp], pidx,
+								 &prev->stem_l[sp],
+								 &prev->stem_r[sp]);
+				}
+			}
+		}
+	}
+}
+
+/* Finish: the group reports its lead's fraction and count for every member. */
+ST_RS_CURSOR_INLINE void st_rs_cursor_finish_g(const uint32_t frac[ST_PL_STEMS],
+						const uint32_t cur[ST_PL_STEMS],
+						const uint32_t src_avail[ST_PL_STEMS],
+						uint32_t frac_io[ST_PL_STEMS],
+						uint32_t used_out[ST_PL_STEMS],
+						uint32_t group, uint32_t lead)
+{
+	uint32_t sp;
+	const uint32_t ul = (cur[lead] > src_avail[lead]) ? src_avail[lead] : cur[lead];
+
+	for (sp = 0; sp < ST_PL_STEMS; sp++) {
+		if (group & (1u << sp)) {
+			frac_io[sp]  = frac[lead];
+			used_out[sp] = ul;
+		} else {
+			frac_io[sp]  = frac[sp];
+			used_out[sp] = (cur[sp] > src_avail[sp]) ? src_avail[sp] : cur[sp];
+		}
+	}
+}
+
 #endif /* ST_RS_CURSOR_H */
