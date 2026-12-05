@@ -4078,7 +4078,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		st_xport_converge(g_stem_stream, s_stem_transport,
 				  s_stem_rate_frac, &s_xp_diag);
 
-		uint32_t lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+		uint32_t lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 
 		/* ---- THE WRAP, ARMED BEFORE THE BOUNDARY ------------------
 		 * The wrap is now the ONLY transition that moves the transport,
@@ -4126,7 +4126,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			s_stem_jump_pend = 0u;
 			/* The playhead is at loop_start now: the boundary it is
 			 * heading for is this lap's, not the next period's. */
-			lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+			lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 		}
 
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {

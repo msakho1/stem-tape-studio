@@ -427,7 +427,7 @@ REQUIRED_SUBSTRINGS = {
         # st67: the formula lives in st_transport.h (st_xport_loop_end()),
         # is called before the arm AND again after the jump, and is exercised
         # by tests/test_transport_gate.c's late-engage loop cases.
-        "st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi)",
+        "st_xport_loop_end(lp_on, tr, lp_lo, lp_hi)",
         # THE LOOP WINDOW BOUNDS THE RUN, now once per HEAD and in the
         # direction that head is travelling: forward it stops at loop_end,
         # backward at loop_start. Both spellings are required, because

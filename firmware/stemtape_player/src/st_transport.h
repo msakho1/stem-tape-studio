@@ -189,14 +189,27 @@ ST_XPORT_INLINE bool st_xport_ordinary(const st_stream_t *st)
 
 /* The loop boundary the transport is heading for. Past loop_end (a loop
  * engaged or shortened behind the head) it is the next whole period, so
- * neither engaging nor resizing ever seeks. */
-ST_XPORT_INLINE uint32_t st_xport_loop_end(bool lp_on, uint32_t pos,
+ * neither engaging nor resizing ever seeks.
+ *
+ * st71: AND NEVER PAST THE SONG. With the head beyond a shortened loop's end
+ * and less than one period of song left, "the next whole period" is a frame
+ * the song does not have. The head then ran to the last frame and parked at
+ * END_OF_SONG -- inside an active loop, where the end-of-song handling is
+ * deliberately switched off (the loop is supposed to own the boundary) and
+ * the backstop was waiting for a boundary that could not be reached. All
+ * four stems silent, transport "playing", until PLAY. The song's end is the
+ * boundary in that case: the head wraps there, exactly as a window whose end
+ * IS the song end already does. */
+ST_XPORT_INLINE uint32_t st_xport_loop_end(bool lp_on, const st_stream_t *tr,
 					    uint32_t lp_lo, uint32_t lp_hi)
 {
+	const uint32_t pos = tr->song_frame;
+
 	if (lp_on && pos >= lp_hi) {
 		const uint32_t len = lp_hi - lp_lo;
+		const uint32_t end = lp_lo + ((pos - lp_lo) / len + 1u) * len;
 
-		return lp_lo + ((pos - lp_lo) / len + 1u) * len;
+		return (end > tr->frames && tr->frames > lp_lo) ? tr->frames : end;
 	}
 	return lp_hi;
 }

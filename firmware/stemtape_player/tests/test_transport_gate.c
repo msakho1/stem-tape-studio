@@ -739,7 +739,7 @@ static void audio_block(void)
 
 		st_xport_converge(S, TRANSPORT, FRAC, &D);
 
-		uint32_t lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+		uint32_t lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 
 		if (st_xport_wrap_arm(lp_on, &JUMP_PEND, JUMP_WRAP, &JUMP_TO, &SEAM_LO, &SEAM_HI,
 				      &SEAM, tr, lp_lo, lp_end, seam_src, FRAC[TRANSPORT],
@@ -762,7 +762,7 @@ static void audio_block(void)
 			wraps0 = D.wraps;
 			(void)st_xport_wrap_jump(S, TRANSPORT, JUMP_TO, &SEAM, &D);
 			JUMP_PEND = 0u;
-			lp_end = st_xport_loop_end(lp_on, tr->song_frame, lp_lo, lp_hi);
+			lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 			for (sk = 0; sk < NS; sk++) {
 				if (S[sk].reverse && S[sk].song_frame != rev_before[sk]) {
 					O.rev_seeked_by_wrap++;
