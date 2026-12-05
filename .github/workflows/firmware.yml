@@ -2909,7 +2909,7 @@ jobs:
                    'FUNCTION + Volume still walks the FX target' \
                    'does not disengage the effect' \
                    'PLAY + Volume resizes' \
-                   'GLOBAL scope, loop' \
+                   'on the master, loop' \
                    'Volume is still master volume' \
                    "that effect's parameter, and nothing else" \
                    'pitch, only' \
