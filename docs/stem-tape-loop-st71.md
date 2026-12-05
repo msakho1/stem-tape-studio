@@ -294,12 +294,32 @@ storage, MIDI, power, EOF policy. No scratch.
 
 ## 7. Realtime and memory
 
-The figures from the linked image are in the delivery report (CI produces
-them). What changed for the audio thread: `st_fx_visual()` keeps three more
-references and does one divide — 509 cycles a block against st70's 342 in a
-like-for-like local build of the rack (1.99 per frame, 0.15 % of the core);
-three diagnostic counters; one compare per loop-boundary computation. No
-per-sample work, no buffer, no storage read, no extra ADC conversion.
+Candidate: **st71, `d034401`**, CI run 47470145940, all four jobs green.
+129,196 bytes, SHA-256
+`f24886bd10bca8040db24dd7a469fe4d2c139ad546fc40af4aba4b9457538de3`.
+
+| From the linked image | st70 (`0731bad`) | st71 (`d034401`) |
+|---|---:|---:|
+| Rack, all four (modelled cycles/frame) | 242.2 | 242.2 |
+| Rack, all four, distortion hardest | 322.2 | 322.2 |
+| Rack, worst single block | 541.8 | 541.8 |
+| filter / echo / distortion / stutter | 46.4 / 65.2 / 118.6 / 12.6 | 46.4 / 65.2 / 118.6 / 12.6 |
+| `st_fx_visual` (the LEDs' audio-thread cost) | 342 cycles/block, 1.34/frame, 0.10 % | 510 cycles/block, 1.99/frame, 0.15 % |
+| FLASH | 128,060 B | 129,196 B (+1,136) |
+| RAM used / free (linker) | 224,350 / 37,794 | 224,478 / 37,666 (−128) |
+| Above the 32,768 B floor | 5,026 B | 4,898 B |
+| Stack frames: render run / audio block / rack | 228 / 332 / 100 | 228 / 332 / 100 |
+
+The cycle figures are a model priced from the linked image, not a measurement
+on the device. The kernels are untouched and cost what they did. The 128
+bytes of RAM are the two diagnostic blocks (STLP, STLAD: 52 B), five bytes of
+LED-reference state, the ladder's and loop route's new fields, and section
+alignment.
+
+What changed for the audio thread: `st_fx_visual()` keeps three references
+and does one divide (+168 cycles a block); three diagnostic counters; one
+compare where the loop boundary is computed. No per-sample work, no buffer,
+no storage read, no extra ADC conversion.
 
 ---
 
