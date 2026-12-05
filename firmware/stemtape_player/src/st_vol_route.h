@@ -57,9 +57,9 @@
  *      running or not. What it fires for a press the loop owns is routed to
  *      the loop: a quick tap it withheld becomes the loop resize the tap was
  *      meant to be (st67 turned it into a master-volume step and did not
- *      resize); a press held past the chord window reaches the loop
- *      dispatcher on the rail as it always did, so the window-expiry fire is
- *      dropped rather than counted twice.
+ *      resize) -- and so is the fire of a press held past the chord window
+ *      (st71; st68 dropped that one and waited for the rail, which lost
+ *      every press that ended first).
  *   4. Master volume steps only for a press nobody else owns. The pitch
  *      rocker never reaches it.
  *
@@ -156,10 +156,25 @@ static inline bool st_vol_route_loop_claimed(const st_vol_route_t *r)
 
 /*
  * STEP 2, right after the overlay, before the loop dispatcher. Returns the
- * loop-resize direction a withheld TAP should be (-1, +1) or 0, and claims the
- * press for the loop when it is one. Only a fire on a pass where the debounced
- * rail is already idle is a tap; a fire with the button still down is the
- * chord window expiring, and the dispatcher takes that press from the rail.
+ * loop-resize direction of the overlay's fire (-1, +1) or 0, and claims the
+ * press for the loop.
+ *
+ * st71: EVERY FIRE WHILE THE LOOP OWNS VOLUME IS THE RESIZE, tap or not.
+ *
+ * The overlay fires exactly once per press: on release if the press was
+ * shorter than its chord window, or when the window expires with the button
+ * still down. st68 handed only the first kind on. The second it left for the
+ * dispatcher to "take from the rail" -- which needs the rail to hold for
+ * ST_CTL_VOL_SETTLE more passes AFTER the window has expired. A press that
+ * ended in between was neither: no tap, no settled level, NO RESIZE. With
+ * PLAY held (8 ms passes) that swallowed every press of about 130..160 ms;
+ * with FUNCTION held (main.c's FUNCTION branch, 25 ms passes) every press of
+ * about 130..220 ms -- the length of an ordinary deliberate press. Three of
+ * them down and three up could leave the loop anywhere.
+ *
+ * So the fire is the edge, always, and the rail is not consulted for a press
+ * the loop has claimed (st_vol_route_loop_dir(), below): one press, one
+ * fire, one resize, whatever its length.
  */
 static inline int st_vol_route_loop_tap(st_vol_route_t *r, bool fire_minus, bool fire_plus,
 					 bool loop_owns)
@@ -168,10 +183,21 @@ static inline int st_vol_route_loop_tap(st_vol_route_t *r, bool fire_minus, bool
 		return 0;
 	}
 	r->loop_claim = true;
-	if (r->deb != VOL_NONE) {
+	return fire_minus ? -1 : 1;
+}
+
+/*
+ * The LEVEL the loop dispatcher is shown for this pass: 0 while the loop has
+ * claimed the press (its edge arrives through st_vol_route_loop_tap() and
+ * must not be counted a second time off the rail), otherwise the plain
+ * direction of `vraw`.
+ */
+static inline int st_vol_route_loop_dir(const st_vol_route_t *r, enum vol_btn vraw)
+{
+	if (r->loop_claim) {
 		return 0;
 	}
-	return fire_minus ? -1 : 1;
+	return (vraw == VOL_DOWN) ? -1 : (vraw == VOL_UP) ? 1 : 0;
 }
 
 /*

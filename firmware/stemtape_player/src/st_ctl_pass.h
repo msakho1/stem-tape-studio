@@ -137,8 +137,9 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	/* 2. */
 	st_fx_ctl_service(p->fx, &fi, p->fxo);
 
-	/* 3. A tap the overlay withheld while the loop owns Volume is the
-	 *    loop's resize, not master volume. */
+	/* 3. A press the overlay withheld while the loop owns Volume is the
+	 *    loop's resize, not master volume -- delivered when the overlay
+	 *    fires, whether the button is already up (a tap) or still down. */
 	tap = st_vol_route_loop_tap(p->vol, p->fxo->vol_minus_fire, p->fxo->vol_plus_fire,
 				    loop_owns);
 
@@ -161,7 +162,7 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	ci.fn_tap_resolves_on_release = p->fxo->fx_open;
 	/* Only the master-volume pair maps to a loop division. The rocker is a
 	 * different control and must never resize a loop. */
-	ci.vol_dir         = (st_vraw == VOL_DOWN) ? -1 : (st_vraw == VOL_UP) ? 1 : 0;
+	ci.vol_dir         = (int8_t)st_vol_route_loop_dir(p->vol, st_vraw);
 	ci.vol_tap_dir     = (int8_t)tap;
 	ci.function_down   = in->function_down;
 	ci.stem_song       = in->stem_song;
