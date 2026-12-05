@@ -88,8 +88,8 @@ MUTATIONS = [
      "Same, for the distortion."),
 
     ("LM-12 latched effects vanish when the overlay is shut", LED,
-     "\t\tlift(out, ST_LED_S2, f > d ? f : d);\n\t\tlift(out, ST_LED_S3, e > t ? e : t);\n",
-     "\t\t(void)f; (void)d; (void)e; (void)t;\n", [],
+     "\tif (in->playing && in->song_selected) {\n\t\tconst uint8_t f = fx_light(in, 0u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);\n",
+     "\tif (in->playing && in->song_selected && in->fx_open) {\n\t\tconst uint8_t f = fx_light(in, 0u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);\n", [],
      "No indication that an effect is still sounding after leaving FX mode."),
 
     ("LM-13 the stutter's phase is not the playhead's position in the fragment", FX,
@@ -126,6 +126,60 @@ MUTATIONS = [
     ("LM-20 silence is shown as loud as the effect recently was", FX,
      "\tif (h < ST_FX_VIS_LEVEL_FLOOR) {\n\t\treturn 0u;\n\t}\n", "", [],
      "An effect on a silent stem never returns to its floor."),
+
+    # ---- st73 -----------------------------------------------------------
+    ("LM-21 the light map is linear in the level again (st72)", LED,
+     "\treturn (uint8_t)(floor + (span * x * x) /\n\t\t\t (ST_LED_FX_LEVEL_SPAN * ST_LED_FX_LEVEL_SPAN));\n",
+     "\treturn (uint8_t)(floor + (span * x) / ST_LED_FX_LEVEL_SPAN);\n", [],
+     "NOT REACTIVE ENOUGH (st72 on the device): a repeat 12 dB down is still half "
+     "as bright, and a transient barely clears the sustain."),
+
+    ("LM-22 an effect's light is held under the chase's ceiling with no chase on the row", LED,
+     "\t\t\t\t\t\t   loop_chase ? ST_LED_FX_MAX\n\t\t\t\t\t\t\t      : ST_LED_FX_TRACK_MAX);\n",
+     "\t\t\t\t\t\t   loop_chase ? ST_LED_FX_MAX\n\t\t\t\t\t\t\t      : ST_LED_FX_MAX);\n", [],
+     "The whole range is not used: 56..150 everywhere, as st72 was."),
+
+    ("LM-23 the echo fills the dark half of the stutter's flash on S3", LED,
+     "in->fx_stutter_state == ST_LED_STUT_REPEAT) {\n\t\t\tlift(out, ST_LED_S3, t);\n",
+     "in->fx_stutter_state == ST_LED_STUT_REPEAT) {\n\t\t\tlift(out, ST_LED_S3, e > t ? e : t);\n", [],
+     "With both time effects on, the retriggers cannot be seen."),
+
+    ("LM-24 the hand takes the whole side row from the effects (st72)", LED,
+     "\tif (fx_on_side(in)) {\n",
+     "\tif (fx_on_side(in) && !in->scr_on) {\n", [],
+     "MASKED: a latched effect's light vanishes for as long as the tape is being "
+     "scratched."),
+
+    ("LM-25 the FX target acknowledgement is never drawn", LED,
+     "\tif (!in->fx_ack_on || t >= ST_LED_ACK_TOTAL_MS) {\n\t\treturn;\n",
+     "\tif (in->fx_ack_on || !in->fx_ack_on) {\n\t\treturn;\n", [],
+     "A committed target selection gets no answer (st72)."),
+
+    ("LM-26 the acknowledgement has no dark guard", LED,
+     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
+     "\t\t((t < a1) || (t >= b0 && (t < b1 || a0 != 0u))) ? ST_LED_MAX : 0u;\n", [],
+     "On the loop chase's own LED the two flashes are the chase with one notch in it."),
+
+    ("LM-27 the acknowledgement is one flash", LED,
+     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
+     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1 && t < a0)) ? ST_LED_MAX : 0u;\n", [],
+     "Once, not twice."),
+
+    ("LM-28 the acknowledgement does not end", LED,
+     "\tif (!in->fx_ack_on || t >= ST_LED_ACK_TOTAL_MS) {\n\t\treturn;\n",
+     "\tif (!in->fx_ack_on || t >= 100000u) {\n\t\treturn;\n", [],
+     "The Track LED stays dark after the flashes instead of going back to the layers."),
+
+    ("LM-29 the acknowledgement is on the wrong Track LED", LED,
+     "\tout->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] =\n",
+     "\tout->level[ST_LED_TRACK_FIRST + ((in->fx_ack_stem + 1u) & 3u)] =\n", [],
+     "It answers for a stem that was not selected."),
+
+    ("LM-30 the distortion's level is peak-relative again (st72)", FX,
+     "\trel = (uint32_t)half_win + h - a;        /* 0 .. REL_MAX by the clamp above */\n",
+     "\trel = (uint32_t)ST_FX_VIS_REL_MAX - ((a > h) ? (uint32_t)(a - h) : 0u) + (half_win & 0u);\n", [],
+     "NEARLY STATIC (st72 on the device): a driven signal sits at the top of the "
+     "window and an arriving note adds nothing."),
 
     ("LM-15 the parameter bar is not drawn", LED,
      "\t\tif (in->fx_param_show) {\n", "\t\tif (in->fx_param_show && !in->fx_open) {\n", [],

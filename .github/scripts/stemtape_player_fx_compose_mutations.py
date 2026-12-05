@@ -158,6 +158,23 @@ MUTATIONS = [
      "GLOBAL scope has no target; the stem it would return to is moved "
      "behind the player's back."),
 
+    # ---- st73: the target acknowledgement --------------------------------
+    ("FC-27 a committed target hold is never acknowledged", FXC,
+     "\t\t}\n\t\tout->target_ack = true;\n",
+     "\t\t}\n", [],
+     "No answer to the gesture (st72 on the device)."),
+
+    ("FC-28 only a CHANGE of target is acknowledged", FXC,
+     "\t\t\tout->target_changed = true;\n\t\t}\n\t\tout->target_ack = true;\n",
+     "\t\t\tout->target_changed = true;\n\t\t\tout->target_ack = true;\n\t\t}\n", [],
+     "Holding the stem that is already the target gets no answer: the player "
+     "cannot tell a hold that registered from one that did not."),
+
+    ("FC-29 the FUNCTION + Volume walk raises the acknowledgement too", FXC,
+     "\t}\n\tout->target_changed = true;\n}\n",
+     "\t}\n\tout->target_changed = true;\n\tout->target_ack = true;\n}\n", [],
+     "The flashes are the hold gesture's answer; a walk has its own display."),
+
     ("FC-12 FX mode erases the loop chase (st69's exclusive overlay display)", LED,
      "\t\tif (!loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n",
      "\t\tif (!loop_chase || loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n", [],

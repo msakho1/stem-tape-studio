@@ -1752,13 +1752,23 @@ def main() -> int:
     # ceiling, whether a session can reach the power hold or add an ADC
     # conversion. This section is that half.
     report.append("")
-    report.append("## L. Master scratch (st_scratch.h, st72)")
+    report.append("## L. Master scratch (st_scratch.h, st72; reworked st73)")
     report.append("")
     full_all = open(main_c_path, errors="ignore").read()
     full_src = strip_c_comments(full_all)
     pwr_body = code_only(substrings_in_function(lines, func_of_line, "power_hold_service"))
     looper_code = code_only(substrings_in_function(lines, func_of_line, "looper_audio_block"))
     eos_code = code_only(substrings_in_function(lines, func_of_line, "stem_streams_end_of_song"))
+    # st73: st_transport.h's runway functions and the mailbox peek, as text
+    _src_dir = os.path.dirname(os.path.abspath(main_c_path))
+    _xp = strip_c_comments(open(os.path.join(_src_dir, "st_transport.h")).read())
+    _a = _xp.find("st_xport_runway_has(")
+    _b = _xp.find("st_xport_gov_reset(")
+    xport_runway_src = _xp[_a:_b] if 0 <= _a < _b else ""
+    _mb = strip_c_comments(open(os.path.join(_src_dir, "st_stem_bufmbox.h")).read())
+    _a = _mb.find("st_stem_mbox_peek(")
+    peek_src = _mb[_a:_mb.find("}", _a)] if _a >= 0 else ""
+    led_code = code_only(substrings_in_function(lines, func_of_line, "led_service"))
     p_pwr = main_code.find("power_hold_service(")
     p_pass = main_code.find("st_ctl_pass_route(")
     p_pub = main_code.find("st_scr_cmd(&g_stem_scr_out)")
@@ -1811,10 +1821,77 @@ def main() -> int:
         "NO ADC CONVERSION WAS ADDED: main.c still has exactly 10 ladder_read() call "
         "sites, the st71 count (postmortem 2.3, S1)":
             n_adc == 10,
-        "the audio thread takes the hand's velocity once per block, with the song's "
-        "own rate as the scratch speed and the PITCH CEILING as the limit":
-            re.search(r"st_scr_xport_block\(&s_scr,\s*\(uint32_t\)atomic_get\(&g_stem_scr_cmd\),"
-                      r"\s*pitch_q16,\s*st_pitch_ceiling_q16\(\),\s*normal_q16\)", blk_code),
+        "st73: the audio thread takes the hand's velocity once per block from ONE "
+        "read of the command word, the transport's own rate (where it starts from "
+        "and returns to) and the storage governor's cap -- no pitch, no ceiling: "
+        "the hand's speeds are st_scratch.h's own":
+            len(re.findall(r"atomic_get\(&g_stem_scr_cmd\)", blk_code)) == 1 and
+            re.search(r"const uint32_t scr_cmd\s*=\s*\(uint32_t\)atomic_get\(&g_stem_scr_cmd\);",
+                      blk_code) and
+            re.search(r"st_scr_xport_block\(&s_scr,\s*scr_cmd,\s*normal_q16,\s*scr_cap\)",
+                      blk_code) and
+            len(re.findall(r"\bst_scr_xport_block\(", blk_code)) == 1 and
+            "st_pitch_ceiling_q16" not in blk_code,
+        "st73: THE GOVERNOR IS FED ONE NUMBER FOR THE WHOLE TAPE: the runway is "
+        "measured over all four streams and mailboxes with the loop pin's own "
+        "lookup and the loop window, in the commanded direction (forward with no "
+        "hand), BEFORE the velocity is taken; with a hand at rest it is reset; and "
+        "its cap goes to st_scr_xport_block() and nowhere else":
+            re.search(r"const int gov_dir\s*=\s*\(\(scr_cmd\s*&\s*ST_SCR_CMD_ON\)\s*!=\s*0u\)\s*\?\s*"
+                      r"st_scr_cmd_dir\(scr_cmd\)\s*:\s*1;", blk_code) and
+            re.search(r"scr_runway\s*=\s*st_xport_runway\(g_stem_stream,\s*g_stem_mbox,\s*gov_dir,"
+                      r"\s*ST_STEM_GEOM\.sector_count,\s*stem_loop_pin_lookup,\s*g_on,\s*g_lo,",
+                      blk_code) and
+            re.search(r"scr_cap\s*=\s*st_xport_gov_cap\(&s_scr_gov,\s*scr_runway,\s*scr_edge,\s*"
+                      r"gov_dir,\s*ST_PL_REFILL_GROUPS\);", blk_code) and
+            0 <= blk_code.find("st_xport_runway(") < blk_code.find("st_xport_gov_cap(")
+              < blk_code.find("st_scr_xport_block(") and
+            len(re.findall(r"\bscr_cap\b", blk_code)) == 3 and
+            re.search(r"\}\s*else\s*\{\s*st_xport_gov_reset\(&s_scr_gov\);", blk_code),
+        "st73: THE GOVERNOR LOOKS AND DOES NOT TOUCH: st_transport.h's runway reads "
+        "the ring through st_stem_mbox_peek() only -- it acquires, releases and "
+        "requests nothing -- and the peek is one load with no store":
+            "st_stem_mbox_peek(" in xport_runway_src and
+            "try_acquire" not in xport_runway_src and "mbox_release" not in xport_runway_src and
+            "set_requested" not in xport_runway_src and "st_atomic_set" not in peek_src and
+            "st_atomic_get(" in peek_src,
+        "st73: the scrub is published to the lights from the COMMAND, not from the "
+        "speed -- a stroke's peak is faster than the scrub":
+            re.search(r"if\s*\(\(scr_cmd\s*&\s*ST_SCR_CMD_SCRUB\)\s*!=\s*0u\)\s*\{\s*"
+                      r"pub\s*\|=\s*ST_SCR_PUB_SCRUB;", blk_code) and
+            "rate_q16 > pitch_q16" not in blk_code,
+        "st73: THE DIAGNOSTIC COUNTS EVERY LINK, PER DIRECTION: raw rail edges, "
+        "debounced edges and strokes commanded on the control thread; strokes "
+        "taken up, blocks at each sign, the peak at each sign and the source "
+        "frames the master lane actually consumed on the audio thread; printed "
+        "once, after the fact, as STSCR2":
+            all(re.search(pat, full_src) for pat in (
+                r"if\s*\(so->raw_fwd_edge\)\s*g_stem_scr_cdiag\.raw\[0\]\+\+",
+                r"if\s*\(so->raw_back_edge\)\s*g_stem_scr_cdiag\.raw\[1\]\+\+",
+                r"if\s*\(so->deb_fwd_edge\)\s*g_stem_scr_cdiag\.deb\[0\]\+\+",
+                r"if\s*\(so->deb_back_edge\)\s*g_stem_scr_cdiag\.deb\[1\]\+\+",
+                r"if\s*\(so->stroke_fwd\)\s*g_stem_scr_cdiag\.strokes\[0\]\+\+",
+                r"if\s*\(so->stroke_back\)\s*g_stem_scr_cdiag\.strokes\[1\]\+\+")) and
+            re.search(r"g_stem_scr_diag\.vblocks\[vi\]\+\+", blk_code) and
+            re.search(r"g_stem_scr_diag\.vpeak_q16\[vi\]\s*=\s*rate_q16", blk_code) and
+            re.search(r"g_stem_scr_diag\.strokes\[\(s_scr\.dir\s*<\s*0\)\s*\?\s*1\s*:\s*0\]\+\+",
+                      blk_code) and
+            re.search(r"g_stem_scr_diag\.travel\[\(xdir\s*<\s*0\)\s*\?\s*1\s*:\s*0\]\s*\+=\s*"
+                      r"stem_used\[s_stem_transport\];", blk_code) and
+            len(re.findall(r'printk\("STSCR2 ', full_src)) == 1 and
+            "printk(" not in blk_code,
+        "st73: THE FX TARGET ACKNOWLEDGEMENT is raised by the control pass's "
+        "one-pass verdict and by nothing else, timed from the pass's own clock "
+        "reading, and drawn by led_service() from elapsed time -- no sleep, no ADC "
+        "read, nothing on the audio thread":
+            len(re.findall(r"s_fx_ack_live\s*=\s*true;", full_src)) == 1 and
+            re.search(r"if\s*\(g_stem_fx_out\.target_ack\)\s*\{\s*s_fx_ack_stem\s*=\s*"
+                      r"g_stem_fx_out\.target_stem;\s*s_fx_ack_ms0\s*=\s*pi\.now_ms;\s*"
+                      r"s_fx_ack_live\s*=\s*true;", main_code) and
+            re.search(r"if\s*\(el\s*<\s*ST_LED_ACK_TOTAL_MS\)\s*\{\s*in\.fx_ack_on\s*=\s*true;",
+                      led_code) and
+            "s_fx_ack" not in blk_code and "k_msleep" not in led_code and
+            n_adc == 10,
         "the block's rate is the velocity's magnitude and its direction the "
         "velocity's sign; at rest the direction is left where it was":
             re.search(r"rate_q16\s*=\s*\(uint32_t\)\(\(v\s*<\s*0\)\s*\?\s*-v\s*:\s*v\)", blk_code) and

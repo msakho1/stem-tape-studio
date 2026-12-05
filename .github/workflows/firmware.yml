@@ -2928,7 +2928,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_fx_compose_mutations.py \
             audit/fx-compose-mutations.md | tee audit/fx-compose-mut.txt
-          grep -q 'All 26 mutations compile and turn the gate red' audit/fx-compose-mutations.md
+          grep -q 'All 29 mutations compile and turn the gate red' audit/fx-compose-mutations.md
           {
             echo '### Stem Tape FX composition (st69)'
             echo '```text'
@@ -3079,7 +3079,20 @@ jobs:
         # model's, printed for the record), the tape.
         # NOT HERE: how a scratch sounds, what the rocker feels like, whether
         # the real eMMC keeps up. Hardware questions, listed as such in
-        # docs/stem-tape-scratch-st72.md.
+        # docs/stem-tape-scratch-st73.md.
+        #
+        # st73. st72 came back from the device 61/64: FUNCTION + rocker
+        # forward did nothing audible, the response was not vinyl, the scrub
+        # was late and slow. Forward was the song's own speed BY DESIGN, and
+        # this gate had passed because it checked exactly that. It now holds
+        # the opposite, from the rail up: a forward press -- including the
+        # samples the ADC can catch on the sweep through the rocker-down and
+        # Volume- bands -- is a positive command, a positive velocity that
+        # is NOT the song's, and tape further on than playback would take
+        # it. And the new things: a press is a stroke (peak, run-down,
+        # drag), the same both ways; the scrub at 750 ms; the storage
+        # governor that eases the tape into the edge of memory instead of
+        # stalling on it.
         working-directory: ${{ github.workspace }}/project
         run: |
           set -euo pipefail
@@ -3102,10 +3115,15 @@ jobs:
           ./audit/test_scratch_gate | tee audit/scratch-gate.txt
           grep -q 'SCRATCH GATE PASSED' audit/scratch-gate.txt
           for Q in 'the gesture: FUNCTION alone is nothing' \
-                   'the envelope: scratch is the song' \
+                   'the envelope (st73): a press is a stroke' \
+                   'the governor: the tape may not reach the end of what is in memory' \
                    'FUNCTION held alone for three seconds' \
                    'engage, turn, rest, release through the real control pass' \
-                   'back for N blocks then forward for N' \
+                   'FUNCTION + rocker FORWARD, from the rail (st73)' \
+                   'the response, through the real control pass' \
+                   'the scrub: not before 750 ms' \
+                   'transient and sustained: a stroke goes above the sustained limit' \
+                   'a stroke back then the same stroke forward' \
                    'a thousand changes of direction' \
                    'storage: sustained backward costs what forward costs' \
                    'starvation under the hand' \
@@ -3120,9 +3138,9 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_scratch_mutations.py \
             audit/scratch-mutations.md | tee audit/scratch-mut.txt
-          grep -q 'All 35 mutations compile and turn the gate red' audit/scratch-mutations.md
+          grep -q 'All 55 mutations compile and turn the gate red' audit/scratch-mutations.md
           {
-            echo '### Stem Tape master scratch (st72)'
+            echo '### Stem Tape master scratch (st72, reworked st73)'
             echo '```text'
             grep -E '^case|^    |PASSED|FAILED' audit/scratch-gate.txt
             echo '```'
@@ -3159,6 +3177,7 @@ jobs:
                    'STUTTER: one flash per retrigger' \
                    'FILTER: the light is the filtered signal' \
                    'DISTORTION: the light is the driven signal' \
+                   'DISTORTION (st73): a steady driven tone reads in the middle' \
                    'STUTTER at its shortest fragment' \
                    'overlay shut, effects still on' \
                    'asking for the lights changes nothing'; do
@@ -3167,7 +3186,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_led_compose_mutations.py \
             audit/led-compose-mutations.md | tee audit/led-compose-mut.txt
-          grep -q 'All 20 mutations compile and turn a gate red' audit/led-compose-mutations.md
+          grep -q 'All 30 mutations compile and turn a gate red' audit/led-compose-mutations.md
           {
             echo '### Stem Tape LED composition (st70)'
             echo '```text'
@@ -3918,6 +3937,9 @@ jobs:
           ./audit/test_st_led_mvp | tee audit/led-acceptance-matrix.txt
           # st72: the scratch layer's case is part of the matrix
           grep -qF 'Master scratch (st72)' audit/led-acceptance-matrix.txt
+          # st73: contrast, the stutter on a shared LED, effects under the
+          # hand, and the FX target acknowledgement
+          grep -qF 'two flashes acknowledge an FX target' audit/led-acceptance-matrix.txt
           {
             echo '### Stem Tape MVP LED acceptance matrix'
             echo '```text'

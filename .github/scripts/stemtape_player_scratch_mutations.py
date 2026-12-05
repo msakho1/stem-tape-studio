@@ -80,18 +80,17 @@ MUTATIONS = [
      "its reverse is silently discarded as a place."),
 
     # ---- the velocity ------------------------------------------------------
-    ("SM-7 the scratch speed is the pitch applied twice", SCR,
-     "\t\tconst int32_t mag = (int32_t)((cmd & ST_SCR_CMD_SCRUB) ? ceil_q16\n"
-     "\t\t\t\t\t\t\t\t       : scratch_q16);\n",
-     "\t\tconst int32_t mag = (int32_t)((cmd & ST_SCR_CMD_SCRUB) ? ceil_q16\n"
-     "\t\t\t\t\t\t\t\t       : (uint32_t)(((uint64_t)scratch_q16 *\n"
-     "\t\t\t\t\t\t\t\t\t\t     normal_q16) >> 16));\n", [],
-     "DOUBLE RATE SCALING: a song pitched down scratches slower than it "
-     "plays, one pitched up faster."),
+    ("SM-7 forward under the hand is the song's own speed (st72's forward defect)", SCR,
+     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16 : x->stroke_q16;\n",
+     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16\n"
+     "\t\t\t     : ((dir > 0) ? normal_q16 : x->stroke_q16);\n", [],
+     "THE st72 HARDWARE DEFECT: FUNCTION + rocker forward commands the speed the "
+     "tape already has. Nothing changes, sample for sample, and it sounds like "
+     "nothing happened."),
 
     ("SM-8 with the rocker at rest the tape plays on under the hand", SCR,
-     "\t\t       : (cmd & ST_SCR_CMD_BACK) ? -mag : 0;\n",
-     "\t\t       : (cmd & ST_SCR_CMD_BACK) ? -mag : (int32_t)normal_q16;\n", [],
+     "\t\ttarget = free_target = 0;\n",
+     "\t\ttarget = free_target = (int32_t)normal_q16;\n", [],
      "HIDDEN NORMAL PLAYBACK: FUNCTION held with the rocker at rest is "
      "supposed to be a stationary tape."),
 
@@ -101,22 +100,22 @@ MUTATIONS = [
      "sound laid over a transport that never moved."),
 
     ("SM-10 the velocity steps instead of slewing", SCR,
-     "\tslew = (int32_t)ST_SCR_SLEW_Q16;\n",
-     "\tslew = (int32_t)(8u * ST_RS_ONE);\n", [],
+     "\tint32_t slew = (int32_t)ST_SCR_SLEW_Q16;\n",
+     "\tint32_t slew = (int32_t)(8u * ST_RS_ONE);\n", [],
      "Every push is an instantaneous change of speed -- and of direction: a "
      "click, and no time for storage to turn round."),
 
     ("SM-11 engaging starts the velocity from rest", SCR,
-     "\t\tx->active = true;\n\t\tx->v_q16  = (int32_t)normal_q16;\n",
-     "\t\tx->active = true;\n\t\tx->v_q16  = 0;\n", [],
+     "\t\tx->active     = true;\n\t\tx->v_q16      = (int32_t)normal_q16;\n",
+     "\t\tx->active     = true;\n\t\tx->v_q16      = 0;\n", [],
      "The first block under the hand is a dead stop whatever the tape was "
      "doing."),
 
-    ("SM-12 scrub is twice the storage ceiling", SCR,
-     "\t\tconst int32_t mag = (int32_t)((cmd & ST_SCR_CMD_SCRUB) ? ceil_q16\n",
-     "\t\tconst int32_t mag = (int32_t)((cmd & ST_SCR_CMD_SCRUB) ? ST_RS_RATE_MAX\n", [],
-     "The 2x scrub the request asked about: faster than the eMMC read path is "
-     "validated for (st_pitch.h)."),
+    ("SM-12 the scrub runs at a stroke's peak", SCR,
+     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16 : x->stroke_q16;\n",
+     "\t\twant = scrub ? ST_SCR_PEAK_Q16 : x->stroke_q16;\n", [],
+     "CONTINUOUS 2x: the speed the analysis says four stems cannot be read at. "
+     "The peak is a transient out of memory; the scrub is not."),
 
     ("SM-13 the hand never lets go of the rate", SCR,
      "\tif (!on && x->v_q16 == target) {\n\t\tx->active = false;\n\t\treturn false;\n\t}\n",
@@ -262,6 +261,122 @@ MUTATIONS = [
      "\tst->song_frame -= count;\n", [],
      "st55's 2.9: a parking boundary under a momentary gesture. The tape "
      "reaches the start, parks, and no longer plays when the hand turns away."),
+
+    # ---- st73: the stroke ---------------------------------------------------
+    ("SM-36 a press has no peak: every stroke is the drag", SCR,
+     "\t\t\tx->stroke_q16 = ST_SCR_PEAK_Q16;\n\t\t\tx->struck = true;\n",
+     "\t\t\tx->stroke_q16 = ST_SCR_DRAG_Q16;\n\t\t\tx->struck = true;\n", [],
+     "NOT VINYL (st72 on the device): every gesture is forward or reverse "
+     "playback at one speed."),
+
+    ("SM-37 a stroke never runs down", SCR,
+     "\t\tx->stroke_q16 -= (x->stroke_q16 - ST_SCR_DRAG_Q16) >> ST_SCR_DECAY_SHIFT;\n",
+     "\t\tx->stroke_q16 -= 0u;\n", [],
+     "A UNIFORM RESPONSE: a long press is the peak held, a short one the same "
+     "speed for less time."),
+
+    ("SM-38 the same direction pressed again is not a new stroke", SCR,
+     "\t\tif (dir != (int)x->dir || seq != x->seq) {\n",
+     "\t\tif (dir != (int)x->dir) {\n", [],
+     "Two presses the audio thread did not see a rest between are one stroke: "
+     "the second stab is lost."),
+
+    ("SM-39 backward strokes are half the speed of forward ones", SCR,
+     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)mag;\n",
+     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)(mag / 2u);\n", [],
+     "The two directions are no longer the same gesture."),
+
+    ("SM-40 the storage cap is ignored", SCR,
+     "\t\tmag = (want > cap) ? cap : want;\n",
+     "\t\tmag = (want > cap) ? want : want;\n", [],
+     "A stroke runs off the edge of memory at full speed and stalls: st72's "
+     "hard gap at a turn, at twice the speed."),
+
+    ("SM-41 the governor can hold a pushed tape at a dead stop", SCR,
+     "\t\tconst uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16\n"
+     "\t\t\t\t\t\t\t\t    : cap_q16;\n",
+     "\t\tconst uint32_t cap = cap_q16;\n", [],
+     "With tape that never arrives the transport's own starvation policy is "
+     "never reached: the hand pushes and nothing ever happens."),
+
+    ("SM-42 the governor can only pull a scrub down at the scrub's own gentle slew", SCR,
+     "\t\tif ((t > 0 && v >= g && v < t) || (t < 0 && v <= -g && v > t)) {\n",
+     "\t\tif ((t > 0 && v >= g) || (t < 0 && v <= -g)) {\n", [],
+     "A scrub that storage cannot follow is slowed 1/32 a block: far too late."),
+
+    ("SM-43 the scrub steps in", SCR,
+     "\t\t\tslew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;\n",
+     "\t\t\tslew = (int32_t)ST_SCR_SLEW_Q16;\n", [],
+     "The transition into the scrub is a jump in speed, not an acceleration."),
+
+    ("SM-44 a stroke runs down before the tape has reached it", SCR,
+     "\tif (on && dir != 0 && !scrub && x->v_q16 == target) {\n",
+     "\tif (on && dir != 0 && !scrub) {\n", [],
+     "The peak is never the peak: by the time the slew has brought the tape up, "
+     "the throw has already lost a quarter of itself."),
+
+    ("SM-45 the scrub hold is four seconds again", SCR,
+     "#define ST_SCR_SCRUB_HOLD_MS 750u\n",
+     "#define ST_SCR_SCRUB_HOLD_MS 4000u\n", [],
+     "st72 on the device: much too long."),
+
+    ("SM-46 the gesture reads the rail before the debounce", SCR,
+     "\tconst int8_t deb = st_scr_rocker_dir(in->vdeb);\n",
+     "\tconst int8_t deb = st_scr_rocker_dir(in->vraw);\n", [],
+     "A FORWARD PRESS BEGINS WITH A BACKWARD STROKE: the rocker-up plateau is "
+     "above the rocker-down band, and one sample caught on the sweep is a "
+     "direction."),
+
+    ("SM-47 holding the rocker is a new stroke every pass", SCR,
+     "\t\t\tif (deb != 0 && (out->engaged || deb != deb_was)) {\n",
+     "\t\t\tif (deb != 0 && (out->engaged || deb != deb_was || deb == deb_was)) {\n", [],
+     "The stroke is re-thrown 125 times a second and never runs down."),
+
+    ("SM-48 the stroke's number is not sent to the audio thread", SCR,
+     "\tw |= ((uint32_t)o->stroke_seq << ST_SCR_CMD_SEQ_SHIFT) & ST_SCR_CMD_SEQ_MASK;\n",
+     "\t(void)ST_SCR_CMD_SEQ_MASK;\n", [],
+     "Two presses of one direction are distinguishable only if the audio "
+     "thread happens to sample the rest between them."),
+
+    # ---- st73: the governor -------------------------------------------------
+    ("SM-50 the runway is one stem's, not the least of the four", XPORT,
+     "\t\tif (run < least) {\n\t\t\tleast = run;\n\t\t\t*edge = e;\n",
+     "\t\tif (k == 0u) {\n\t\t\tleast = run;\n\t\t\t*edge = e;\n", [],
+     "INDIVIDUAL STEM RESIDENCY: a late stem does not slow the tape, and the "
+     "other three run into its missing batch."),
+
+    ("SM-51 the runway does not know a loop is a ring", XPORT,
+     "\t\tif (lp_on && lp_end > lp_lo && pos >= lp_lo && pos < lp_end) {\n",
+     "\t\tif (lp_on && lp_end > lp_lo && pos >= lp_lo && pos < lp_end && pos == 0xFFFFFFFFu) {\n", [],
+     "A hand in a loop is slowed into every wrap as if it were the edge of "
+     "memory, and the far side arrives late."),
+
+    ("SM-53 the governor's wait never runs down", XPORT,
+     "\t} else if (runway <= batch && g->age < 255u) {\n\t\tg->age++;\n",
+     "\t} else if (runway <= batch && g->age < 255u) {\n\t\tg->age += 0u;\n", [],
+     "Every block is treated as if the fetch were starting now: the scrub is "
+     "throttled on healthy storage."),
+
+    ("SM-54 the governor lets the tape take the whole runway in one block", XPORT,
+     "#define ST_XPORT_GOV_MIN_Q8   384u    /* 1.5 blocks */\n",
+     "#define ST_XPORT_GOV_MIN_Q8   128u    /* 1.5 blocks */\n", [],
+     "The tape reaches the edge of memory instead of easing into it."),
+
+    ("SM-55 there is no governor", None, "", "", ["-DTG_SCR_NO_GOVERNOR"],
+     "st72's behaviour at st73's speeds: a turn near a batch that was given up "
+     "runs into it and stalls."),
+
+    ("SM-56 a new edge does not restart the governor's wait", XPORT,
+     "\tif (dir != (int)g->dir || edge != g->edge) {\n",
+     "\tif (dir != (int)g->dir) {\n", [],
+     "The batch beyond the NEW edge is taken to have been on request as long as "
+     "the last one was."),
+
+    ("SM-57 the governor does not watch the edge during ordinary playback", None, "", "",
+     ["-DTG_SCR_GOV_COLD"],
+     "THE FIRST FORWARD STROKE IS SLOWER THAN THE SONG: the fetch that has "
+     "nearly finished is taken to be starting on the block the rocker goes "
+     "down."),
 ]
 
 
