@@ -79,6 +79,7 @@ typedef struct {
 	uint8_t  live;
 } blk_t;
 static blk_t B[MAXB];
+static uint32_t WORD[MAXB];           /* the word each block published */
 
 static int32_t noise_q23(double amp)
 {
@@ -144,8 +145,10 @@ static void block(uint32_t b, int32_t *io, uint8_t active, bool open)
 	st_beat_pulse(&timing, b * N, &in.beat);
 	in.fx_open = open;
 	in.fx_momentary = active;
+	in.fx_filter_pos = MACRO[ST_FX_FILTER];
 	led_inputs_from_word(&in, vis);
 	st_led_mvp_decide(&in, &f);
+	WORD[b] = vis;
 
 	memcpy(B[b].light, f.level, sizeof(f.level));
 	B[b].in_rms = sqrt(si / (2.0 * N));
@@ -501,6 +504,13 @@ static void case_stutter_at_its_fastest(void)
 	      "%u retriggers under %u flashes", (unsigned)retrig, (unsigned)rises);
 }
 
+/* The filter light's ceiling at the rig's default cutoff position (st74,
+ * st_led_mvp.c fx_light()): each position toward closed takes a twentieth of
+ * (100 - ST_LED_FX_FILTER_SHUT) percent of the range off the top. */
+#define FILTER_CAP_AT(pos) (ST_LED_FX_TRACK_MAX - ((ST_LED_FX_TRACK_MAX - ST_LED_FX_FLOOR) * \
+			    (100u - ST_LED_FX_FILTER_SHUT) * (pos)) / 2000u)
+#define FILTER_CAP FILTER_CAP_AT(10u)
+
 /* A level-following light, checked the same way for the filter and the
  * distortion: it is ranged on the effect's own output, follows its envelope,
  * does not flicker on a steady signal, and sits at the floor in silence. */
@@ -549,9 +559,14 @@ static void level_light_case(uint8_t fx, const char *name)
 		      "%s: the swell lifts the light well above the middle and it moves "
 		      "through %u levels (%u..%u)", name, hi - lo, lo, hi);
 	} else {
-		CHECK(hi == ST_LED_FX_TRACK_MAX && (unsigned)(hi - lo) >= 60u,
-		      "%s: the swell reaches the full effect brightness and the light moves "
-		      "through %u levels (%u..%u)", name, hi - lo, lo, hi);
+		/* st74: the filter's ceiling is set by where its cutoff is
+		 * (FILTER_CAP), and its level is the mean of two readings, so a
+		 * slow swell comes within a step of that ceiling. */
+		CHECK(hi >= ST_LED_FX_FLOOR + ((FILTER_CAP - ST_LED_FX_FLOOR) * 85u) / 100u &&
+		      hi <= FILTER_CAP && (unsigned)(hi - lo) >= 100u,
+		      "%s: the swell takes the light to the top of the range its cutoff "
+		      "allows (%u of %u) and it moves through %u levels (%u..%u)", name, hi,
+		      (unsigned)FILTER_CAP, hi - lo, lo, hi);
 	}
 
 	/* 2. THE SAME TREMOLO 26 dB QUIETER: the light moves just as far. This
@@ -578,8 +593,9 @@ static void level_light_case(uint8_t fx, const char *name)
 		}
 	}
 	printf("     %s, the same 26 dB quieter: light %u..%u\n", name, lo, hi);
-	CHECK((fx == ST_FX_DIRT ? hi >= 160u : hi == ST_LED_FX_TRACK_MAX) &&
-	      (unsigned)(hi - lo) >= 60u,
+	CHECK((fx == ST_FX_DIRT ? hi >= 160u
+				: hi >= ST_LED_FX_FLOOR + ((FILTER_CAP - ST_LED_FX_FLOOR) * 85u) / 100u) &&
+	      (unsigned)(hi - lo) >= 100u,
 	      "%s: a stem 26 dB quieter still moves the light through %u levels (%u..%u)",
 	      name, hi - lo, lo, hi);
 
@@ -616,10 +632,15 @@ static void level_light_case(uint8_t fx, const char *name)
 		      "(mean %.0f, want about %.0f, deviation %.1f) -- the top is for a note "
 		      "arriving", name, mean, mid, var);
 	} else {
-		CHECK(mean >= ST_LED_FX_TRACK_MAX - 30.0 && var <= 16.0,
-		      "%s: a steady signal is a steady light near the top (mean %.0f, "
-		      "deviation %.1f) -- no flicker the sound does not have", name, mean,
-		      var);
+		/* st74: full against its peak, level with its average: 12 of
+		 * 16, and the square of that of the way up to the ceiling. The
+		 * top is for a note arriving here too. */
+		const double mid = ST_LED_FX_FLOOR + (FILTER_CAP - ST_LED_FX_FLOOR) * (144.0 / 256.0);
+
+		CHECK(mean >= mid - 20.0 && mean <= mid + 20.0 && var <= 16.0,
+		      "%s: a steady signal is a steady light part-way up (mean %.0f, want "
+		      "about %.0f, deviation %.1f) -- no flicker the sound does not have",
+		      name, mean, mid, var);
 	}
 
 	/* 4. then silence, still engaged: the floor */
@@ -677,9 +698,66 @@ static void case_filter_light_follows_the_filtered_signal(void)
 	CHECK(just_after <= before - 40.0,
 	      "the light falls with the sound as the filter closes (%.0f -> %.0f)", before,
 	      just_after);
-	CHECK(later >= just_after + 30.0,
-	      "and finds its range again on the filtered signal (%.0f -> %.0f)", just_after,
-	      later);
+	/* st74: "its range" is now the range a CLOSED filter's light has --
+	 * the ceiling came down with the cutoff, which is the point -- so the
+	 * recovery is stated against that: a quarter of it or more. (st73: 30
+	 * levels of a range that did not depend on the cutoff.) */
+	CHECK(later >= just_after + (FILTER_CAP_AT(20u) - ST_LED_FX_FLOOR) / 4.0,
+	      "and finds its range again on the filtered signal (%.0f -> %.0f, of a "
+	      "range %u..%u)", just_after, later, ST_LED_FX_FLOOR,
+	      (unsigned)FILTER_CAP_AT(20u));
+	CHECK(later <= FILTER_CAP_AT(20u) && before > FILTER_CAP_AT(20u),
+	      "under a ceiling the open filter's light was above (%.0f open, ceiling %u "
+	      "shut): where the cutoff is can be read off the light", before,
+	      (unsigned)FILTER_CAP_AT(20u));
+
+	/* st74: A NOTE DYING AWAY TAKES THE LIGHT DOWN WITH IT. Plucked notes
+	 * through the open filter: 6 dB down in 100 ms, a new one every
+	 * 400 ms. Against its recent peak alone (st71..st73) a note 6 dB down
+	 * read 12 of 16 -- 56 % of the way up -- and a part made of such notes
+	 * was a light that hardly moved. */
+	{
+		double at0 = 0.0, at6 = 0.0, at12 = 0.0, ph = 0.0;
+		uint32_t notes = 0u;
+
+		rack_reset();
+		MACRO[ST_FX_FILTER] = 0u;
+		for (b = 0; b < 1100u; b++) {
+			const uint32_t into = (b >= 200u) ? (b - 200u) % 75u : 0u;
+
+			for (k = 0; k < N; k++) {
+				const double t = (b >= 200u) ? (into * (double)N + k) / 48000.0 : 0.0;
+				const double env = 0.2 * pow(10.0, -(6.0 / 20.0) * (t / 0.100));
+				int32_t x;
+
+				ph += 2.0 * M_PI * 330.0 / 48000.0;
+				x = (int32_t)(sin(ph) * env * Q23_ONE);
+				io[2u * k] = x;
+				io[2u * k + 1u] = x;
+			}
+			block(b, io, ST_FX_BIT(ST_FX_FILTER), true);
+			if (b < 500u) {
+				continue;                /* let the references settle */
+			}
+			if (into == 2u)  { at0 += B[b].light[T1]; notes++; }
+			if (into == 19u) { at6 += B[b].light[T1]; }   /* 100 ms */
+			if (into == 38u) { at12 += B[b].light[T1]; }  /* 200 ms */
+		}
+		at0 /= notes;
+		at6 /= notes;
+		at12 /= notes;
+		printf("     plucked notes through the open filter: light %.0f as the note "
+		       "arrives, %.0f when it is 6 dB down, %.0f at 12 dB down (floor %u, cap %u)\n",
+		       at0, at6, at12, ST_LED_FX_FLOOR, ST_LED_FX_TRACK_MAX);
+		CHECK(at0 >= ST_LED_FX_TRACK_MAX - 25.0,
+		      "a note arriving takes the filter's light to the top (%.0f)", at0);
+		CHECK(at6 <= ST_LED_FX_FLOOR + (ST_LED_FX_TRACK_MAX - ST_LED_FX_FLOOR) * 0.42,
+		      "6 dB down the light is under 42%% of the way up (%.0f; against its peak "
+		      "alone it was 56%%, %u)", at6,
+		      ST_LED_FX_FLOOR + ((ST_LED_FX_TRACK_MAX - ST_LED_FX_FLOOR) * 144u) / 256u);
+		CHECK(at12 < at6 - 10.0 && at12 >= ST_LED_FX_FLOOR,
+		      "and lower again at 12 dB down, never under the floor (%.0f)", at12);
+	}
 }
 
 static void case_distortion_light_follows_the_driven_signal(void)
@@ -698,61 +776,256 @@ static void case_distortion_light_follows_the_driven_signal(void)
 static void case_distortion_light_answers_an_arriving_note(void)
 {
 	const uint8_t T3 = ST_LED_TRACK_FIRST + ST_FX_DIRT;
+	/* a quiet part and one at a stem's ordinary level (peaks near -2 dBFS) */
+	static const double bed[2] = { 0.06, 0.25 };
 	int32_t io[2u * N];
-	uint32_t b, k, accents = 0u, caught = 0u, lo = 255u, hi = 0u, rest_n = 0u;
-	uint32_t acc_max = 0u;
-	double ph = 0.0, rest_sum = 0.0;
+	unsigned lv;
 
-	CASE("DISTORTION (st73): a steady driven tone reads in the middle and each "
-	     "arriving note flashes the light well clear of it");
+	CASE("DISTORTION (st73; st74): a steady driven tone reads in the middle and each "
+	     "arriving note flashes the light to the top -- from what the stage is FED");
+	for (lv = 0; lv < 2u; lv++) {
+		uint32_t b, k, accents = 0u, caught = 0u, lo = 255u, hi = 0u, rest_n = 0u;
+		uint32_t acc_max = 0u, acc_least = 255u;
+		double ph = 0.0, rest_sum = 0.0;
+		double acc_out = 0.0, acc_in = 0.0, bed_out = 0.0, bed_in = 0.0;
+
+		rack_reset();
+		for (b = 0; b < 1100u; b++) {
+			/* 75 blocks = 400 ms; the accent is the first 6 blocks (32 ms),
+			 * 10 dB up */
+			const bool accent = b >= 300u && ((b - 300u) % 75u) < 6u;
+
+			for (k = 0; k < N; k++) {
+				int32_t x;
+
+				ph += 2.0 * M_PI * 220.0 / 48000.0;
+				x = (int32_t)(sin(ph) * (accent ? bed[lv] * 3.16 : bed[lv]) * Q23_ONE);
+				io[2u * k] = x;
+				io[2u * k + 1u] = x;
+			}
+			block(b, io, ST_FX_BIT(ST_FX_DIRT), true);
+			if (b < 300u) {
+				continue;
+			}
+			if ((b - 300u) % 75u == 3u) { acc_out += B[b].out_rms; acc_in += B[b].in_rms; }
+			if ((b - 300u) % 75u == 40u) { bed_out += B[b].out_rms; bed_in += B[b].in_rms; }
+			if (B[b].light[T3] < lo) lo = B[b].light[T3];
+			if (B[b].light[T3] > hi) hi = B[b].light[T3];
+			if ((b - 300u) % 75u == 0u) {
+				accents++;
+			}
+			if ((b - 300u) % 75u < 8u && B[b].light[T3] > acc_max) {
+				acc_max = B[b].light[T3];
+			}
+			if ((b - 300u) % 75u == 8u) {
+				if (acc_max >= 185u) {
+					caught++;
+				}
+				if (acc_max < acc_least) {
+					acc_least = acc_max;
+				}
+				acc_max = 0u;
+			}
+			if ((b - 300u) % 75u >= 60u) {
+				rest_sum += B[b].light[T3];
+				rest_n++;
+			}
+		}
+		printf("     bed %.2f, a +10 dB accent every 400 ms: %.1f dB above the bed going "
+		       "IN, %.1f dB coming OUT; light %u..%u, %.0f between accents, the dimmest "
+		       "accent flash %u, %u of %u accents flashed\n", bed[lv],
+		       20.0 * log10(acc_in / bed_in), 20.0 * log10(acc_out / bed_out),
+		       (unsigned)lo, (unsigned)hi, rest_sum / rest_n, (unsigned)acc_least,
+		       (unsigned)caught, (unsigned)accents);
+		if (lv == 1u) {
+			/* st74: WHY THE LIGHT IS READ FROM THE INPUT. At a stem's
+			 * ordinary level the stage is a saturator, and most of an
+			 * accent does not survive it as level -- so a light drawn
+			 * from the OUTPUT (st70..st73) had almost nothing to show,
+			 * on exactly the loud material distortion is used on. */
+			CHECK(20.0 * log10(acc_out / bed_out) < 0.6 * 20.0 * log10(acc_in / bed_in),
+			      "setup: at this level the stage flattens the accent -- %.1f dB in, "
+			      "%.1f dB out", 20.0 * log10(acc_in / bed_in),
+			      20.0 * log10(acc_out / bed_out));
+		}
+		/* One sample of the input a block is within a step or two of
+		 * its envelope, so "the cap" is not the claim: 185 or more is --
+		 * two thirds of the way up, against a rest of a quarter. At the
+		 * 0.25 level the st73 reading, taken from the output, flashed
+		 * to 118 against a rest of 107. */
+		CHECK(accents >= 10u && caught == accents,
+		      "bed %.2f: %u of %u accents took the light to 185 or more (the dimmest "
+		      "%u) against a rest of %.0f", bed[lv], (unsigned)caught, (unsigned)accents,
+		      (unsigned)acc_least, rest_sum / rest_n);
+		CHECK(rest_sum / rest_n <= 150.0 && rest_sum / rest_n >= ST_LED_FX_FLOOR,
+		      "bed %.2f: between accents the light is back in the middle (%.0f)", bed[lv],
+		      rest_sum / rest_n);
+		CHECK(hi - lo >= 110u, "bed %.2f: the light moves through %u levels (%u..%u)",
+		      bed[lv], (unsigned)(hi - lo), (unsigned)lo, (unsigned)hi);
+	}
+}
+
+/*
+ * st74: BETWEEN TWO LOOKS. The rack publishes a word every audio block
+ * (5.33 ms); the lights draw about every 25 ms. Until st74 they drew
+ * whichever word was current -- and the echo's peak hold falls 3 dB a block
+ * so that the gap between repeats is dark. Here the same echo tail is drawn
+ * at a 25 ms cadence from every phase the two clocks can stand in, both ways:
+ *
+ *   as st73 did    the word current at the look;
+ *   as st74 does   main.c's exchange -- the audio thread folds each word into
+ *                  a held one (st_fx_vis_merge()), the lights read-and-clear
+ *                  it and merge it with the current word.
+ *
+ * The same production functions on both sides; only which word is drawn
+ * differs.
+ */
+static uint8_t echo_light_from(uint32_t vis, bool engaged)
+{
+	st_led_inputs_t in;
+	st_led_frame_t f;
+
+	memset(&in, 0, sizeof(in));
+	in.song_selected = true;
+	in.playing = true;
+	in.fx_open = true;
+	in.fx_momentary = engaged ? ST_FX_BIT(ST_FX_ECHO) : 0u;
+	led_inputs_from_word(&in, vis);
+	st_led_mvp_decide(&in, &f);
+	return f.level[ST_LED_TRACK_FIRST + ST_FX_ECHO];
+}
+
+static void case_between_two_looks(void)
+{
+	const uint32_t burst_at = 60u, total = 400u;
+	/* 25 ms in blocks, as a fraction: 4.6875 */
+	const uint32_t look_num = 75u, look_den = 16u;
+	int32_t io[2u * N];
+	uint32_t b, k, ph, rep_blk[4], reps = 0u;
+	uint8_t truth[4];
+	unsigned old_lo[4] = { 255u, 255u, 255u, 255u }, old_hi[4] = { 0u, 0u, 0u, 0u };
+	unsigned new_lo[4] = { 255u, 255u, 255u, 255u }, new_hi[4] = { 0u, 0u, 0u, 0u };
+	unsigned dark_gaps_bad = 0u, twice_bad = 0u;
+
+	CASE("between two looks (st74): a flash is as high as it was whichever block the "
+	     "lights happen to draw on -- the echo's repeats, at a 25 ms cadence, from "
+	     "every phase");
 	rack_reset();
-	for (b = 0; b < 1100u; b++) {
-		/* 75 blocks = 400 ms; the accent is the first 6 blocks (32 ms) */
-		const bool accent = b >= 300u && ((b - 300u) % 75u) < 6u;
-
+	MACRO[ST_FX_ECHO] = ST_FX_MACRO_MAX;
+	for (b = 0; b < total; b++) {
 		for (k = 0; k < N; k++) {
-			int32_t x;
+			const int32_t x = (b >= burst_at && b < burst_at + 2u) ? noise_q23(0.6) : 0;
 
-			ph += 2.0 * M_PI * 220.0 / 48000.0;
-			x = (int32_t)(sin(ph) * (accent ? 0.19 : 0.06) * Q23_ONE);
 			io[2u * k] = x;
 			io[2u * k + 1u] = x;
 		}
-		block(b, io, ST_FX_BIT(ST_FX_DIRT), true);
-		if (b < 300u) {
-			continue;
-		}
-		if (B[b].light[T3] < lo) lo = B[b].light[T3];
-		if (B[b].light[T3] > hi) hi = B[b].light[T3];
-		if ((b - 300u) % 75u == 0u) {
-			accents++;
-		}
-		/* the drive flattens a +10 dB accent to 6 or 7 at its output,
-		 * so "the cap" is not the claim: half as bright again as it rests is */
-		if ((b - 300u) % 75u < 6u && B[b].light[T3] > acc_max) {
-			acc_max = B[b].light[T3];
-		}
-		if ((b - 300u) % 75u == 5u) {
-			if (acc_max >= 165u) {
-				caught++;
-			}
-			acc_max = 0u;
-		}
-		if ((b - 300u) % 75u >= 60u) {
-			rest_sum += B[b].light[T3];
-			rest_n++;
+		block(b, io, (b < 150u) ? ST_FX_BIT(ST_FX_ECHO) : 0u, true);
+	}
+	/* the truth: each repeat's flash as a light drawn EVERY block sees it */
+	for (b = burst_at + 10u; b + 1u < total && reps < 4u; b++) {
+		const uint8_t T2 = ST_LED_TRACK_FIRST + ST_FX_ECHO;
+
+		if (B[b].light[T2] > B[b - 1u].light[T2] && B[b].light[T2] >= B[b + 1u].light[T2] &&
+		    B[b].light[T2] >= 40u && (reps == 0u || b > rep_blk[reps - 1u] + 10u)) {
+			rep_blk[reps] = b;
+			truth[reps] = B[b].light[T2];
+			reps++;
 		}
 	}
-	printf("     steady tone with a +10 dB accent every 400 ms: light %u..%u, %.0f between "
-	       "accents, %u of %u accents flashed\n", (unsigned)lo, (unsigned)hi,
-	       rest_sum / rest_n, (unsigned)caught, (unsigned)accents);
-	CHECK(accents >= 10u && caught == accents,
-	      "%u of %u accents took the light to 165 or more -- half as bright again as it rests", (unsigned)caught,
-	      (unsigned)accents);
-	CHECK(rest_sum / rest_n <= 150.0 && rest_sum / rest_n >= ST_LED_FX_FLOOR,
-	      "between accents the light is back in the middle (%.0f)", rest_sum / rest_n);
-	CHECK(hi - lo >= 110u, "the light moves through %u levels (%u..%u)",
-	      (unsigned)(hi - lo), (unsigned)lo, (unsigned)hi);
+	CHECK(reps == 4u, "setup: four repeats found (%u)", (unsigned)reps);
+	if (reps < 4u) {
+		return;
+	}
+	for (ph = 0; ph < look_num; ph++) {
+		uint32_t held = 0u, next = ph, r;
+		unsigned old_pk[4] = { 0u, 0u, 0u, 0u }, new_pk[4] = { 0u, 0u, 0u, 0u };
+
+		for (b = 0; b < total; b++) {
+			held = st_fx_vis_merge(held, WORD[b]);       /* the audio thread */
+			if (b * look_den < next) {
+				continue;
+			}
+			next += look_num;
+			{
+				/* the lights look now */
+				const bool eng = b < 150u;
+				const uint8_t o = echo_light_from(WORD[b], eng);
+				const uint8_t n = echo_light_from(st_fx_vis_merge(held, WORD[b]), eng);
+
+				held = 0u;
+				for (r = 0; r < 4u; r++) {
+					/* a look belongs to the repeat it follows by
+					 * less than one look */
+					if (b >= rep_blk[r] && b < rep_blk[r] + 5u) {
+						if (o > old_pk[r]) old_pk[r] = o;
+						if (n > new_pk[r]) new_pk[r] = n;
+					}
+				}
+				/* and the gap is still dark. The held word is at
+				 * most one look (five blocks) behind the current
+				 * one, so 75 ms after a repeat -- 50 ms before the
+				 * next at this, the shortest, delay -- the light
+				 * is within 3 % of its range of dark */
+				for (r = 0; r < 4u; r++) {
+					if (b >= rep_blk[r] + 14u && b < rep_blk[r] + 19u &&
+					    n > (eng ? ST_LED_FX_FLOOR : 0u) + 8u) {
+						dark_gaps_bad++;
+					}
+				}
+				/* a second look with no new block in between reads
+				 * an emptied hold: it must still see the current word */
+				if (echo_light_from(st_fx_vis_merge(0u, WORD[b]), eng) != o) {
+					twice_bad++;
+				}
+			}
+		}
+		for (r = 0; r < 4u; r++) {
+			if (old_pk[r] < old_lo[r]) old_lo[r] = old_pk[r];
+			if (old_pk[r] > old_hi[r]) old_hi[r] = old_pk[r];
+			if (new_pk[r] < new_lo[r]) new_lo[r] = new_pk[r];
+			if (new_pk[r] > new_hi[r]) new_hi[r] = new_pk[r];
+		}
+	}
+	for (k = 0; k < 4u; k++) {
+		printf("     repeat %u: its flash is %u; drawn at 25 ms it was shown at %u..%u "
+		       "(st73, the current word) and is shown at %u..%u (st74, the held word)\n",
+		       (unsigned)k + 1u, truth[k], old_lo[k], old_hi[k], new_lo[k], new_hi[k]);
+		CHECK(new_lo[k] == truth[k] && new_hi[k] == truth[k],
+		      "repeat %u is drawn at its own height, %u, from every phase (%u..%u)",
+		      (unsigned)k + 1u, truth[k], new_lo[k], new_hi[k]);
+	}
+	/* the defect this replaces, measured rather than asserted from memory */
+	CHECK(old_lo[0] * 4u < truth[0] * 3u && old_lo[1] * 2u < truth[1] &&
+	      old_lo[2] <= ST_LED_FX_FLOOR,
+	      "the current word alone showed the first repeat as low as %u of %u, the "
+	      "second as low as %u of %u, and from some phase did not show the third at all "
+	      "(%u) -- every repeat a different height for no musical reason",
+	      old_lo[0], truth[0], old_lo[1], truth[1], old_lo[2]);
+	CHECK(truth[0] > truth[1] && truth[1] > truth[2] && truth[2] > truth[3] &&
+	      new_lo[0] > new_hi[1] && new_lo[1] > new_hi[2] && new_lo[2] > new_hi[3],
+	      "so each repeat is dimmer than the last AS DRAWN, whatever the phase "
+	      "(%u > %u > %u > %u)", new_lo[0], new_hi[1], new_hi[2], new_hi[3]);
+	CHECK(dark_gaps_bad == 0u, "and the gap between two repeats is still dark (the floor, "
+	      "while engaged): the held word is cleared by each look (%u looks were not)",
+	      dark_gaps_bad);
+	CHECK(twice_bad == 0u, "a look that finds the hold already emptied still draws the "
+	      "current word, not silence (%u did not)", twice_bad);
+	/* the merge itself: levels are the larger, everything else the newer */
+	{
+		const uint32_t a = (9u) | (3u << 5) | (16u << 10) | (5u << 15) | (2u << 19) | (0xAu << 21);
+		const uint32_t w = (4u) | (11u << 5) | (2u << 10) | (9u << 15) | (1u << 19) | (0x5u << 21) |
+				   (7u << 25) | (2u << 29);
+		const uint32_t m = st_fx_vis_merge(a, w);
+
+		CHECK(ST_FX_VIS_FILTER(m) == 9u && ST_FX_VIS_ECHO(m) == 11u && ST_FX_VIS_DIRT(m) == 16u,
+		      "merge: each level is the larger of the two (%u %u %u)",
+		      ST_FX_VIS_FILTER(m), ST_FX_VIS_ECHO(m), ST_FX_VIS_DIRT(m));
+		CHECK((m & ~0x7FFFu) == (w & ~0x7FFFu),
+		      "merge: the stutter's phase and state, the live bits and the counts are "
+		      "the NEWER word's, untouched");
+		CHECK(st_fx_vis_merge(0u, w) == w && st_fx_vis_merge(w, w) == w,
+		      "merge: with nothing held, or with itself, a word is itself");
+	}
 }
 
 static void case_latched_effects_with_the_overlay_shut(void)
@@ -869,6 +1142,7 @@ int main(void)
 	case_filter_light_follows_the_filtered_signal();
 	case_distortion_light_follows_the_driven_signal();
 	case_distortion_light_answers_an_arriving_note();
+	case_between_two_looks();
 	case_latched_effects_with_the_overlay_shut();
 	case_the_lights_do_not_touch_the_audio();
 

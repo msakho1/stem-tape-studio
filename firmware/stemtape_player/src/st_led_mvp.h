@@ -64,8 +64,12 @@
 /* An engaged effect whose signal is silent: on, visibly. (st70 used 36, and
  * on the device "engaged" was not told from "off".) */
 #define ST_LED_FX_FLOOR      56u
-/* GLOBAL scope: all four stems, lower than one selected stem. */
-#define ST_LED_FX_GLOBAL     110u
+/* st74: THE FILTER'S CEILING WHEN IT IS FULLY CLOSED, as a percentage of the
+ * way from the floor to the cap. Wide open it has the whole range; each of
+ * the twenty positions toward closed takes a twentieth of the difference off
+ * the top, so where the cutoff is can be seen without waiting for the level
+ * to say so. */
+#define ST_LED_FX_FILTER_SHUT 40u
 /* The rack's published level: 0 (silence) .. 16 (as loud as that effect's
  * signal has recently been), 1.5 dB a step -- st_fx.h, ST_FX_VIS_REL_MAX. */
 #define ST_LED_FX_LEVEL_SPAN 16u
@@ -88,12 +92,20 @@
 /* A reversed stem between beats. */
 #define ST_LED_REVERSE       150u
 /*
- * ---- the FX target acknowledgement (st73) ---------------------------------
- * A FUNCTION + Track hold that commits an FX target is answered on THAT
- * Track LED with two flashes at full brightness. The dark guard either side
- * is what makes them two flashes whatever is underneath -- on the loop
- * chase's own LED, which is already at full, the flashes would otherwise be
- * the chase with one notch in it.
+ * ---- the FX acknowledgement (st73; st74) ----------------------------------
+ * The FX target is not displayed; it is SAID, when it is set, with two
+ * flashes at full brightness:
+ *
+ *   on ALL EIGHT LEDs   the target is the MASTER -- FX mode has just opened
+ *                       (it opens there), or a FUNCTION + Track hold on the
+ *                       stem that was the target has sent it home (st74);
+ *   on ONE Track LED    that stem is the target -- a FUNCTION + Track hold
+ *                       has just committed it, WITH THE BUTTON STILL DOWN
+ *                       (st74; st73 answered on the release).
+ *
+ * The dark guard either side is what makes them two flashes whatever is
+ * underneath -- on the loop chase's own LED, which is already at full, the
+ * flashes would otherwise be the chase with one notch in it.
  *
  *     ms   0    40        110      170        240    280
  *          |dark| FLASH    | dark   | FLASH    | dark |  then the layers
@@ -233,21 +245,22 @@ typedef struct {
 	 * costs no extra animation, no extra timer and no second clock. */
 	st_led_loop_t loop_state;
 
-	/* ---- THE FX LAYER (st70: a layer, not a tier) ----------------------
-	 * Drawn OVER the transport's frame, never instead of it: the loop
-	 * chase keeps running on the Track row with the overlay open, from
-	 * the same beat_index, and opening or closing the overlay cannot move
-	 * it. st_led_mvp.c, "THE LAYERS", has the whole composition.
+	/* ---- THE FX LAYER (st70: a layer, not a tier; st74: a layer that
+	 * blanks nothing) ----------------------------------------------------
+	 * Drawn OVER the transport's frame, never instead of it. Opening the
+	 * overlay changes no light: the Track row is still the four stem
+	 * meters (or the loop chase) and the side row is still the beat and the
+	 * loop marker. st_led_mvp.c, "THE LAYERS", has the whole composition.
 	 *
 	 *   OVERLAY OPEN
-	 *     TRACK row  one LED per effect, in BUTTON order (T1 Filter,
-	 *                T2 Echo, T3 Distortion, T4 Stutter), each showing
-	 *                what that effect is doing to the sound (fx_light()
-	 *                in the .c), over the loop chase if a loop runs.
-	 *     SIDE row   the four stems: the target stem alone at full (STEM
-	 *                scope) or all four lower (GLOBAL); a reversed stem's
-	 *                beat-notched light; a four-LED bar while a parameter
-	 *                is being moved.
+	 *     TRACK row  each effect has a LED, in BUTTON order (T1 Filter,
+	 *                T2 Echo, T3 Distortion, T4 Stutter). WHILE AN EFFECT
+	 *                IS ENGAGED OR STILL RINGING that LED is the effect's
+	 *                and shows what it is doing to the sound (fx_light() in
+	 *                the .c); the rest of the time, and on the other three,
+	 *                it is the stem's meter / the chase.
+	 *     SIDE row   the song's: beat on S4, loop marker on S1. A four-LED
+	 *                bar while a parameter is being moved.
 	 *   OVERLAY SHUT, an effect still on
 	 *     S2 / S3    tone effects / time effects, same behaviour.
 	 *
@@ -255,28 +268,31 @@ typedef struct {
 	 * audio thread (st_fx_visual(), st_fx.h) and published per block --
 	 * this module still owns no clock and reads no audio. */
 	bool    fx_open;
-	bool    fx_global;      /* scope: true GLOBAL, false STEM */
-	uint8_t fx_target;      /* 0..3, meaningful in STEM scope only */
 	uint8_t fx_momentary;   /* bit per effect, button order */
 	uint8_t fx_latched;     /* bit per effect, button order */
 	uint8_t fx_live;        /* bit per effect: the rack has work to do for
 				 * it -- includes an echo ringing after release */
 	uint8_t fx_level_filter;  /* 0..16, relative (st_fx.h): the filtered signal */
 	uint8_t fx_level_echo;    /* the repeats coming off the delay line */
-	uint8_t fx_level_dirt;    /* the driven signal */
+	uint8_t fx_level_dirt;    /* the accents going into the distortion */
+	uint8_t fx_filter_pos;    /* st74: the filter's parameter, 0 (open) .. 20
+				   * (closed): the ceiling of its light */
 	uint8_t fx_stutter_state; /* ST_LED_STUT_* */
 	uint8_t fx_stutter_phase; /* 0..15 through the fragment being repeated */
 	bool    fx_param_show;    /* a parameter is being moved right now */
 	uint8_t fx_param_value;   /* 0..20 */
 
-	/* ---- THE TARGET ACKNOWLEDGEMENT (st73) ------------------------------
-	 * A FUNCTION + Track hold has just committed stem `fx_ack_stem` as the
-	 * FX target, `fx_ack_ms` milliseconds ago (main.c's clock; this module
-	 * still has none). Drawn on that Track LED over everything else for
+	/* ---- THE ACKNOWLEDGEMENT (st73; st74) --------------------------------
+	 * The FX target was stated `fx_ack_ms` milliseconds ago (main.c's
+	 * clock; this module still has none): FX mode opened, or a FUNCTION +
+	 * Track hold or a FUNCTION + Volume walk set it. `fx_ack_all` says it
+	 * is the MASTER -- all eight LEDs -- otherwise it is stem `fx_ack_stem`
+	 * and that one Track LED. Drawn over everything else for
 	 * ST_LED_ACK_TOTAL_MS, then not at all. main.c raises it once per
-	 * committed hold and never for a latch, a reverse or a target walk. */
+	 * statement and never for a latch or a reverse. */
 	bool     fx_ack_on;
-	uint8_t  fx_ack_stem;     /* 0..3 */
+	bool     fx_ack_all;      /* st74 */
+	uint8_t  fx_ack_stem;     /* 0..3; meaningful when !fx_ack_all */
 	uint32_t fx_ack_ms;
 
 	/* ---- MASTER SCRATCH (st72) -----------------------------------------
@@ -315,9 +331,9 @@ typedef struct {
 	bool    scr_scrub;
 	/* ---- REVERSE (st70) ------------------------------------------------
 	 * Bit k = the audio engine is playing stem k backwards. From the
-	 * engine's own heads, not from the gesture. Shown on whichever row
-	 * means stems (Track row, overlay shut; side row, overlay open) as a
-	 * light that blinks OFF on each beat. */
+	 * engine's own heads, not from the gesture. Shown on that stem's Track
+	 * LED (st74: with the overlay open too, unless an engaged effect has
+	 * that LED) as a light that blinks OFF on each beat. */
 	uint8_t reverse_mask;
 
 	/* ---- THE TRACK ROW ITSELF, one stem each ---------------------------

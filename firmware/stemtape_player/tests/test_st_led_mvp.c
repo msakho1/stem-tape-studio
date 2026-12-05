@@ -569,26 +569,99 @@ static void case_fx_overlay(void)
 	g_cases++;
 	printf("\n-- FX / reverse / loop layers: each drawn over the transport's frame\n");
 
-	/* STEM scope, the filter latched and sounding. */
+	/* st74: OPENING THE OVERLAY CHANGES NO LIGHT. Nothing engaged: the
+	 * frame is the one a device that never opened it draws -- the four
+	 * meters, the beat, the loop marker -- at every point of the beat,
+	 * with and without a loop. */
+	{
+		static const uint32_t at[] = { 0u, 1u, 2u, 3u, 5u, 7u };
+		unsigned a, lp, same = 0u, n = 0u;
+
+		for (a = 0; a < 6u; a++) {
+			for (lp = 0; lp < 3u; lp++) {
+				st_led_frame_t shut_f;
+
+				make_playing(&in, 4u * fpb + (at[a] * fpb) / 8u, 200u);
+				in.stem_activity[1] = 31u;
+				in.stem_activity[3] = 0u;
+				in.loop_state = (st_led_loop_t)lp;
+				st_led_mvp_decide(&in, &shut_f);
+				in.fx_open = true;
+				st_led_mvp_decide(&in, &f);
+				n++;
+				if (memcmp(f.level, shut_f.level, ST_LED_COUNT) == 0) same++;
+				if (a == 3u && lp == 0u) {
+					show("FX open, nothing engaged: the song's own frame", &f);
+					CHECK(f.level[0] == 200u && f.level[1] == 31u &&
+					      f.level[2] == 200u && f.level[3] == 0u,
+					      "the Track row is still the four stem meters "
+					      "(%u %u %u %u)", f.level[0], f.level[1], f.level[2],
+					      f.level[3]);
+				}
+			}
+		}
+		CHECK(same == n, "overlay open with nothing engaged is EXACTLY the overlay-shut "
+		      "frame, all eight LEDs, in %u of %u states", same, n);
+	}
+
+	/* The filter latched and sounding: IT takes its LED, the other three
+	 * are still their stems, and the side row is still the song's. */
 	make_playing(&in, between, 200u);
 	in.fx_open = true;
-	in.fx_target = 2u;                       /* Bass */
 	in.fx_latched = 1u << 0;
 	in.fx_live = 1u << 0;
 	in.fx_level_filter = 10u;
 	st_led_mvp_decide(&in, &f);
-	show("FX open, STEM scope, Filter latched at relative level 10, target Bass", &f);
+	show("FX open, Filter latched at relative level 10", &f);
 	CHECK(f.level[0] == fx_light_expect(10u, ST_LED_FX_FLOOR) && f.level[0] > ST_LED_FX_FLOOR,
-	      "T1 shows the filtered signal's level (%u)", f.level[0]);
-	CHECK(f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
-	      "the other three effects are dark -- and so are their stems' meters, "
-	      "which were at 200: the Track row is effects while the overlay is open");
-	CHECK(f.level[ST_LED_SIDE_FIRST + 2] == ST_LED_MAX, "the target stem's side LED is lit");
+	      "T1 shows the filtered signal's level (%u), not stem 1's meter", f.level[0]);
+	CHECK(f.level[1] == 200u && f.level[2] == 200u && f.level[3] == 200u,
+	      "the other three effects are off, so their LEDs are their stems' meters "
+	      "(%u %u %u)", f.level[1], f.level[2], f.level[3]);
 	lit = 0;
 	for (i = 0; i < (int)ST_LED_SIDE_COUNT; i++) {
 		if (f.level[ST_LED_SIDE_FIRST + i]) lit++;
 	}
-	CHECK(lit == 1, "and ONLY that one");
+	CHECK(lit == 0, "and the side row shows nothing of the overlay: between beats, no "
+	      "loop, it is dark exactly as it is with the overlay shut (%d lit)", lit);
+
+	/* st74: WHERE THE CUTOFF IS sets the light's ceiling. */
+	{
+		uint8_t prev = 255u, pos;
+		bool falls = true;
+
+		in.fx_level_filter = 16u;
+		for (pos = 0u; pos <= 20u; pos++) {
+			in.fx_filter_pos = pos;
+			st_led_mvp_decide(&in, &f);
+			if (pos > 0u && f.level[0] >= prev) falls = false;
+			prev = f.level[0];
+			if (pos == 0u) {
+				CHECK(f.level[0] == ST_LED_FX_TRACK_MAX,
+				      "filter wide open, full level: the whole range (%u)", f.level[0]);
+			}
+		}
+		CHECK(falls, "each position toward closed lowers the light's ceiling");
+		CHECK(prev == ST_LED_FX_TRACK_MAX - ((ST_LED_FX_TRACK_MAX - ST_LED_FX_FLOOR) *
+						      (100u - ST_LED_FX_FILTER_SHUT)) / 100u,
+		      "fully closed, full level: %u%% of the way up (%u)", ST_LED_FX_FILTER_SHUT,
+		      prev);
+		in.fx_level_filter = 0u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[0] == ST_LED_FX_FLOOR, "and its floor does not move: engaged and "
+		      "silent is the same light wherever the cutoff is (%u)", f.level[0]);
+		/* the other effects' lights do not read the filter's parameter */
+		in.fx_latched = 1u << 2;
+		in.fx_live = 1u << 2;
+		in.fx_level_dirt = 16u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[2] == ST_LED_FX_TRACK_MAX, "the distortion's light is not under "
+		      "the filter's ceiling (%u)", f.level[2]);
+		in.fx_latched = 1u << 0;
+		in.fx_live = 1u << 0;
+		in.fx_filter_pos = 0u;
+		in.fx_level_filter = 10u;
+	}
 
 	/* THE LIGHT FOLLOWS THE LEVEL, monotonically, between a floor and a cap. */
 	{
@@ -637,7 +710,7 @@ static void case_fx_overlay(void)
 	}
 
 	/* DISTORTION and ECHO read their own levels, not each other's. */
-	make_playing(&in, between, 0u);
+	make_playing(&in, between, 90u);
 	in.fx_open = true;
 	in.fx_momentary = (1u << 1) | (1u << 2);
 	in.fx_live = (1u << 1) | (1u << 2);
@@ -648,11 +721,14 @@ static void case_fx_overlay(void)
 	CHECK(f.level[1] == fx_light_expect(5u, ST_LED_FX_FLOOR) &&
 	      f.level[2] == fx_light_expect(14u, ST_LED_FX_FLOOR) && f.level[2] > f.level[1],
 	      "T2 is the echo's level, T3 the distortion's (%u, %u)", f.level[1], f.level[2]);
-	CHECK(f.level[0] == 0u, "and an effect that is neither engaged nor live is dark");
+	CHECK(f.level[0] == 90u && f.level[3] == 90u,
+	      "and an effect that is neither engaged nor live leaves its LED to the stem "
+	      "(%u, %u)", f.level[0], f.level[3]);
 
 	/* THE ECHO'S TAIL: released, still ringing. No floor -- it goes dark
-	 * when, and only when, the repeats have decayed. */
-	make_playing(&in, between, 0u);
+	 * between repeats -- and the LED is the tail's, not the stem's, until
+	 * the rack says the echo has rung out. */
+	make_playing(&in, between, 140u);
 	in.fx_open = true;
 	in.fx_live = 1u << 1;
 	in.fx_level_echo = 9u;
@@ -661,14 +737,19 @@ static void case_fx_overlay(void)
 	      "a released echo still ringing is still lit (%u)", f.level[1]);
 	in.fx_level_echo = 0u;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == 0u, "and dark once the tail has decayed to silence");
+	CHECK(f.level[1] == 0u, "dark between two repeats -- the stem's meter (140) does "
+	      "not fill the gap (%u)", f.level[1]);
+	in.fx_live = 0u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[1] == 140u, "and the stem's again once the tail has rung out (%u)",
+	      f.level[1]);
 
 	/* THE STUTTER: one flash per retrigger, at the retrigger. */
 	{
 		uint8_t ph;
 		int on = 0, off = 0;
 
-		make_playing(&in, between, 0u);
+		make_playing(&in, between, 170u);
 		in.fx_open = true;
 		in.fx_momentary = 1u << 3;
 		in.fx_live = 1u << 3;
@@ -681,7 +762,8 @@ static void case_fx_overlay(void)
 		}
 		CHECK(on == 8 && off == 8,
 		      "T4 is on for the first half of each repeated fragment and fully "
-		      "dark for the second (%d on, %d off)", on, off);
+		      "dark for the second -- stem 4's meter (170) does not show through "
+		      "(%d on, %d off)", on, off);
 		in.fx_stutter_state = ST_LED_STUT_FIRST;
 		in.fx_stutter_phase = 12u;
 		st_led_mvp_decide(&in, &f);
@@ -758,20 +840,7 @@ static void case_fx_overlay(void)
 		      ST_LED_MAX - ST_LED_FX_DIP, ST_LED_FX_MAX);
 	}
 
-	/* GLOBAL scope lights the whole side row, lower than one selected stem. */
-	make_playing(&in, between, 200u);
-	in.fx_open = true;
-	in.fx_global = true;
-	st_led_mvp_decide(&in, &f);
-	for (i = 0; i < (int)ST_LED_SIDE_COUNT; i++) {
-		CHECK(f.level[ST_LED_SIDE_FIRST + i] == ST_LED_FX_GLOBAL, "GLOBAL: S%d lit", i + 1);
-	}
-	CHECK(ST_LED_FX_GLOBAL < ST_LED_MAX, "at a LOWER level than a single selected stem");
-	for (i = 0; i < (int)ST_LED_TRACK_COUNT; i++) {
-		CHECK(f.level[i] == 0u, "overlay open, nothing engaged: T%d dark", i + 1);
-	}
-
-	/* ---- REVERSE: the engine's state, on the row that means stems ---- */
+	/* ---- REVERSE: the engine's state, on the stem's own Track LED ---- */
 	make_playing(&in, between, 60u);
 	in.reverse_mask = 1u << 1;
 	st_led_mvp_decide(&in, &f);
@@ -789,34 +858,29 @@ static void case_fx_overlay(void)
 	make_playing(&in, between, 60u);
 	in.reverse_mask = 1u << 1;
 	in.fx_open = true;
-	in.fx_target = 3u;
 	in.fx_latched = 1u << 1;                 /* the ECHO, on the same button */
 	in.fx_live = 1u << 1;
 	in.fx_level_echo = 0u;
 	st_led_mvp_decide(&in, &f);
 	show("stem 2 reversed, overlay open, echo latched (same button)", &f);
-	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_REVERSE,
-	      "overlay open: the reverse is on the SIDE row, S2 (%u)",
-	      f.level[ST_LED_SIDE_FIRST + 1]);
 	CHECK(f.level[1] == ST_LED_FX_FLOOR,
-	      "and T2 is the echo's light and nothing else (%u): a reversed stem and "
-	      "a latched effect on one button are two different lights", f.level[1]);
-	CHECK(f.level[ST_LED_SIDE_FIRST + 3] == ST_LED_MAX, "the target is still shown");
+	      "overlay open, the echo engaged on T2: T2 is the echo's light and nothing "
+	      "else (%u) -- the reverse glow is not laid over an effect's light",
+	      f.level[1]);
+	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == 0u,
+	      "and it has not moved to the side row either (st74): that row is the "
+	      "song's (%u)", f.level[ST_LED_SIDE_FIRST + 1]);
 	in.fx_latched = 0u;
 	in.fx_live = 0u;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == 0u && f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_REVERSE,
-	      "with no effect on that button, the Track LED is dark and the reverse "
-	      "light is unchanged -- neither is derived from the other");
-	in.fx_target = 1u;                       /* target == the reversed stem */
-	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == ST_LED_MAX, "target AND reversed: full between beats");
+	CHECK(f.level[1] == ST_LED_REVERSE && f.level[0] == 60u && f.level[2] == 60u,
+	      "with no effect on that button the reverse is on T2, overlay open, exactly "
+	      "as with it shut (%u)", f.level[1]);
 	make_playing(&in, on_beat, 60u);
 	in.reverse_mask = 1u << 1;
 	in.fx_open = true;
-	in.fx_target = 1u;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[ST_LED_SIDE_FIRST + 1] == 0u, "and notched off on the beat");
+	CHECK(f.level[1] == 0u && f.level[0] == 60u, "and notched off on the beat");
 	/* stopped: nothing claims a reverse the engine is not running */
 	make_playing(&in, between, 0u);
 	in.playing = false;
@@ -840,7 +904,6 @@ static void case_fx_overlay(void)
 		for (b = 0; b < sizeof(bar) / sizeof(bar[0]); b++) {
 			make_playing(&in, between, 0u);
 			in.fx_open = true;
-			in.fx_target = 2u;
 			in.fx_param_show = true;
 			in.fx_param_value = bar[b].v;
 			st_led_mvp_decide(&in, &f);
@@ -855,8 +918,9 @@ static void case_fx_overlay(void)
 	in.fx_open = true;
 	in.solo_mask = 0x0Fu;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[0] == 0u && f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
-	      "a solo mask does NOT light the track row while the overlay is open");
+	CHECK(f.level[0] == 200u && f.level[1] == 200u && f.level[2] == 200u && f.level[3] == 200u,
+	      "a solo mask does NOT redraw the track row while the overlay is open: it is "
+	      "still the four meters");
 
 	/* ---- OVERLAY SHUT ---- */
 	{
@@ -869,13 +933,13 @@ static void case_fx_overlay(void)
 		make_playing(&in, between, 77u);
 		in.loop_state = ST_LED_LOOP_LATCHED;
 		in.fx_open = false;
-		in.fx_target = 3u;                   /* the overlay's memory of itself */
-		in.fx_global = true;
+		in.fx_filter_pos = 17u;              /* the overlay's memory of itself */
 		st_led_mvp_decide(&in, &shut_f);
 		CHECK(memcmp(shut_f.level, never_f.level, ST_LED_COUNT) == 0,
 		      "shut with nothing engaged: EXACTLY the frame of a device that "
 		      "never opened it");
 
+		in.fx_filter_pos = 0u;
 		in.fx_latched = (1u << 0) | (1u << 3);
 		in.fx_live = (1u << 0) | (1u << 3);
 		in.fx_level_filter = 12u;
@@ -1313,7 +1377,6 @@ static void case_scratch(void)
 		}
 		if (k == 2u) {
 			in.fx_open = true;
-			in.fx_target = 2u;
 			in.fx_latched = 0x2u;
 			in.fx_live = 0x2u;
 			in.fx_level_echo = 9u;
@@ -1595,7 +1658,6 @@ static void case_st73(void)
 
 				make_playing(&in, (ctx & 1u) ? stem * fpb + fpb / 2u : between, 150u);
 				in.fx_open = true;
-				in.fx_target = (uint8_t)stem;
 				if (ctx & 1u) {
 					/* a loop, and the chase sitting ON this LED */
 					in.loop_state = ST_LED_LOOP_LATCHED;
@@ -1678,6 +1740,97 @@ static void case_st73(void)
 			       ST_LED_ACK_GAP_MS >= 50u && ST_LED_ACK_GAP_MS <= 70u &&
 			       ST_LED_ACK_TOTAL_MS <= 300u,
 			       "approximately 70 on / 60 off / 70 on, and short");
+		/* ---- st74: THE MASTER'S ACKNOWLEDGEMENT IS ALL EIGHT LEDs. The
+		 * same two flashes at the same times, on every LED at once,
+		 * over whatever each one was showing: meters, the chase, an
+		 * effect, the beat, the loop marker, a hand on the tape. */
+		for (ctx = 0; ctx < 5u; ctx++) {
+			unsigned t, j, bad_shape = 0, after_bad = 0, on_ms = 0, mixed = 0;
+			unsigned rises = 0, falls = 0;
+			uint8_t prev = 1u;
+
+			make_playing(&in, (ctx & 1u) ? 2u * fpb + fpb / 8u : between, 150u);
+			in.fx_open = (ctx != 4u);
+			if (ctx & 1u) {
+				in.loop_state = ST_LED_LOOP_LATCHED;
+			}
+			if (ctx >= 2u) {
+				in.fx_latched = 0x7u;
+				in.fx_live = 0x7u;
+				in.fx_level_filter = in.fx_level_echo = in.fx_level_dirt = 11u;
+				in.reverse_mask = 0x8u;
+			}
+			if (ctx == 3u) {
+				in.scr_on = true;
+				in.scr_dir = 1;
+			}
+			st_led_mvp_decide(&in, &plain);
+			in.fx_ack_on = true;
+			in.fx_ack_all = true;
+			in.fx_ack_stem = 2u;             /* ignored */
+			for (t = 0; t < ST_LED_ACK_TOTAL_MS + 40u; t++) {
+				in.fx_ack_ms = t;
+				st_led_mvp_decide(&in, &f);
+				if (t >= ST_LED_ACK_TOTAL_MS) {
+					if (memcmp(f.level, plain.level, ST_LED_COUNT) != 0) {
+						after_bad++;
+					}
+					continue;
+				}
+				for (j = 1; j < ST_LED_COUNT; j++) {
+					if (f.level[j] != f.level[0]) {
+						mixed++;
+					}
+				}
+				if (f.level[0] != 0u && f.level[0] != ST_LED_MAX) {
+					bad_shape++;
+				}
+				if (f.level[0] == ST_LED_MAX) {
+					on_ms++;
+					if (prev == 0u) rises++;
+				} else if (prev == ST_LED_MAX) {
+					falls++;
+				}
+				prev = (t == 0u && f.level[0] == 0u) ? 0u : f.level[0];
+			}
+			CHECK(mixed == 0u && bad_shape == 0u,
+			      "master ack, context %u: all eight LEDs are one light, full or "
+			      "dark (%u mixed frames, %u in between)", ctx, mixed, bad_shape);
+			CHECK(rises == 2u && falls == 2u && on_ms == 2u * ST_LED_ACK_ON_MS,
+			      "master ack, context %u: two flashes from dark to dark, %u ms on "
+			      "(%u rises, %u falls)", ctx, on_ms, rises, falls);
+			CHECK(after_bad == 0u,
+			      "master ack, context %u: when it is over the frame is the one "
+			      "underneath, untouched (%u frames differ)", ctx, after_bad);
+			in.fx_ack_all = false;
+			in.fx_ack_on = false;
+		}
+		/* and the two acknowledgements are different lights: one LED / eight */
+		make_playing(&in, between, 150u);
+		in.fx_open = true;
+		st_led_mvp_decide(&in, &plain);
+		in.fx_ack_on = true;
+		in.fx_ack_ms = ST_LED_ACK_GUARD_MS + 5u;
+		in.fx_ack_stem = 1u;
+		st_led_mvp_decide(&in, &f);
+		{
+			unsigned j, full = 0;
+
+			for (j = 0; j < ST_LED_COUNT; j++) {
+				full += (f.level[j] == ST_LED_MAX) ? 1u : 0u;
+			}
+			CHECK(full == 1u && f.level[1] == ST_LED_MAX,
+			      "a stem's acknowledgement lights exactly one LED at full (%u)", full);
+			in.fx_ack_all = true;
+			st_led_mvp_decide(&in, &f);
+			full = 0;
+			for (j = 0; j < ST_LED_COUNT; j++) {
+				full += (f.level[j] == ST_LED_MAX) ? 1u : 0u;
+			}
+			CHECK(full == ST_LED_COUNT,
+			      "the master's lights all eight (%u)", full);
+			in.fx_ack_all = false;
+		}
 		/* with the flag down the elapsed time means nothing */
 		make_playing(&in, between, 150u);
 		in.fx_open = true;

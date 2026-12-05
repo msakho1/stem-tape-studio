@@ -9,8 +9,15 @@ EITHER goes red:
   tests/test_st_led_mvp.c        the LED decision's own rules, hand-set inputs
   tests/test_led_compose_gate.c  the same decision fed by the real FX rack
 
-Each mutation edits PRODUCTION SOURCE (src/st_led_mvp.c, src/st_fx.c), except
-LM-9, a compile-time override of one constant. Every mutant must COMPILE; one
+Each mutation edits PRODUCTION SOURCE (src/st_led_mvp.c, src/st_fx.c,
+src/st_fx.h), except LM-9, a compile-time override of one constant, and LM-31,
+a compile-time switch back to st73's reading of the distortion.
+
+st74 rewrote the layering (opening the overlay changes no light; an engaged
+effect owns its LED; the reverse stays on the Track row; the acknowledgement
+is all eight LEDs for the master) and three of the measurements. The
+mutations of code that no longer exists were replaced, under the same
+numbers, by the st74 form of the same failure; LM-31..LM-38 are new. Every mutant must COMPILE; one
 that does not build proves nothing and is a hole.
 
 Usage: stemtape_player_led_compose_mutations.py [report.md]
@@ -26,6 +33,7 @@ SRC = "firmware/stemtape_player/src"
 TESTS = "firmware/stemtape_player/tests"
 LED = f"{SRC}/st_led_mvp.c"
 FX = f"{SRC}/st_fx.c"
+FXH = f"{SRC}/st_fx.h"
 GATES = [
     ("matrix", [f"{SRC}/st_led_mvp.c", f"{SRC}/st_beat_phase.c", f"{SRC}/st_ladder.c",
                 f"{TESTS}/test_st_led_mvp.c"]),
@@ -34,10 +42,12 @@ GATES = [
 ]
 
 MUTATIONS = [
-    ("LM-1 FX mode erases the loop chase (st69)", LED,
-     "\t\tif (!loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n",
-     "\t\tif (!loop_chase || loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n", [],
-     "THE st69 HARDWARE FINDING: the loop animation disappears inside FX mode."),
+    ("LM-1 FX mode darkens every Track LED whose effect is doing nothing (st69, st73)", LED,
+     "\t\t\tif (!fx_shows(in, i)) {\n\t\t\t\tcontinue;        /* doing nothing: the LED is the song's */\n",
+     "\t\t\tif (!fx_shows(in, i)) {\n\t\t\t\tout->level[ST_LED_TRACK_FIRST + i] = 0u;\n\t\t\t\tcontinue;\n", [],
+     "TWO HARDWARE FINDINGS IN ONE LINE: the loop animation disappears inside "
+     "FX mode (st69), and entering FX mode makes the LEDs dark until an effect "
+     "is triggered (st73)."),
 
     ("LM-2 an echo's light goes out with the button", LED,
      "\tif (!on && !live) {\n\t\treturn 0u;\n\t}\n",
@@ -63,24 +73,25 @@ MUTATIONS = [
      "\t\tle = st_fx_vis_level(fx->d_lp2[0] + (peak & 0));\n", [],
      "The echo's light shows a signal that is not the repeats."),
 
-    ("LM-7 a reversed stem is drawn on the Track row with the overlay open", LED,
-     "\tconst uint8_t first = in->fx_open ? ST_LED_SIDE_FIRST : ST_LED_TRACK_FIRST;\n",
-     "\tconst uint8_t first = in->fx_open ? ST_LED_TRACK_FIRST : ST_LED_TRACK_FIRST;\n", [],
-     "Reverse and an effect's latch share one LED again (st69's confusion)."),
+    ("LM-7 a reversed stem's glow is laid over an engaged effect's light", LED,
+     "\t\tif (in->fx_open && fx_shows(in, i)) {\n",
+     "\t\tif (in->fx_open && fx_shows(in, i) && !in->fx_open) {\n", [],
+     "Two lights on one LED: a steady glow with a notch in it over a "
+     "stutter's flash or an echo's repeats is neither."),
 
     ("LM-8 the reverse light has no beat notch", LED,
-     "\t\tif (notch) {\n\t\t\tout->level[first + i] = 0u;\n\t\t} else {\n",
-     "\t\tif (notch && !notch) {\n\t\t\tout->level[first + i] = 0u;\n\t\t} else {\n", [],
-     "A reversed stem is a steady light, indistinguishable from a loud meter."),
+     "\t\tif (notch) {\n\t\t\tout->level[ST_LED_TRACK_FIRST + i] = 0u;\n\t\t} else {\n",
+     "\t\tif (notch && !notch) {\n\t\t\tout->level[ST_LED_TRACK_FIRST + i] = 0u;\n\t\t} else {\n", [],
+     "A reversed stem is a steady light, which is what a loud stem's meter is."),
 
     ("LM-9 an effect's light may reach full brightness", None, "", "",
      ["-DST_LED_FX_MAX_OVERRIDE=255u"],
      "An effect at full level is as bright as the loop chase LED."),
 
     ("LM-10 the filter's light ignores the filtered signal", LED,
-     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor, cap);\n",
-     "\t\treturn fx_level_to_light(0u, floor, cap);\n", [],
-     "Engaged = one fixed brightness, whatever the filter is doing."),
+     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor,\n",
+     "\t\treturn fx_level_to_light(0u, floor,\n", [],
+     "The light says the filter is on and nothing about what it is doing."),
 
     ("LM-11 the distortion's light ignores the driven signal", LED,
      "\t\treturn fx_level_to_light(live ? in->fx_level_dirt : 0u, floor, cap);\n",
@@ -103,10 +114,12 @@ MUTATIONS = [
      "A solo mask would replace the effects' lights in FX mode."),
 
     ("LM-16 an effect on the chase's own LED is hidden by it (st70's max())", LED,
-     "\t\t\tif (loop_chase && i == in->beat.beat_index && l != 0u) {\n",
-     "\t\t\tif (loop_chase && i == in->beat.beat_index && l != 0u && l == 0u) {\n", [],
-     "MASKED: with a quarter- or eighth-bar loop the chase never leaves one "
-     "LED, and that effect's light is invisible for as long as the loop runs."),
+     "\t\t\t\tout->level[ST_LED_TRACK_FIRST + i] = (uint8_t)(ST_LED_MAX -\n"
+     "\t\t\t\t\t((uint32_t)l * ST_LED_FX_DIP) / ST_LED_FX_MAX);\n",
+     "\t\t\t\tout->level[ST_LED_TRACK_FIRST + i] = ST_LED_MAX;\n", [],
+     "With a quarter-bar loop the chase never leaves one LED, and that "
+     "effect's light is not seen for as long as the loop runs (st70 on the "
+     "device)."),
 
     ("LM-17 the levels are absolute again (st70's fixed dBFS window)", FX,
      "\treturn (uint32_t)(h + ST_FX_VIS_REL_MAX - r);\n",
@@ -119,9 +132,10 @@ MUTATIONS = [
      "At the shortest fragment the light flickers at 32 Hz: a blur, not a flash."),
 
     ("LM-19 the filter's reference falls as fast as a sweep", FX,
-     "\tw |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);\n",
-     "\tw |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, (v->tick & 7u) == 0u || slow_f);\n", [],
-     "Sweeping the cutoff with the Volume button leaves the light where it was."),
+     "\trf = vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);\n",
+     "\trf = vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, (v->tick & 7u) == 0u || slow_f);\n", [],
+     "The level's own range follows a closing filter down as fast as it "
+     "closes, so against its recent peak the signal never looks any quieter."),
 
     ("LM-20 silence is shown as loud as the effect recently was", FX,
      "\tif (h < ST_FX_VIS_LEVEL_FLOOR) {\n\t\treturn 0u;\n\t}\n", "", [],
@@ -135,9 +149,10 @@ MUTATIONS = [
      "as bright, and a transient barely clears the sustain."),
 
     ("LM-22 an effect's light is held under the chase's ceiling with no chase on the row", LED,
-     "\t\t\t\t\t\t   loop_chase ? ST_LED_FX_MAX\n\t\t\t\t\t\t\t      : ST_LED_FX_TRACK_MAX);\n",
-     "\t\t\t\t\t\t   loop_chase ? ST_LED_FX_MAX\n\t\t\t\t\t\t\t      : ST_LED_FX_MAX);\n", [],
-     "The whole range is not used: 56..150 everywhere, as st72 was."),
+     "\t\t\t\t     loop_chase ? ST_LED_FX_MAX : ST_LED_FX_TRACK_MAX);\n",
+     "\t\t\t\t     loop_chase ? ST_LED_FX_MAX : ST_LED_FX_MAX);\n", [],
+     "56..150 is under three to one; the device reported the lights as not "
+     "reactive enough (st72)."),
 
     ("LM-23 the echo fills the dark half of the stutter's flash on S3", LED,
      "in->fx_stutter_state == ST_LED_STUT_REPEAT) {\n\t\t\tlift(out, ST_LED_S3, t);\n",
@@ -156,14 +171,15 @@ MUTATIONS = [
      "A committed target selection gets no answer (st72)."),
 
     ("LM-26 the acknowledgement has no dark guard", LED,
-     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
-     "\t\t((t < a1) || (t >= b0 && (t < b1 || a0 != 0u))) ? ST_LED_MAX : 0u;\n", [],
-     "On the loop chase's own LED the two flashes are the chase with one notch in it."),
+     "\tlit = ((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
+     "\tlit = ((t < a1) || (t >= b0 && (t < b1 || a0 != 0u))) ? ST_LED_MAX : 0u;\n", [],
+     "On the loop chase's own LED, already at full, two flashes with no dark "
+     "either side are the chase with one notch in it."),
 
     ("LM-27 the acknowledgement is one flash", LED,
-     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
-     "\t\t((t >= a0 && t < a1) || (t >= b0 && t < b1 && t < a0)) ? ST_LED_MAX : 0u;\n", [],
-     "Once, not twice."),
+     "\tlit = ((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;\n",
+     "\tlit = ((t >= a0 && t < a1) || (t >= b0 && t < b1 && t < a0)) ? ST_LED_MAX : 0u;\n", [],
+     "One flash is what a meter does on a snare."),
 
     ("LM-28 the acknowledgement does not end", LED,
      "\tif (!in->fx_ack_on || t >= ST_LED_ACK_TOTAL_MS) {\n\t\treturn;\n",
@@ -171,19 +187,73 @@ MUTATIONS = [
      "The Track LED stays dark after the flashes instead of going back to the layers."),
 
     ("LM-29 the acknowledgement is on the wrong Track LED", LED,
-     "\tout->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] =\n",
-     "\tout->level[ST_LED_TRACK_FIRST + ((in->fx_ack_stem + 1u) & 3u)] =\n", [],
-     "It answers for a stem that was not selected."),
+     "\tout->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] = lit;\n",
+     "\tout->level[ST_LED_TRACK_FIRST + ((in->fx_ack_stem + 1u) & 3u)] = lit;\n", [],
+     "The answer names a stem that was not chosen."),
 
     ("LM-30 the distortion's level is peak-relative again (st72)", FX,
-     "\trel = (uint32_t)half_win + h - a;        /* 0 .. REL_MAX by the clamp above */\n",
-     "\trel = (uint32_t)ST_FX_VIS_REL_MAX - ((a > h) ? (uint32_t)(a - h) : 0u) + (half_win & 0u);\n", [],
-     "NEARLY STATIC (st72 on the device): a driven signal sits at the top of the "
-     "window and an arriving note adds nothing."),
+     "\trel = vis_against_avg(h, avg, slow);\n",
+     "\trel = vis_against_avg(h, avg, slow);\n"
+     "\trel = (uint32_t)ST_FX_VIS_REL_MAX - ((*avg > h) ? (uint32_t)(*avg - h) : 0u);\n", [],
+     "A driven signal sits at the top of a peak-relative window all the time: "
+     "the light the device reported as nearly static."),
 
     ("LM-15 the parameter bar is not drawn", LED,
      "\t\tif (in->fx_param_show) {\n", "\t\tif (in->fx_param_show && !in->fx_open) {\n", [],
      "Moving a parameter shows nothing."),
+
+    # ---- st74 ---------------------------------------------------------------
+    ("LM-31 the distortion's light is read from what comes OUT of it (st70..st73)", None,
+     "", "", ["-DST_FX_VIS_DIRT_OUTPUT"],
+     "At a stem's ordinary level the stage flattens an accent 10 dB high to 4 "
+     "dB: the light has almost nothing to show on exactly the loud material a "
+     "distortion is used on. The st73 hardware finding."),
+
+    ("LM-32 the filter's light is its level against its recent peak alone (st71..st73)", FX,
+     "\t\trf = (rf + cf + 1u) / 2u;\n",
+     "\t\trf = rf + (cf & 0u);\n", [],
+     "A note 6 dB down is still 56% of the way up: over a bass line or a pad "
+     "the light hardly moves. The st73 hardware finding."),
+
+    ("LM-33 the filter's light does not show where the cutoff is", LED,
+     "\t\tconst uint32_t cut = (span * (100u - ST_LED_FX_FILTER_SHUT) * pos) / (100u * 20u);\n",
+     "\t\tconst uint32_t cut = (span * (100u - ST_LED_FX_FILTER_SHUT) * pos * 0u) / (100u * 20u);\n", [],
+     "Turning the filter is seen only when, seconds later, the level's own "
+     "range has caught up with it."),
+
+    ("LM-34 the master's acknowledgement is one Track LED", LED,
+     "\tif (in->fx_ack_all) {\n",
+     "\tif (in->fx_ack_all && !in->fx_ack_on) {\n", [],
+     "MISSING MASTER ACKNOWLEDGEMENT: entering FX mode, and sending the target "
+     "home, flash a stem's LED -- the answer for a different question."),
+
+    ("LM-35 a stem's acknowledgement lights all eight LEDs", LED,
+     "\tif (in->fx_ack_all) {\n",
+     "\tif (in->fx_ack_all || in->fx_ack_on) {\n", [],
+     "Every answer is the master's: which stem was chosen is not said."),
+
+    ("LM-36 an engaged effect's light is laid over its stem's meter, not instead of it", LED,
+     "\t\t\t\tout->level[ST_LED_TRACK_FIRST + i] = l;\n",
+     "\t\t\t\tlift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), l);\n", [],
+     "EFFECT MODULATION MASKED: the meter shows through the dark half of a "
+     "stutter's flash and between an echo's repeats, filling in exactly the "
+     "gaps that make those lights what they are."),
+
+    ("LM-37 opening the overlay takes the side row from the song (st70..st73)", LED,
+     "\t\tif (in->fx_param_show) {\n",
+     "\t\tfor (i = 0; i < ST_LED_SIDE_COUNT; i++) {\n"
+     "\t\t\tout->level[ST_LED_SIDE_FIRST + i] = 0u;\n\t\t}\n"
+     "\t\tif (in->fx_param_show) {\n", [],
+     "BASE LED EXTINCTION IN FX MODE, the other row: the beat and the loop "
+     "marker go out for as long as the overlay is open."),
+
+    ("LM-38 the lights draw whichever word is current when they look (st70..st73)", FXH,
+     "\treturn (w & ~0x7FFFu) | (f0 > f1 ? f0 : f1) | ((e0 > e1 ? e0 : e1) << 5) |\n"
+     "\t       ((d0 > d1 ? d0 : d1) << 10);\n",
+     "\treturn w | ((f0 & f1 & e0 & e1 & d0 & d1) & 0u);\n", [],
+     "A flash that falls between two of the lights' frames is drawn at "
+     "whatever is left of it, or not at all: every repeat a different height "
+     "for no musical reason."),
 ]
 
 

@@ -264,7 +264,7 @@ static void decide_solo_tracks(const st_led_inputs_t *in, st_led_frame_t *out)
  */
 
 /*
- * ---- THE LAYERS (st70) ----------------------------------------------------
+ * ---- THE LAYERS (st70; st74) ----------------------------------------------
  *
  * Until st70 the FX overlay was a TIER: while it was open decide_fx() drew
  * the whole frame and returned, so the loop chase, the loop marker and the
@@ -272,32 +272,46 @@ static void decide_solo_tracks(const st_led_inputs_t *in, st_led_frame_t *out)
  * 1/16 clock whatever it was doing to the sound. Reported from hardware as
  * "the loop animation disappears inside FX mode".
  *
- * Now nothing returns early. The transport draws the base frame exactly as it
- * does with the overlay shut -- decide_playing(), unchanged -- and each layer
- * below is drawn over it:
+ * st70 made it a layer -- but a layer that still BLANKED what it sat on: with
+ * the overlay open the four stem meters came off the Track row and the beat
+ * and the loop marker came off the side row, whether or not any effect was
+ * doing anything. Reported from hardware (st73) as "entering FX mode makes
+ * the LEDs dark until an effect is triggered".
  *
- *   BASE      meters or the loop chase on the Track row; the loop marker and
- *             the beat on the side row                  (decide_playing)
- *   FX        what each effect is doing to the audio    (layer_fx)
- *   REVERSE   which stem the audio engine is playing backwards (layer_reverse)
+ * st74: OPENING FX MODE CHANGES NO LIGHT. The transport draws the base frame
+ * exactly as it does with the overlay shut -- decide_playing(), unchanged --
+ * and it stays. Each layer below is drawn over it and takes ONLY the LEDs it
+ * has something to say on:
+ *
+ *   BASE      the four stem meters, or the loop chase, on the Track row; the
+ *             loop marker and the beat on the side row    (decide_playing)
+ *   REVERSE   which stem the audio engine is playing backwards, on that
+ *             stem's Track LED                            (layer_reverse)
+ *   FX        what each effect is doing to the audio. Overlay open: on that
+ *             effect's own Track LED, and ONLY while the effect is engaged or
+ *             still ringing -- an effect that is doing nothing leaves its LED
+ *             to the song. Overlay shut: on S2 / S3.       (layer_fx)
  *   SCRATCH   what the tape is doing under the hand, side row (layer_scratch)
- *   SOLO      a held Track button, overlay shut only    (decide_solo_tracks)
- *   ACK       st73: two flashes on ONE Track LED for 280 ms after a
- *             FUNCTION + Track hold names an FX target  (layer_fx_ack)
+ *   SOLO      a held Track button, overlay shut only      (decide_solo_tracks)
+ *   ACK       an answer to a gesture, 280 ms, over everything: two flashes
+ *             on ALL EIGHT LEDs (FX mode opened on the master; the target
+ *             went back to the master) or on ONE Track LED (that stem is now
+ *             the target)                                  (layer_fx_ack)
  *
  * No layer owns a clock. The chase is still beat_index from the one
  * st_beat_pulse() call; opening or closing the overlay cannot move it,
  * because the overlay is not consulted when it is computed.
  *
- * COMPOSITION IS max(), never a sum, so two layers on one LED cannot exceed
- * full brightness, and WHILE A LOOP CHASE IS ON THE ROW the FX layer is
- * capped below it (ST_LED_FX_MAX) so the chase's full-brightness LED is still
- * the brightest thing on the row it shares with four effects. (st73: with no
- * chase there is nothing to stay under and an effect's light has the whole
- * range, ST_LED_FX_TRACK_MAX.) The ONE place it is not max() is
- * an effect on the chase's own LED (st71): max() hid that effect for as long
- * as the chase sat there, so it is drawn as a bounded dip in the chase LED
- * instead (layer_fx()).
+ * AN ENGAGED EFFECT OWNS ITS LED. It is not max()ed with the stem meter under
+ * it: a meter showing through the dark half of a stutter flash, or between
+ * two echo repeats, would fill in exactly the gaps that make those lights
+ * read as what they are. The other three LEDs are still the other three
+ * stems. WHILE A LOOP CHASE IS ON THE ROW the effect's light is capped below
+ * it (ST_LED_FX_MAX) so the chase's full-brightness LED is still the
+ * brightest thing on the row (st73: with no chase there is nothing to stay
+ * under and it has the whole range, ST_LED_FX_TRACK_MAX), and an effect on
+ * the chase's OWN LED is drawn as a bounded dip in it (st71) -- max() hid
+ * that effect for as long as the chase sat there.
  */
 
 static void lift(st_led_frame_t *out, uint8_t led, uint8_t level)
@@ -337,12 +351,14 @@ static uint8_t fx_level_to_light(uint8_t level, uint8_t floor, uint8_t cap)
  * engaged (held or latched); `live` = the rack still has work to do for it
  * (an echo ringing out after release is live and not on).
  *
- *   FILTER      the filtered signal's level. Sweep the cutoff down on a
- *               bright source and the light falls with the sound.
+ *   FILTER      the filtered signal's level -- its notes arriving and dying
+ *               (st_fx.h) -- under a ceiling set by where the cutoff is:
+ *               close the filter and the light comes down with it.
  *   ECHO        the repeats being read off the delay line: a flash as each
  *               one arrives, each dimmer than the last as the feedback
  *               decays, through the tail, dark when it has rung out.
- *   DISTORTION  the driven signal's level.
+ *   DISTORTION  the accents in what it is being fed (st74; st_fx.h): mid
+ *               brightness on a steady signal, a flash on each hit.
  *   STUTTER     on for the first half of every flash period, off for the
  *               second -- a period being one retrigger, or 2, 4 or 8 of them
  *               when a single one is too short to see (st_fx.h).
@@ -362,8 +378,22 @@ static uint8_t fx_light(const st_led_inputs_t *in, uint8_t e, uint8_t floor_on, 
 		return 0u;
 	}
 	switch (e) {
-	case 0: /* filter */
-		return fx_level_to_light(live ? in->fx_level_filter : 0u, floor, cap);
+	case 0: { /* filter */
+		/* st74: WHERE THE CUTOFF IS sets how bright the light can get.
+		 * Wide open (position 0, 18 kHz) it has the whole range; fully
+		 * closed (position 20, 180 Hz) it tops out ST_LED_FX_FILTER_SHUT
+		 * percent of the way up. So turning the filter is seen at once,
+		 * a step a position, on a light that is otherwise following the
+		 * filtered sound -- not seconds later, when the level's own
+		 * reference has caught up with it. */
+		const uint32_t pos = (in->fx_filter_pos > 20u) ? 20u : in->fx_filter_pos;
+		const uint32_t span = (cap > floor_on) ? (uint32_t)(cap - floor_on) : 0u;
+		const uint32_t cut = (span * (100u - ST_LED_FX_FILTER_SHUT) * pos) / (100u * 20u);
+		const uint8_t cap_f = (uint8_t)(cap - cut);
+
+		return fx_level_to_light(live ? in->fx_level_filter : 0u, floor,
+					 (floor > cap_f) ? floor : cap_f);
+	}
 	case 1: /* echo */
 		return fx_level_to_light(live ? in->fx_level_echo : 0u, floor, cap);
 	case 2: /* distortion */
@@ -379,28 +409,36 @@ static uint8_t fx_light(const st_led_inputs_t *in, uint8_t e, uint8_t floor_on, 
 	}
 }
 
+/* Has effect `e` anything to show: engaged (held or latched), or still live
+ * in the rack (an echo ringing out after its button was let go)? */
+static bool fx_shows(const st_led_inputs_t *in, uint8_t e)
+{
+	return ((in->fx_momentary | in->fx_latched | in->fx_live) & (uint8_t)(1u << e)) != 0u;
+}
+
 static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_chase)
 {
 	uint8_t i;
 
 	if (in->fx_open) {
-		/* THE TRACK ROW IS THE FOUR EFFECTS. The stem meters come off
-		 * it -- these buttons are not stems while the overlay is open,
-		 * and a meter under an effect's light would make both
-		 * unreadable -- but THE LOOP CHASE STAYS, untouched. */
-		if (!loop_chase) {
-			for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
-				out->level[i] = 0u;
-			}
-		}
+		/* st74: THE TRACK ROW IS STILL THE SONG -- the four stem meters,
+		 * or the loop chase, exactly as decide_playing() drew them. An
+		 * effect takes its own LED only while it has something to show
+		 * (engaged, or an echo still ringing). Until st74 the meters were
+		 * cleared here unconditionally, and an open overlay with nothing
+		 * engaged was four dark LEDs. */
 		for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
+			uint8_t l;
+
+			if (!fx_shows(in, i)) {
+				continue;        /* doing nothing: the LED is the song's */
+			}
 			/* st73: under the chase's ceiling only when there is a
 			 * chase on this row to stay under. */
-			const uint8_t l = fx_light(in, i, ST_LED_FX_FLOOR,
-						   loop_chase ? ST_LED_FX_MAX
-							      : ST_LED_FX_TRACK_MAX);
+			l = fx_light(in, i, ST_LED_FX_FLOOR,
+				     loop_chase ? ST_LED_FX_MAX : ST_LED_FX_TRACK_MAX);
 
-			if (loop_chase && i == in->beat.beat_index && l != 0u) {
+			if (loop_chase && i == in->beat.beat_index) {
 				/* st71: THIS EFFECT'S LED IS THE CHASE LED RIGHT NOW.
 				 * max() would show the chase and nothing of the
 				 * effect -- for the whole of a short loop. Drawn
@@ -411,16 +449,17 @@ static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_c
 				out->level[ST_LED_TRACK_FIRST + i] = (uint8_t)(ST_LED_MAX -
 					((uint32_t)l * ST_LED_FX_DIP) / ST_LED_FX_MAX);
 			} else {
-				lift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), l);
+				/* REPLACED, not lifted: the effect owns this LED
+				 * while it is on, dark gaps included. */
+				out->level[ST_LED_TRACK_FIRST + i] = l;
 			}
 		}
 
-		/* THE SIDE ROW IS THE FOUR STEMS: where the rack is. It takes
-		 * the row from the loop marker and the beat, which the chase
-		 * above (and the music) still carry. */
-		for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
-			out->level[ST_LED_SIDE_FIRST + i] = 0u;
-		}
+		/* st74: THE SIDE ROW IS STILL THE SONG'S TOO -- the beat on S4,
+		 * the loop marker on S1. (Until st74 it was the target: one stem
+		 * at full, or all four low for the master. Where the rack is is
+		 * now SAID, by the acknowledgement, when it changes.) The one
+		 * thing drawn on it here is an answer to a gesture: */
 		if (in->fx_param_show) {
 			/* A PARAMETER BEING MOVED: a four-LED bar, five steps
 			 * to a LED, 0..20. The first LED never goes fully
@@ -433,14 +472,6 @@ static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_c
 				out->level[ST_LED_SIDE_FIRST + i] =
 					(i == 0u && lvl < ST_LED_FX_FLOOR) ? ST_LED_FX_FLOOR : lvl;
 			}
-		} else if (in->fx_global) {
-			for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
-				out->level[ST_LED_SIDE_FIRST + i] = ST_LED_FX_GLOBAL;
-			}
-		} else {
-			const uint8_t t = (in->fx_target < ST_LED_SIDE_COUNT) ? in->fx_target : 0u;
-
-			out->level[ST_LED_SIDE_FIRST + t] = ST_LED_MAX;
 		}
 		return;
 	}
@@ -482,10 +513,12 @@ static bool fx_on_side(const st_led_inputs_t *in)
  * are running backwards (main.c publishes it from the heads, per block) --
  * not the gesture, and not anything the control thread assumes.
  *
- * The light goes on whichever row currently MEANS stems: the Track row with
- * the overlay shut, the side row with it open. That is what keeps it from
- * being mistaken for an effect: in FX mode the Track row is effects and the
- * reverse is not on it.
+ * On the stem's own Track LED. (st70..st73 moved it to the side row while the
+ * overlay was open, because the Track row was the four effects then and
+ * nothing else; st74: the Track row is the stems with the overlay open too.)
+ * The one LED it does not draw on is one an ENGAGED EFFECT currently owns:
+ * that light is following its effect, and a steady glow with a notch in it
+ * laid over a stutter's flash would be neither.
  *
  * Its signature is a steady light that BLINKS OFF on every beat -- the
  * inverse of the beat pulse beside it, and of nothing else on the device. A
@@ -496,7 +529,6 @@ static bool fx_on_side(const st_led_inputs_t *in)
 static void layer_reverse(const st_led_inputs_t *in, st_led_frame_t *out)
 {
 	const bool notch = in->beat.valid && in->beat.in_pulse;
-	const uint8_t first = in->fx_open ? ST_LED_SIDE_FIRST : ST_LED_TRACK_FIRST;
 	uint8_t i;
 
 	if (!in->playing || !in->song_selected) {
@@ -506,10 +538,13 @@ static void layer_reverse(const st_led_inputs_t *in, st_led_frame_t *out)
 		if (((in->reverse_mask >> i) & 1u) == 0u) {
 			continue;
 		}
+		if (in->fx_open && fx_shows(in, i)) {
+			continue;                /* that LED is an effect's just now */
+		}
 		if (notch) {
-			out->level[first + i] = 0u;
+			out->level[ST_LED_TRACK_FIRST + i] = 0u;
 		} else {
-			lift(out, (uint8_t)(first + i), ST_LED_REVERSE);
+			lift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), ST_LED_REVERSE);
 		}
 	}
 }
@@ -569,12 +604,16 @@ static void layer_scratch(const st_led_inputs_t *in, st_led_frame_t *out)
 }
 
 /*
- * THE FX TARGET ACKNOWLEDGEMENT (st73). Two flashes on the Track LED of the
- * stem a FUNCTION + Track hold has just made the target, framed by dark so
+ * THE FX ACKNOWLEDGEMENT (st73; st74). Two flashes, framed by dark so that
  * they are two flashes on any background -- the loop chase's LED included.
+ *
+ *   ALL EIGHT LEDs   the target is the MASTER: FX mode has just opened there,
+ *                    or the target has just gone back to it (st74).
+ *   ONE Track LED    that stem is the target now.
+ *
  * The topmost layer, because it is an answer to a gesture and lasts a
- * quarter of a second: it replaces that ONE LED for ST_LED_ACK_TOTAL_MS and
- * touches nothing else, and at TOTAL it is simply no longer drawn, so the
+ * quarter of a second: it replaces the LEDs it uses for ST_LED_ACK_TOTAL_MS
+ * and touches nothing else, and at TOTAL it is simply no longer drawn, so the
  * layers underneath are back on the very next frame with nothing to restore.
  */
 static void layer_fx_ack(const st_led_inputs_t *in, st_led_frame_t *out)
@@ -584,12 +623,19 @@ static void layer_fx_ack(const st_led_inputs_t *in, st_led_frame_t *out)
 	const uint32_t a1 = a0 + ST_LED_ACK_ON_MS;
 	const uint32_t b0 = a1 + ST_LED_ACK_GAP_MS;
 	const uint32_t b1 = b0 + ST_LED_ACK_ON_MS;
+	uint8_t lit, i;
 
 	if (!in->fx_ack_on || t >= ST_LED_ACK_TOTAL_MS) {
 		return;
 	}
-	out->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] =
-		((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;
+	lit = ((t >= a0 && t < a1) || (t >= b0 && t < b1)) ? ST_LED_MAX : 0u;
+	if (in->fx_ack_all) {
+		for (i = 0; i < ST_LED_COUNT; i++) {
+			out->level[i] = lit;
+		}
+		return;
+	}
+	out->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] = lit;
 }
 
 static void decide_playing(const st_led_inputs_t *in, st_led_frame_t *out)
@@ -750,7 +796,8 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 	layer_fx(in, out, in->playing && in->song_selected &&
 			  in->loop_state != ST_LED_LOOP_NONE && in->beat.valid);
 
-	/* 3c. REVERSE, on whichever row is the stems. */
+	/* 3c. REVERSE, on the stem's Track LED -- unless an engaged effect
+	 *     owns that LED (overlay open). */
 	layer_reverse(in, out);
 
 	/* 3d. A HAND ON THE TAPE (st72): the side row says which way. */
@@ -765,6 +812,7 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 		decide_solo_tracks(in, out);
 	}
 
-	/* 5. THE FX TARGET ACKNOWLEDGEMENT (st73): one Track LED, 280 ms. */
+	/* 5. THE FX ACKNOWLEDGEMENT (st73/st74): all eight LEDs or one Track
+	 *    LED, 280 ms. */
 	layer_fx_ack(in, out);
 }

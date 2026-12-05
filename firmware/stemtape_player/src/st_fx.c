@@ -1131,34 +1131,22 @@ static uint32_t vis_rel(uint8_t *hold, uint8_t *ref, uint8_t now, uint8_t fall, 
 }
 
 /*
- * st73: THE DISTORTION'S LEVEL IS RELATIVE TO ITS OWN RUNNING AVERAGE, not to
- * its recent peak.
+ * WHERE A PEAK HOLD STANDS AGAINST ITS OWN RUNNING AVERAGE (st73; split out of
+ * vis_crest() in st74 so the filter can ask the same question of a hold it
+ * already keeps).
  *
- * Distortion flattens dynamics -- that is what it is -- so the driven signal
- * sits within a few dB of its recent peak for as long as anything is
- * playing, and "where the level stands below its recent peak" was the top of
- * the window, all the time. On the device the light was reported as nearly
- * static. What still moves in a driven signal is each note's ARRIVAL, so the
- * reference here is a slow average (`avg`, one step every eight blocks,
- * 35 dB/s, either way, and never more than half the window from the hold):
- * a signal holding steady reads at the MIDDLE of the range, a transient
- * reads above it for as long as it takes the average to catch up -- about a
- * third of a second for 12 dB -- and a note dying away reads below it.
- *
- * Still 0..ST_FX_VIS_REL_MAX, still 0 under the absolute floor, still read
- * out of the kernel's own state and nothing else.
+ * `avg` moves one step toward the hold on the blocks `slow` is true -- one
+ * step every eight blocks, 35 dB/s, either way -- and is never more than half
+ * the window from it. A signal holding steady reads at the MIDDLE of the
+ * range, an arriving note reads above it for as long as the average takes to
+ * catch up (about a third of a second for 12 dB), and a note dying away reads
+ * below it. 0..ST_FX_VIS_REL_MAX; the caller decides what silence is.
  */
-static uint32_t vis_crest(uint8_t *hold, uint8_t *avg, uint8_t now, uint8_t fall, bool slow)
+static uint32_t vis_against_avg(uint8_t h, uint8_t *avg, bool slow)
 {
 	const uint8_t half_win = (uint8_t)(ST_FX_VIS_REL_MAX / 2u);
-	uint8_t h = *hold;
 	uint8_t a = *avg;
-	uint32_t rel;
 
-	h = (h > fall) ? (uint8_t)(h - fall) : 0u;      /* the same hold as vis_rel() */
-	if (now > h) {
-		h = now;
-	}
 	if (slow) {
 		if (a < h) {
 			a++;
@@ -1171,21 +1159,59 @@ static uint32_t vis_crest(uint8_t *hold, uint8_t *avg, uint8_t now, uint8_t fall
 	} else if (a > (uint8_t)(h + half_win)) {
 		a = (uint8_t)(h + half_win);
 	}
-	*hold = h;
 	*avg = a;
+	return (uint32_t)half_win + h - a;       /* 0 .. REL_MAX by the clamp above */
+}
+
+/*
+ * st73: THE DISTORTION'S LEVEL IS RELATIVE TO A RUNNING AVERAGE, not to its
+ * recent peak. A driven signal sits within a few dB of its recent peak for as
+ * long as anything is playing, so "where the level stands below its recent
+ * peak" was the top of the window all the time, and on the device the light
+ * was reported as nearly static.
+ *
+ * st74: AND IT IS THE LEVEL GOING IN, NOT THE LEVEL COMING OUT. st73 took the
+ * average of the driven OUTPUT -- and the device still reported the light as
+ * not reactive enough. The average was not what suppressed it: the
+ * measurement point was. tanh(drive * x) is a compressor by construction, and
+ * how hard depends on the level it is fed: measured on this kernel at the
+ * default position, a note 11 dB above its bed leaves the stage 9.8 dB above
+ * it when the bed is at 0.06 of full scale, 4.4 dB above it at 0.25 -- a
+ * stem's ordinary level -- and 0.6 dB above it at the hardest position
+ * (tests/test_led_compose_gate.c holds the 0.25 case). The light was drawn
+ * from what was left, so it was at its stillest on the loud material a
+ * distortion is used on. The accents a player hears it bite on are in what it
+ * is FED. d_prev is the last
+ * sample the stage was fed in this block -- state the kernel has kept since
+ * st69 for its midpoint evaluation -- and the hold below turns one sample a
+ * block into an envelope.
+ *
+ * Still 0..ST_FX_VIS_REL_MAX, still 0 under the absolute floor, still read
+ * out of the kernel's own state and nothing else.
+ */
+static uint32_t vis_crest(uint8_t *hold, uint8_t *avg, uint8_t now, uint8_t fall, bool slow)
+{
+	uint8_t h = *hold;
+	uint32_t rel;
+
+	h = (h > fall) ? (uint8_t)(h - fall) : 0u;      /* the same hold as vis_rel() */
+	if (now > h) {
+		h = now;
+	}
+	*hold = h;
+	rel = vis_against_avg(h, avg, slow);
 	if (h < ST_FX_VIS_LEVEL_FLOOR) {
 		return 0u;                      /* silence is dark here too */
 	}
-	rel = (uint32_t)half_win + h - a;        /* 0 .. REL_MAX by the clamp above */
 	return (rel == 0u) ? 1u : rel;
 }
 
 uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 {
 	const uint8_t live = fx->live;
-	uint32_t w = 0u;
+	uint32_t w = 0u, rf, cf;
 	uint8_t lf = 0u, le = 0u, ld = 0u;
-	bool slow, slow_f, half;
+	bool slow, slow_f, slow_a, half;
 
 	if (live == 0u) {
 		memset(v, 0, sizeof(*v));
@@ -1199,6 +1225,7 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 	 * fast as the sweep would hold the light still through the one
 	 * gesture it most needs to show. */
 	slow_f = (v->tick & 127u) == 0u;
+	slow_a = (v->tick & 7u) == 0u;
 	half = (v->tick & 1u) == 0u;
 
 	if ((live & ST_FX_LIVE_FILTER) != 0u) {
@@ -1209,7 +1236,12 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 		w |= 1u << (21u + ST_FX_FILTER);
 	}
 	if ((live & ST_FX_LIVE_DIRT) != 0u) {
+		/* st74: what the stage was FED (see vis_crest()) */
+#ifdef ST_FX_VIS_DIRT_OUTPUT             /* st73's reading; comparison and mutation only */
 		const int32_t l = fx->d_lp2[0], r = fx->d_lp2[1];
+#else
+		const int32_t l = fx->d_prev[0], r = fx->d_prev[1];
+#endif
 		const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
 
 		ld = st_fx_vis_level(al > ar ? al : ar);
@@ -1259,8 +1291,33 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 		w |= 1u << (21u + ST_FX_STUTTER);
 	}
 
-	w |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);
+	/* st74: THE FILTER'S LIGHT IS TWO QUESTIONS ASKED OF ONE HOLD, AVERAGED.
+	 *
+	 *   against its recent PEAK (st71)   where the filtered level stands in
+	 *                                    the 24 dB below the loudest it has
+	 *                                    lately been: close the filter and
+	 *                                    this falls and stays down.
+	 *   against its running AVERAGE      whether a note has just arrived or
+	 *                                    is dying away.
+	 *
+	 * On its own the first sat near the top of its window for as long as a
+	 * bass line or a pad was sounding under a fixed cutoff -- which is most
+	 * of the time, a lowpassed signal being mostly its sustained low end --
+	 * and the device reported the light as hardly reacting. A note falling
+	 * 6 dB took it from 16 to 12; averaged with the second it goes from 16
+	 * to about 8, and after the light's square law that is 100 % to 25 %
+	 * instead of 100 % to 56 %. Where the cutoff IS is a third thing, and
+	 * the light module draws it from the parameter (st_led_mvp.h). */
+	rf = vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);
+	cf = vis_against_avg(v->hold[0], &v->avg_f, slow_a);
+	if (rf != 0u) {
+		rf = (rf + cf + 1u) / 2u;
+		if (rf == 0u) {
+			rf = 1u;
+		}
+	}
+	w |= rf;
 	w |= vis_rel(&v->hold[1], &v->ref[1], le, 2u, slow) << 5;
-	w |= vis_crest(&v->hold[2], &v->ref[2], ld, half ? 1u : 0u, (v->tick & 7u) == 0u) << 10;
+	w |= vis_crest(&v->hold[2], &v->ref[2], ld, half ? 1u : 0u, slow_a) << 10;
 	return w;
 }

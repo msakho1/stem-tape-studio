@@ -224,11 +224,16 @@ void st_fx_reset(st_fx_t *fx);
  * What each field is MEASURED from -- the lights are to follow what is heard,
  * not a timer that started with the button:
  *
- *   FILTER   the lowpass's own output state (f_ic2): the filtered signal.
+ *   FILTER   the lowpass's own output state (f_ic2): the filtered signal --
+ *            st74: where it stands against its recent peak AND against its
+ *            running average, averaged (st_fx_visual() in the .c).
  *   ECHO     the repeats being read back off the delay line during this
  *            block (the taps the kernel read, sampled every 32 frames) and
  *            the last repeat sample it produced.
- *   DIRT     the distortion's own output state (d_lp2): the driven signal.
+ *   DIRT     st74: what the distortion is FED (d_prev, the last input
+ *            sample of the block, peak-held) against its running average.
+ *            (st70..st73: its output state d_lp2 -- which a saturator has
+ *            already flattened; see vis_crest() in the .c.)
  *   STUTTER  the retrigger state machine: which pass it is in, how far
  *            through the fragment the playhead is, and how many retriggers
  *            there have been.
@@ -281,6 +286,8 @@ typedef struct {
 	uint8_t ref[3];                  /* ...and each one's slow reference
 					  * (the distortion's: its average) */
 	uint8_t tick;                    /* block counter for the slow decays */
+	uint8_t avg_f;                   /* st74: the filter's running average,
+					  * beside its peak reference */
 } st_fx_vis_t;
 
 /* The packed word. Levels are 0..ST_FX_VIS_REL_MAX. */
@@ -301,6 +308,39 @@ typedef struct {
 
 /* |x| in Q23 -> 0..ST_FX_VIS_LEVEL_MAX, 1.5 dB per step (four per octave). */
 uint8_t st_fx_vis_level(int32_t x);
+
+/*
+ * st74: THE WORD IS WRITTEN 187 TIMES A SECOND AND READ ABOUT 40.
+ *
+ * Until st74 the lights took whichever word was current when they next drew.
+ * The three peak holds fall between blocks by design -- the echo's by 3 dB a
+ * block, so that the gap between two repeats is dark -- which means a repeat
+ * that arrived a few blocks before the lights looked was shown several dB
+ * down, in a 24 dB window, under a square law. Measured on the production
+ * rack at a 25 ms cadence from every phase the two clocks can stand in
+ * (tests/test_led_compose_gate.c): an 11 ms sound's first repeat, a flash of
+ * 255, was drawn anywhere from 167 to 255; its second, 187, anywhere from 75;
+ * and its third, from some phases, not at all. Each repeat's flash was a
+ * different height for no musical reason. The stem meters never had this
+ * problem: they are a peak the audio thread accumulates and the lights read
+ * and clear.
+ *
+ * This is that, for the word. The audio thread folds each block's word into
+ * a second, held one with st_fx_vis_merge() -- the three LEVELS are the
+ * larger of the two, everything else is the newer -- and the lights read and
+ * clear the held one, then merge it once more with the current word, so a
+ * look that lands twice inside one block cannot read an emptied hold as
+ * silence. A flash is as high as it was, once, on the next frame drawn.
+ */
+static inline uint32_t st_fx_vis_merge(uint32_t held, uint32_t w)
+{
+	const uint32_t f0 = held & 0x1Fu, f1 = w & 0x1Fu;
+	const uint32_t e0 = (held >> 5) & 0x1Fu, e1 = (w >> 5) & 0x1Fu;
+	const uint32_t d0 = (held >> 10) & 0x1Fu, d1 = (w >> 10) & 0x1Fu;
+
+	return (w & ~0x7FFFu) | (f0 > f1 ? f0 : f1) | ((e0 > e1 ? e0 : e1) << 5) |
+	       ((d0 > d1 ? d0 : d1) << 10);
+}
 
 /* Once per audio block, after the block's last st_fx_process_block(). Returns
  * 0, and clears its state, when the rack is not running. */
