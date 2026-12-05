@@ -413,3 +413,53 @@ sound and performance, st68's 24.
 * **The reversed stem after a shorten** may finish its pass outside the new
   window before wrapping into it, as the forward stems finish their lap.
 * Scratch is untouched and should stay so until this is stable on the device.
+
+---
+
+## 11. st71 hardware result — the validated baseline
+
+**st71 (`d034401`, 129,196 bytes, SHA-256
+`f24886bd10bca8040db24dd7a469fe4d2c139ad546fc40af4aba4b9457538de3`, CI run
+47470145940, all four jobs green) passed all 50 physical hardware acceptance
+tests. It is the recoverable, hardware-validated baseline for the transport,
+the FX, control composition and the LEDs.**
+
+| Category | Result |
+|---|---|
+| Ordinary loop resizing | 9 / 9 |
+| Reverse and loop expansion | 9 / 9 |
+| Momentary loop and FX | 9 / 9 |
+| Effect-specific LEDs | 12 / 12 |
+| Essential regression | 11 / 11 |
+| **Total** | **50 / 50** |
+
+No failures or adverse observations were reported. Confirmed on the device:
+
+* Loop shortening and lengthening work; the original division and anchor are
+  recoverable; resizing works with reverse, pitch and active effects.
+* The feedback-like audio and the unexpected stop seen on st70 did not recur.
+* All four effects work in ordinary playback, in a momentary loop and in a
+  latched loop.
+* All four PLAY + Track ladder combinations function in the tested scenarios.
+* Reverse engages, switches and releases inside FX mode.
+* The effect-specific lights are visible, musically correlated and legible.
+* All four effects together at +2 semitones; pitch, loop, reverse and FX
+  together; stem synchronisation intact; no stray volume change, crackle or
+  slow-down; power-off and recovery normal.
+
+**What this result does NOT establish.** No serial diagnostics were collected
+in the session, so:
+
+* the four PLAY + Track ladder voltages (§3) are still PREDICTED values that
+  work in practice — `STLAD` has not been read and they have not been
+  physically measured;
+* the root cause of st70's feedback-like failure (§1) has NOT been
+  established. It did not recur; that is all that is known. The fixes in §1
+  and §2 are the only changes that could bear on it, and neither was shown to
+  be its cause.
+
+Free RAM 37,666 B; floor 32,768 B; margin 4,898 B.
+
+Recoverable checkpoints: **st71 `d034401` (validated baseline)**, st70
+`0731bad` (partial), st69 `3f00538` (FX DSP), st68 `a4901aa` (transport).
+The next stage is master scratch: `docs/stem-tape-scratch-st72.md`.
