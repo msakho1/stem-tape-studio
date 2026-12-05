@@ -280,6 +280,7 @@ static void decide_solo_tracks(const st_led_inputs_t *in, st_led_frame_t *out)
  *             the beat on the side row                  (decide_playing)
  *   FX        what each effect is doing to the audio    (layer_fx)
  *   REVERSE   which stem the audio engine is playing backwards (layer_reverse)
+ *   SCRATCH   what the tape is doing under the hand, side row (layer_scratch)
  *   SOLO      a held Track button, overlay shut only    (decide_solo_tracks)
  *
  * No layer owns a clock. The chase is still beat_index from the one
@@ -481,6 +482,40 @@ static void layer_reverse(const st_led_inputs_t *in, st_led_frame_t *out)
 	}
 }
 
+/*
+ * THE HAND ON THE TAPE (st72). The side row is REPLACED, not added to, while
+ * a session is open: it has to read as a direction at a glance, and a beat
+ * pulse on S4 or a loop marker on S1 lit beside it would read as "forward"
+ * or "backward" when the tape is neither. They are back the instant the hand
+ * lets go. The Track row is left alone.
+ */
+static void layer_scratch(const st_led_inputs_t *in, st_led_frame_t *out)
+{
+	uint8_t s[ST_LED_SIDE_COUNT] = { 0u, 0u, 0u, 0u };
+	uint8_t i;
+
+	if (!in->scr_on || !in->playing || !in->song_selected) {
+		return;
+	}
+	if (in->scr_dir > 0) {
+		s[2] = ST_LED_SCR_MOVE;
+		if (in->scr_scrub) {
+			s[3] = ST_LED_SCR_MOVE;
+		}
+	} else if (in->scr_dir < 0) {
+		s[1] = ST_LED_SCR_MOVE;
+		if (in->scr_scrub) {
+			s[0] = ST_LED_SCR_MOVE;
+		}
+	} else {
+		s[1] = ST_LED_SCR_REST;
+		s[2] = ST_LED_SCR_REST;
+	}
+	for (i = 0; i < ST_LED_SIDE_COUNT; i++) {
+		out->level[ST_LED_SIDE_FIRST + i] = s[i];
+	}
+}
+
 static void decide_playing(const st_led_inputs_t *in, st_led_frame_t *out)
 {
 	uint8_t i;
@@ -641,6 +676,9 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 
 	/* 3c. REVERSE, on whichever row is the stems. */
 	layer_reverse(in, out);
+
+	/* 3d. A HAND ON THE TAPE (st72): the side row says which way. */
+	layer_scratch(in, out);
 
 	/* 4. IMMEDIATE SOLO overrides the track row, at any transport state.
 	 *    Any nonzero mask means at least one Track is physically down.

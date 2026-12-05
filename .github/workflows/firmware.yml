@@ -3842,6 +3842,8 @@ jobs:
             firmware/stemtape_player/tests/test_st_led_mvp.c \
             -o audit/test_st_led_mvp
           ./audit/test_st_led_mvp | tee audit/led-acceptance-matrix.txt
+          # st72: the scratch layer's case is part of the matrix
+          grep -qF 'Master scratch (st72)' audit/led-acceptance-matrix.txt
           {
             echo '### Stem Tape MVP LED acceptance matrix'
             echo '```text'

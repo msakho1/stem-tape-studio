@@ -82,6 +82,11 @@
 #define ST_LED_FX_SIDE_FLOOR 72u
 /* A reversed stem between beats. */
 #define ST_LED_REVERSE       150u
+/* ---- the scratch layer (st72) -------------------------------------------- */
+/* The tape moving under the hand: the side LED(s) on the side it is going. */
+#define ST_LED_SCR_MOVE      255u
+/* The tape held still: the two middle side LEDs, lower. */
+#define ST_LED_SCR_REST      110u
 /* fx_stutter_state: st_fx.h's st_fx_stut_state_t, restated so this header
  * stays free of the rack (the LED gate asserts they agree). */
 /* How long the parameter bar stays after the press that moved it (main.c). */
@@ -241,6 +246,28 @@ typedef struct {
 	bool    fx_param_show;    /* a parameter is being moved right now */
 	uint8_t fx_param_value;   /* 0..20 */
 
+	/* ---- MASTER SCRATCH (st72) -----------------------------------------
+	 * A hand is on the tape (FUNCTION + rocker, st_scratch.h). What is
+	 * shown is what the AUDIO ENGINE says the tape is doing -- published
+	 * per block from its own signed velocity -- not what the rocker is
+	 * asking for, so the lights follow the tape through a turn.
+	 *
+	 * The SIDE row, all four LEDs, for as long as the hand is on:
+	 *
+	 *     held still          . # # .     (ST_LED_SCR_REST)
+	 *     forward             . . # .
+	 *     forward, scrub      . . # #
+	 *     backward            . # . .
+	 *     backward, scrub     # # . .
+	 *
+	 * Static patterns: this layer owns no clock either. The TRACK row is
+	 * not touched -- the meters, the effects and the loop chase carry on,
+	 * and because the chase is beat_index of the one authoritative
+	 * song_frame, it runs backwards when the tape does and stands still
+	 * when the tape does, with nothing here making it. */
+	bool    scr_on;
+	int8_t  scr_dir;        /* -1 backward, 0 held still, +1 forward */
+	bool    scr_scrub;
 	/* ---- REVERSE (st70) ------------------------------------------------
 	 * Bit k = the audio engine is playing stem k backwards. From the
 	 * engine's own heads, not from the gesture. Shown on whichever row

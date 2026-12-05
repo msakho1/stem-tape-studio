@@ -1253,6 +1253,165 @@ static void case_priority(void)
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* st72: THE HAND ON THE TAPE                                          */
+/* ------------------------------------------------------------------ */
+static void case_scratch(void)
+{
+	st_led_inputs_t in;
+	st_led_frame_t plain, f;
+	unsigned i, k;
+	static const struct {
+		int8_t dir;
+		bool   scrub;
+		uint8_t want[4];
+		const char *what;
+	} pat[] = {
+		{  0, false, { 0u, ST_LED_SCR_REST, ST_LED_SCR_REST, 0u }, "held still" },
+		{  1, false, { 0u, 0u, ST_LED_SCR_MOVE, 0u },              "forward" },
+		{  1, true,  { 0u, 0u, ST_LED_SCR_MOVE, ST_LED_SCR_MOVE }, "forward, scrub" },
+		{ -1, false, { 0u, ST_LED_SCR_MOVE, 0u, 0u },              "backward" },
+		{ -1, true,  { ST_LED_SCR_MOVE, ST_LED_SCR_MOVE, 0u, 0u }, "backward, scrub" },
+	};
+
+	g_cases++;
+	printf("\n-- Master scratch (st72): the side row says what the tape is doing; the "
+	       "Track row carries on; the loop chase follows the tape's own position\n");
+
+	/* every state, over ordinary playback, a loop, and the overlay */
+	for (k = 0; k < 3u; k++) {
+		make_playing(&in, 48000u * 7u + 1234u, 120u);
+		if (k >= 1u) {
+			in.loop_state = ST_LED_LOOP_LATCHED;
+		}
+		if (k == 2u) {
+			in.fx_open = true;
+			in.fx_target = 2u;
+			in.fx_latched = 0x2u;
+			in.fx_live = 0x2u;
+			in.fx_level_echo = 9u;
+			in.reverse_mask = 0x1u;
+		}
+		st_led_mvp_decide(&in, &plain);
+		for (i = 0; i < sizeof(pat) / sizeof(pat[0]); i++) {
+			unsigned j, side_bad = 0, track_bad = 0;
+
+			in.scr_on = true;
+			in.scr_dir = pat[i].dir;
+			in.scr_scrub = pat[i].scrub;
+			st_led_mvp_decide(&in, &f);
+			if (k == 0u) {
+				show(pat[i].what, &f);
+			}
+			for (j = 0; j < 4u; j++) {
+				if (f.level[ST_LED_SIDE_FIRST + j] != pat[i].want[j]) {
+					side_bad++;
+				}
+				if (f.level[ST_LED_TRACK_FIRST + j] != plain.level[ST_LED_TRACK_FIRST + j]) {
+					track_bad++;
+				}
+			}
+			CHECK(side_bad == 0u, "%s (context %u): the side row is the pattern "
+			      "(%u %u %u %u)", pat[i].what, k, f.level[4], f.level[5], f.level[6],
+			      f.level[7]);
+			CHECK(track_bad == 0u, "%s (context %u): the Track row is exactly what it was",
+			      pat[i].what, k);
+		}
+		in.scr_on = false;
+		in.scr_dir = 1;                 /* stale fields mean nothing with the hand off */
+		in.scr_scrub = true;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+		      "context %u: with the hand off the frame is the ordinary one again", k);
+	}
+
+	/* the five states are five different pictures */
+	{
+		st_led_frame_t fr[5];
+		unsigned a, b, same = 0;
+
+		make_playing(&in, 48000u * 3u, 90u);
+		in.scr_on = true;
+		for (i = 0; i < 5u; i++) {
+			in.scr_dir = pat[i].dir;
+			in.scr_scrub = pat[i].scrub;
+			st_led_mvp_decide(&in, &fr[i]);
+		}
+		for (a = 0; a < 5u; a++) {
+			for (b = a + 1u; b < 5u; b++) {
+				if (memcmp(&fr[a].level[ST_LED_SIDE_FIRST],
+					   &fr[b].level[ST_LED_SIDE_FIRST], 4u) == 0) {
+					same++;
+				}
+			}
+		}
+		CHECK(same == 0u, "the five scratch states are five different side rows (%u alike)", same);
+	}
+
+	/* THE CHASE IS THE TAPE'S POSITION. With a loop running, walk the
+	 * song frame BACKWARD a beat at a time, as the hand does: the chase
+	 * LED must walk backward with it, and with the frame held it must not
+	 * move -- this layer has no clock to move it with. */
+	{
+		int prev = -1, moved_back = 0, moved_fwd = 0;
+		const uint32_t fpb = 24000u;      /* make_playing()'s tempo: 120 BPM */
+		st_led_frame_t f0, f1;
+
+		for (i = 0; i < 9u; i++) {
+			int at = -1;
+			unsigned j;
+
+			make_playing(&in, fpb * (40u - i) + 200u, 0u);
+			in.loop_state = ST_LED_LOOP_LATCHED;
+			in.scr_on = true;
+			in.scr_dir = -1;
+			st_led_mvp_decide(&in, &f);
+			for (j = 0; j < 4u; j++) {
+				if (f.level[j] == ST_LED_MAX) {
+					at = (int)j;
+				}
+			}
+			if (prev >= 0 && at >= 0) {
+				if (at == (prev + 3) % 4) {
+					moved_back++;
+				} else if (at == (prev + 1) % 4) {
+					moved_fwd++;
+				}
+			}
+			prev = at;
+		}
+		CHECK(moved_back == 8 && moved_fwd == 0,
+		      "the tape going back a beat at a time: the chase stepped back %d times "
+		      "and forward %d (want 8 and 0)", moved_back, moved_fwd);
+		make_playing(&in, fpb * 17u + 5000u, 0u);
+		in.loop_state = ST_LED_LOOP_LATCHED;
+		in.scr_on = true;
+		in.scr_dir = 0;
+		st_led_mvp_decide(&in, &f0);
+		st_led_mvp_decide(&in, &f1);
+		CHECK(memcmp(&f0, &f1, sizeof(f0)) == 0,
+		      "the tape held still: two frames in a row are identical");
+	}
+
+	/* not while stopped, and never over the boot or shutdown sequence */
+	make_playing(&in, 48000u, 100u);
+	in.playing = false;
+	st_led_mvp_decide(&in, &plain);
+	in.scr_on = true;
+	in.scr_dir = -1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(memcmp(&f, &plain, sizeof(f)) == 0, "stopped: the scratch layer draws nothing");
+	make_playing(&in, 48000u, 100u);
+	in.sequence = ST_LED_SEQ_SHUTDOWN;
+	in.sequence_ms = 50u;
+	st_led_mvp_decide(&in, &plain);
+	in.scr_on = true;
+	in.scr_dir = 1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+	      "the shutdown animation is not drawn over by the scratch layer");
+}
+
 int main(void)
 {
 	printf("STEM TAPE LED ACCEPTANCE MATRIX (st13 behaviour)\n");
@@ -1269,6 +1428,7 @@ int main(void)
 	case_playing();
 	case_loop_chase();
 	case_fx_overlay();
+	case_scratch();
 	case_solo();
 	case_solo_chords();
 	case_charging();
