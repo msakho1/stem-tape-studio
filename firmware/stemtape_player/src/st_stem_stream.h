@@ -457,6 +457,38 @@ st_stream_tick_t st_stream_advance_frames(st_stream_t *st, uint32_t count);
 st_stream_tick_t st_stream_advance_position(st_stream_t *st, uint32_t count);
 
 /*
+ * ---- THE TRANSPORT GOING BACKWARDS (st72: master scratch) ------------------
+ *
+ * The mirror of st_stream_advance_position(): moves the song position of an
+ * ORDINARY head back by `count` frames WHETHER OR NOT the sector under it is
+ * resident, with the same episode accounting. It exists so that the shared
+ * transport can travel backwards as ONE position -- a hand on the tape --
+ * without any head being marked `reverse`: `reverse` still means exactly one
+ * thing, "this stem is independent of the shared transport" (st_transport.h).
+ *
+ * NEVER BELOW FRAME 0, AND NEVER INTO START_OF_SONG. A reversed head that
+ * runs out of tape parks at ST_STREAM_START_OF_SONG, which is terminal until
+ * its direction changes -- the right rule for a stem left playing backwards,
+ * and the rule that made st55's master scratch restart the song from the top
+ * (postmortem 2.9): a parking boundary reused by a momentary gesture. This
+ * call has a CLAMPING boundary instead. The transport bounds every run so it
+ * is never asked to pass frame 0; if it were, the head stops ON frame 0 and
+ * stays PLAYING, and the next forward run simply plays on from there.
+ *
+ * STOPPED / END_OF_SONG / START_OF_SONG heads do not move (TICK_NOT_PLAYING).
+ */
+st_stream_tick_t st_stream_retreat_position(st_stream_t *st, uint32_t count);
+
+/*
+ * Moves a head to a NEARBY frame without the seek's side effects: residency
+ * is kept when the frame is in the sector already adopted and dropped when it
+ * is not, and the state is not touched. The transport uses it to re-express
+ * the same audible position when the direction of travel turns round (one or
+ * two frames, st_xport_turn()). A frame outside the song is refused.
+ */
+void st_stream_nudge(st_stream_t *st, uint32_t frame);
+
+/*
  * Makes `st` adopt `lead`'s song position. If the position actually changes,
  * residency is invalidated exactly as st_stream_seek() does and the state is
  * brought in line with the leader's (END_OF_SONG / STOPPED are copied; a

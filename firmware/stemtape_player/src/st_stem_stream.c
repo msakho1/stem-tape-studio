@@ -383,6 +383,58 @@ st_stream_tick_t st_stream_advance_position(st_stream_t *st, uint32_t count)
 	return resident ? ST_STREAM_TICK_OK : ST_STREAM_TICK_UNDERRUN;
 }
 
+/* The mirror of st_stream_advance_position(), for the shared transport
+ * travelling backwards (st72). Contract in st_stem_stream.h. */
+__attribute__((optimize("O2")))
+st_stream_tick_t st_stream_retreat_position(st_stream_t *st, uint32_t count)
+{
+	if (count == 0u) {
+		return ST_STREAM_TICK_NOT_PLAYING;
+	}
+	if (st->state == ST_STREAM_STOPPED || st->state == ST_STREAM_END_OF_SONG ||
+	    st->state == ST_STREAM_START_OF_SONG) {
+		return ST_STREAM_TICK_NOT_PLAYING;
+	}
+
+	uint32_t needed = st_stream_required_sector(st);
+	bool resident = (st->ready_sector == needed);
+
+	if (resident) {
+		st->state = ST_STREAM_PLAYING;
+	} else {
+		if (st->state != ST_STREAM_UNDERRUN) {
+			st->underrun_count++;
+		}
+		st->state = ST_STREAM_UNDERRUN;
+	}
+
+	/* CLAMPED, NEVER PARKED. See the header: the start of the song stops a
+	 * hand, it does not end the gesture. */
+	if (count > st->song_frame) {
+		count = st->song_frame;
+	}
+	st->song_frame -= count;
+
+	if (st_stream_required_sector(st) != needed) {
+		return ST_STREAM_TICK_SECTOR_CROSSED;
+	}
+	return resident ? ST_STREAM_TICK_OK : ST_STREAM_TICK_UNDERRUN;
+}
+
+void st_stream_nudge(st_stream_t *st, uint32_t frame)
+{
+	uint32_t before;
+
+	if (frame >= st->frames || frame == st->song_frame) {
+		return;
+	}
+	before = st_stream_required_sector(st);
+	st->song_frame = frame;
+	if (st_stream_required_sector(st) != before) {
+		st->ready_sector = ST_STREAM_NO_SECTOR;
+	}
+}
+
 void st_stream_follow(st_stream_t *st, const st_stream_t *lead)
 {
 	if (st->song_frame == lead->song_frame) {
