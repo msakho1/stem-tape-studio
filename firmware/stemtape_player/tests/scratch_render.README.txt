@@ -1,11 +1,11 @@
-STEM TAPE st75 -- scratch renders
+STEM TAPE st76 -- scratch renders
 =================================
 
 What this is
 ------------
 One fixed set of rocker gestures, rendered offline through the firmware's own
 gesture, control pass, transport, stream, ring and resampler-cursor code, for
-four different responses to the rocker. Made by
+two responses to the rocker that must be the same. Made by
 firmware/stemtape_player/tests/scratch_render.c (CI makes the same files:
 artifact "stemtape-player-audit", audit/scratch-render/).
 
@@ -18,12 +18,11 @@ a formant-synthesised vocal-like phrase, a drum break, a bass line and chord
 stabs at 96 BPM. It is not a recording of a voice or of a record. To render
 your own stems instead (48 kHz, 16-bit WAV):
 
-    scratch_render --model st75 --out mine --stems vox.wav drums.wav bass.wav inst.wav
+    scratch_render --model st76 --out mine --stems vox.wav drums.wav bass.wav inst.wav
 
 What is NOT in the path: the real eMMC (the streamer is the gates' model),
 the mixer, the FX rack, the DAC, the device's output queue and its analogue
-path. What you hear is the four stems summed, mono, 48 kHz, with the
-scratch fader applied as the firmware's output stage applies it.
+path. What you hear is the four stems summed, mono, 48 kHz.
 
 Files
 -----
@@ -31,37 +30,28 @@ Files
 <source>_<model>.trace.csv      one row per audio block (5.33 ms): rocker,
                                 command, scrub, commanded and effective
                                 velocity, position, runway, governed,
-                                stalled, reads, stroke mode (0 rest, 1 wait,
-                                2 flick, 3 drag, 4 scrub), fader (0..256)
+                                stalled, reads
 <source>_<model>.gestures.csv   when each gesture starts (the same for all)
-renders.txt                     one line a file: strokes, flicks, stalls
+renders.txt                     one line a file: strokes, stalls, reads
 report.md, baby.svg             what the traces say; velocity and position
                                 through the baby scratches, one row a model
 
 source:  mix (all four stems)   vocal (the vocal-like stem alone)
          drums (the drum stem alone)
 
-         st75 scratches the 42.5 ms of tape that is under the hand when the
-         rocker first goes down -- as a DJ scratches the sound the needle is
-         on. A hand that comes down on a silence scratches silence. So the
-         two solo takes start a little later in the song than the mix does
-         (--start-ms 4000 and 4800), where that stem is sounding at that
-         moment. Every model of a source uses the same start.
+         The two solo takes start a little later in the song than the
+         mix (--start-ms 4000 and 4800), where that stem is sounding when
+         the rocker first goes down. Every model of a source uses the same
+         start.
 
 model:   playback   no hand at all -- the reference
-         st73       two rounds ago: thrown to 2x, running down to 0.75x.
-                    "The horn". Re-created from the st73 source with
-                    st73's debounce and ring.
-         st74       last round: a held direction at one steady speed, the
-                    song's own x 19/16. Scored 0/10 on the device: "the
-                    track moving backward and forward faster". Re-created
-                    from the st74 source.
-         st75       THIS BUILD: every press is a programmed flick -- a
-                    fixed 42.5 ms piece of the song thrown under the
-                    needle in 43 ms, up to 2x and down, cut by the fader
-                    while it is still moving; silence at rest; a press
-                    held on drags at 0.75x from 181 ms and scrubs at 1.5x
-                    from 750 ms.
+         st76       THIS BUILD: st73's scratch and scrub, restored from the
+                    st73 source -- each press thrown to 2x and running down
+                    to a 0.75x drag, 1.5x scrub from 750 ms
+         st73       st73's velocity model as this tool re-created it in st74,
+                    independently of the firmware's code. Its WAVs are
+                    byte-identical to st76's (CI checks this): two
+                    derivations of st73's response agreeing.
 
 The gestures (times in ms; see any .gestures.csv)
 -------------------------------------------------
@@ -75,16 +65,6 @@ The gestures (times in ms; see any .gestures.csv)
         from 750 ms); backward held 1.6 s; FUNCTION released -- playback
         from wherever the hand left the record
 
-What to listen for in st75 against st74
----------------------------------------
-- Is each press ONE short event with an edge at both ends, where st74's is
-  a stretch of the song played faster?
-- Do forward and backward presses sound like the same piece of audio, one
-  the reverse of the other ("wicka")?
-- The silence between strokes: st74 has none (the record stands and the
-  last sample holds); st75 shuts the fader.
-- A press held on: flick, a gap, then the slow drag, then the scrub.
-
-If the stroke is too short, too clicky, too high or too quiet, the numbers
-to change are in st_scratch.h: ST_SCR_FLICK_FRAMES, st_scr_flick_frames[],
-st_scr_flick_gain[], ST_SCR_DRAG_AFTER_BLOCKS, ST_SCR_DRAG_Q16.
+If st76 does not sound like the st73 build you have on the device, that is
+a finding: the scratch path is st73's source, so the difference is
+elsewhere (and the renders cannot show it -- they do not run the device).

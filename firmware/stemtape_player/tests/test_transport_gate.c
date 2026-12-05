@@ -117,9 +117,6 @@ static int16_t tape_r(uint32_t stem)
 #ifdef TG_RENDER_HOOKS
 static void tg_tape_frame(uint32_t stem, uint32_t frame, int16_t *l, int16_t *r);
 static void tg_out_frame(const int32_t *l, const int32_t *r);
-/* the renderer's st74 comparison: that build's ring (centred on the head, in
- * pairs for as long as a hand is on the record), not this one's */
-static bool tg_ring_st74;
 #endif
 
 static void tape_group(uint8_t *buf, uint32_t stem, uint32_t group, uint32_t frames)
@@ -171,19 +168,6 @@ static uint8_t           TRANSPORT;
 /* st72: master scratch -- main.c's s_scr, s_stem_xdir, s_stem_jump_dir */
 static st_scr_xport_t    SCR;
 static st_xport_gov_t    GOV;
-/* st75: main.c's s_scr_fader_q8 and s_scr_anchor[]; and the master gain the
- * fader was folded into this block (m0, md, mv -- the gate's master is
- * unity), for the renderer and for the gates that read the cut */
-static uint32_t          FADER = ST_SCR_GAIN_OPEN;
-static uint32_t          ANCHOR[NS];
-static int32_t           OUT_M0 = 256, OUT_MD, OUT_MV = 256;
-static uint32_t          OUT_F;                 /* output frame within the block */
-static inline int32_t tg_out_gain(void)
-{
-	return OUT_MD ? (OUT_M0 + ((OUT_MD * (int32_t)(OUT_F + 1u)) >> 8)) : OUT_MV;
-}
-/* st74: what the streamer reads in -- main.c's g_stem_refill_run */
-static uint32_t          RUN = REFILL;
 static int8_t            XDIR;
 static int8_t            JUMP_DIR;
 static st_xport_policy_t POL;
@@ -259,13 +243,6 @@ static struct {
 	uint32_t scr_vblocks[2];          /* blocks at a velocity of that sign  */
 	int64_t  scr_travel[2];           /* source frames (Q16) by direction   */
 	uint32_t scr_runway_last;         /* the runway the last block was given */
-	/* st75 */
-	uint32_t scr_flicks;              /* programmed strokes thrown          */
-	uint32_t scr_uncovered;           /* ... without their whole fragment   */
-	uint32_t scr_wait_blocks;         /* blocks strokes waited for tape     */
-	uint32_t scr_wait_max;            /* the longest one waited             */
-	uint32_t scr_shut_blocks;         /* blocks that ended with the fader shut */
-	uint32_t scr_shut_moving;         /* ... while the record was moving    */
 	uint32_t fast_runs;               /* runs rendered above 1x             */
 } O;
 
@@ -324,18 +301,6 @@ static void machine_init(uint32_t frames)
 	TRANSPORT = 0u;
 	st_scr_xport_reset(&SCR);
 	st_xport_gov_reset(&GOV);
-	FADER = ST_SCR_GAIN_OPEN;
-	OUT_M0 = 256;
-	OUT_MD = 0;
-	OUT_MV = 256;
-	{
-		uint32_t ak;
-
-		for (ak = 0; ak < NS; ak++) {
-			ANCHOR[ak] = ST_XPORT_ANCHOR_NONE;
-		}
-	}
-	RUN = REFILL;
 	s_scr_was_on = false;
 	s_scr_engage_pos = 0u;
 	XDIR = 1;
@@ -448,7 +413,7 @@ static bool streamer_start(void)
 		const uint32_t stem = (ST.rr + k) & (NS - 1u);
 		uint32_t first, slot, n, i;
 
-		if (!st_stem_mbox_producer_next_run(&MB[stem], SONG_SECTORS, RUN, &first, &slot,
+		if (!st_stem_mbox_producer_next_run(&MB[stem], SONG_SECTORS, REFILL, &first, &slot,
 						     &n)) {
 			continue;
 		}
@@ -636,9 +601,7 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 
 #ifdef TG_RENDER_HOOKS
 		tg_out_frame(frame.stem_l, frame.stem_r);
-		OUT_F++;
 #else
-		OUT_F++;
 		/* ---- THE AUDIO, CHECKED. Every audible stem's R is its own
 		 * marker (the right stem's bytes, not another's, not a buffer
 		 * being rewritten) and its L is the tape at the frame the
@@ -800,7 +763,7 @@ static void audio_block(void)
 #ifdef TG_SCR_GOV_COLD   /* mutation: asked only while a hand commands a direction */
 	const int gov_dir = st_scr_cmd_dir(C.scr_cmd);
 #else
-	const int gov_dir = ((C.scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_gov_dir(&SCR, C.scr_cmd) : 1;
+	const int gov_dir = ((C.scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_cmd_dir(C.scr_cmd) : 1;
 #endif
 	uint32_t scr_cap_gov = ST_SCR_CAP_FREE;
 
@@ -813,7 +776,7 @@ static void audio_block(void)
 					     pin_lookup, g_on, g_lo,
 					     st_xport_loop_end(g_on, &S[TRANSPORT], g_lo, g_hi),
 					     &scr_edge);
-		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, RUN);
+		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, REFILL);
 	} else {
 		st_xport_gov_reset(&GOV);
 	}
@@ -824,13 +787,9 @@ static void audio_block(void)
 	const uint32_t scr_cap = scr_cap_gov;
 #endif
 #ifdef TG_SCR_MODEL_FN   /* the renderer's comparison models; no gate defines it */
-	const bool scr_on = TG_SCR_MODEL_FN(&SCR, C.scr_cmd, normal_q16, scr_cap, scr_runway);
-#elif defined(TG_SCR_NO_RUNWAY_WAIT)   /* mutation: a stroke is thrown whether or not its tape is there */
-	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16, scr_cap,
-					       ST_SCR_RUNWAY_FREE);
+	const bool scr_on = TG_SCR_MODEL_FN(&SCR, C.scr_cmd, normal_q16, scr_cap);
 #else
-	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16, scr_cap,
-					       scr_runway);
+	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16, scr_cap);
 #endif
 	int cmd_dir = 1;
 
@@ -839,22 +798,7 @@ static void audio_block(void)
 
 		rate_q16 = (uint32_t)((v < 0) ? -v : v);
 		xdir = (v < 0) ? -1 : (v > 0) ? 1 : (int)XDIR;
-		cmd_dir = st_scr_want_dir(&SCR);
-	}
-	/* st75: the fader, folded into the master ramp as main.c folds it */
-	{
-#ifdef TG_SCR_NO_FADER   /* mutation: the stroke is not cut */
-		const uint32_t fader = ST_SCR_GAIN_OPEN;
-#else
-		const uint32_t fader = scr_on ? (uint32_t)SCR.gain_q8 : ST_SCR_GAIN_OPEN;
-#endif
-
-		OUT_M0 = 256;
-		OUT_MD = 0;
-		OUT_MV = 256;
-		st_scr_fader_fold(&OUT_M0, &OUT_MD, &OUT_MV, FADER, fader);
-		FADER = fader;
-		OUT_F = 0u;
+		cmd_dir = (SCR.target_q16 < 0) ? -1 : (SCR.target_q16 > 0) ? 1 : 0;
 	}
 	const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);
 	uint32_t f = 0u;
@@ -940,23 +884,6 @@ static void audio_block(void)
 		}
 		if (SCR.struck) {
 			O.scr_struck++;
-		}
-		if (SCR.mode == (uint8_t)ST_SCR_MODE_WAIT) {
-			O.scr_wait_blocks++;
-			if (SCR.phase > O.scr_wait_max) {
-				O.scr_wait_max = SCR.phase;
-			}
-		} else if (SCR.mode == (uint8_t)ST_SCR_MODE_FLICK && SCR.phase == 1u) {
-			O.scr_flicks++;
-			if (!SCR.covered) {
-				O.scr_uncovered++;
-			}
-		}
-		if (FADER == 0u) {
-			O.scr_shut_blocks++;
-			if (SCR.v_q16 != 0) {
-				O.scr_shut_moving++;
-			}
 		}
 		if (SCR.v_q16 != 0) {
 			const unsigned vi = (SCR.v_q16 < 0) ? 1u : 0u;
@@ -1086,43 +1013,9 @@ static void audio_block(void)
 		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir, REFILL);
 #endif
 
-		/* st74: under the hand the ring is kept centred, in pairs */
-#ifdef TG_SCR_NO_CENTRED_RING
-		const bool scr_keep = false;
-#else
-#ifdef TG_RENDER_HOOKS
-		const bool scr_follow = tg_ring_st74 || (scr_on && st_scr_follows(&SCR));
-#else
-		const bool scr_follow = scr_on && st_scr_follows(&SCR);
-#endif
-		const bool scr_keep = st_xport_scratch_keep(C.scr_cmd);
-#endif
-		RUN = scr_keep ? ST_XPORT_SCR_RUN : REFILL;
-
 		for (sk = 0; sk < NS; sk++) {
 			uint32_t pin_end = 0u;
 
-			if (scr_keep && st_xport_ordinary(&S[sk]) && !from_pin[sk]) {
-#ifdef TG_SCR_NO_CENTRED_RING
-				ANCHOR[sk] = ST_XPORT_ANCHOR_NONE;
-#else
-				ANCHOR[sk] = (!scr_on || scr_follow)
-					? ST_XPORT_ANCHOR_NONE
-					: st_xport_scratch_anchor(ANCHOR[sk], needed[sk],
-								  SCR.fdir,
-#ifdef TG_SCR_ANCHOR_ANY_RUN   /* mutation: placed by wherever the head has got to */
-								  SCR.struck);
-#else
-								  SCR.struck && f == 0u);
-#endif
-#endif
-				st_stem_mbox_set_requested_sector(
-					&MB[sk], st_xport_want_scratch(&MB[sk], needed[sk], resident[sk],
-						cmd_dir, st_xport_scratch_lean(C.scr_cmd, cmd_dir),
-						ANCHOR[sk], SONG_SECTORS));
-				continue;
-			}
-			ANCHOR[sk] = ST_XPORT_ANCHOR_NONE;
 			if (from_pin[sk]) {
 				const uint32_t r = (pin_idx[sk] >= PIN_DEPTH) ? 1u : 0u;
 
@@ -1132,10 +1025,10 @@ static void audio_block(void)
 			}
 			st_stem_mbox_set_requested_sector(
 				&MB[sk], st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
-						       pin_end, SONG_SECTORS, RUN, want_dir,
+						       pin_end, SONG_SECTORS, REFILL, want_dir,
 						       (lp_on && from_pin[sk] &&
 							pin_idx[sk] < PIN_DEPTH)
-						       ? st_xport_back_req(lp_hi, RUN)
+						       ? st_xport_back_req(lp_hi, REFILL)
 						       : ST_XPORT_NO_REQ));
 		}
 

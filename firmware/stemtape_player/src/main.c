@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st75-VOLCAL"
+#define ST_BUILD_TAG "st76-VOLCAL"
 #else
-#define ST_BUILD_TAG "st75"
+#define ST_BUILD_TAG "st76"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2823,22 +2823,6 @@ static atomic_t        g_stem_scr_cmd = ATOMIC_INIT(0);
 static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
 static st_xport_gov_t  s_scr_gov;
-/* st75: THE FADER as the last block left it (Q8; st_scr_fader_fold()), and
- * the pair each stem's ring is anchored at under a programmed stroke
- * (st_xport_scratch_anchor()). Audio-thread-only, both. */
-static uint16_t        s_scr_fader_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
-static uint32_t        s_scr_anchor[ST_PL_STEMS] = {
-	ST_XPORT_ANCHOR_NONE, ST_XPORT_ANCHOR_NONE, ST_XPORT_ANCHOR_NONE, ST_XPORT_ANCHOR_NONE,
-};
-/* st74: HOW MANY SECTORS THE STREAMER READS AT A TIME. ST_PL_REFILL_GROUPS,
- * always, except while a hand is on the record and not scrubbing: then
- * ST_XPORT_SCR_RUN, and the ring is kept centred on the head
- * (st_xport_want_scratch(), st_transport.h). The audio thread writes it,
- * only when it changes; the streamer reads it once per fill. Either value
- * divides the ring, which is all st_stem_mbox_producer_next_run() asks. */
-static atomic_t        g_stem_refill_run = ATOMIC_INIT(ST_PL_REFILL_GROUPS);
-_Static_assert((ST_STEM_MBOX_SLOTS % ST_XPORT_SCR_RUN) == 0u,
-	       "the centred ring's read must divide the ring too");
 static int8_t          s_stem_xdir = 1;
 static st_scr_diag_t   g_stem_scr_diag = { .runway_min = UINT32_MAX };
 
@@ -3174,11 +3158,6 @@ static struct {
 	uint32_t fwd_laps;    /* loop wraps taken going FORWARD under the hand
 			       * (backward ones are XPORT's bwrap)                */
 	uint32_t laps0;       /* working: forward wraps at this block's start      */
-	/* st75 */
-	uint32_t flicks;      /* programmed strokes thrown                         */
-	uint32_t uncovered;   /* ... whose fragment was not all in memory          */
-	uint32_t wait_blocks; /* blocks a stroke waited for its fragment           */
-	uint32_t wait_max;    /* the longest one waited                            */
 } g_stem_scr_adiag;
 
 static uint16_t diag_ms16(uint32_t ms)
@@ -3314,11 +3293,6 @@ static void stem_scratch_abort(void)
 	}
 	st_scr_xport_reset(&s_scr);
 	st_xport_gov_reset(&s_scr_gov);
-	s_scr_fader_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
-	for (unsigned sk = 0; sk < ST_PL_STEMS; sk++) {
-		s_scr_anchor[sk] = ST_XPORT_ANCHOR_NONE;
-	}
-	atomic_set(&g_stem_refill_run, (atomic_val_t)ST_PL_REFILL_GROUPS);
 	atomic_set(&g_stem_scr_pub, 0);
 }
 
@@ -4040,9 +4014,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 * is used by st_scr_xport_block() and by nothing else, so with no hand
 	 * it changes nothing. With a hand resting -- no direction commanded --
 	 * there is no edge to wait for and it is reset. */
-	/* st75: a flick runs on after the rocker has come up, and is still
-	 * measured (st_scr_gov_dir()). */
-	const int gov_dir = ((scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_gov_dir(&s_scr, scr_cmd) : 1;
+	const int gov_dir = ((scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_cmd_dir(scr_cmd) : 1;
 
 	if (gov_dir != 0) {
 		uint32_t scr_edge = 0u;
@@ -4059,15 +4031,14 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 						     g_lo, g_hi),
 					     &scr_edge);
 		scr_cap = st_xport_gov_cap(&s_scr_gov, scr_runway, scr_edge, gov_dir,
-					   (uint32_t)atomic_get(&g_stem_refill_run));
+					   ST_PL_REFILL_GROUPS);
 	} else {
 		st_xport_gov_reset(&s_scr_gov);
 	}
-	const bool scr_on = st_scr_xport_block(&s_scr, scr_cmd, normal_q16, scr_cap,
-						scr_runway);
-	/* Where the hand is TAKING the tape: the stroke's direction, or the
-	 * sign of the velocity's target. Only storage is told
-	 * (st_xport_want_dir(), st_xport_want_scratch()). */
+	const bool scr_on = st_scr_xport_block(&s_scr, scr_cmd, normal_q16, scr_cap);
+	/* Where the hand is TAKING the tape: the sign of the velocity's target,
+	 * which leads the velocity itself through a turn. Only storage is told
+	 * (st_xport_want_dir()). */
 	int cmd_dir = 1;
 
 	if (scr_on) {
@@ -4075,18 +4046,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 
 		rate_q16 = (uint32_t)((v < 0) ? -v : v);
 		xdir = (v < 0) ? -1 : (v > 0) ? 1 : (int)s_stem_xdir;
-		cmd_dir = st_scr_want_dir(&s_scr);
-	}
-	/* st75: THE FADER. A programmed stroke is the record's movement AND
-	 * the cut that ends it; the cut is this block's master gain, ramped
-	 * from where the last block left the fader to where this one ends.
-	 * With no hand on the record both are open and nothing is touched;
-	 * the block after one lets go ramps it back up. */
-	{
-		const uint32_t fader = scr_on ? (uint32_t)s_scr.gain_q8 : ST_SCR_GAIN_OPEN;
-
-		st_scr_fader_fold(&m0, &md, &mv, (uint32_t)s_scr_fader_q8, fader);
-		s_scr_fader_q8 = (uint16_t)fader;
+		cmd_dir = (s_scr.target_q16 < 0) ? -1 : (s_scr.target_q16 > 0) ? 1 : 0;
 	}
 
 	/* THE FX RACK, ONCE PER BLOCK. The tempo is the SAME st_beat_timing the
@@ -4425,18 +4385,6 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		g_stem_scr_adiag.laps0 = s_xp_diag.wraps + s_xp_diag.backstops;
 		if (s_scr.governed) {
 			g_stem_scr_diag.governed++;
-		}
-		/* st75: did the stroke have its tape, and how long did it wait */
-		if (s_scr.mode == (uint8_t)ST_SCR_MODE_WAIT) {
-			g_stem_scr_adiag.wait_blocks++;
-			if (s_scr.phase > g_stem_scr_adiag.wait_max) {
-				g_stem_scr_adiag.wait_max = s_scr.phase;
-			}
-		} else if (s_scr.mode == (uint8_t)ST_SCR_MODE_FLICK && s_scr.phase == 1u) {
-			g_stem_scr_adiag.flicks++;
-			if (!s_scr.covered) {
-				g_stem_scr_adiag.uncovered++;
-			}
 		}
 		if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
 			g_stem_scr_diag.scrub_blocks++;
@@ -4798,60 +4746,21 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * before the velocity's sign changes (st_xport_want_dir()). */
 		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir,
 						       ST_PL_REFILL_GROUPS);
-		/* st74: UNDER THE HAND THE RING IS KEPT CENTRED, IN PAIRS -- the
-		 * pair under the head, the one below, the one above -- so that
-		 * a stroke and its return are tape already in memory. Not while
-		 * scrubbing, and not for a head the loop pin is serving. */
-		/* st75: under a programmed stroke it is ANCHORED instead, over
-		 * the stroke and its return (st_xport_scratch_anchor()). A drag
-		 * or a scrub follows the head exactly as st74's did -- centred,
-		 * then leaning -- both ways: that feeding was accepted on the
-		 * device in both directions and through every loop length, and
-		 * is not touched. */
-		const bool scr_follow = scr_on && st_scr_follows(&s_scr);
-		const bool scr_keep = st_xport_scratch_keep(scr_cmd);
-		const atomic_val_t scr_run = scr_keep ? (atomic_val_t)ST_XPORT_SCR_RUN
-						      : (atomic_val_t)ST_PL_REFILL_GROUPS;
-
-		if (atomic_get(&g_stem_refill_run) != scr_run) {
-			atomic_set(&g_stem_refill_run, scr_run);
-		}
 
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
-			if (scr_keep && st_xport_ordinary(&g_stem_stream[sk]) && !from_pin[sk]) {
-				s_scr_anchor[sk] = (!scr_on || scr_follow)
-					? ST_XPORT_ANCHOR_NONE
-					/* (a stroke begins where the head stood
-					 * when it was struck: the block's first
-					 * run, before anything of it is played) */
-					: st_xport_scratch_anchor(s_scr_anchor[sk], needed[sk],
-								  s_scr.fdir,
-								  s_scr.struck && f == 0u);
-				st_stem_mbox_set_requested_sector(
-					&g_stem_mbox[sk],
-					st_xport_want_scratch(&g_stem_mbox[sk], needed[sk],
-						resident[sk], cmd_dir,
-						st_xport_scratch_lean(scr_cmd, cmd_dir),
-						s_scr_anchor[sk],
-						ST_STEM_GEOM.sector_count));
-				continue;
-			}
-			s_scr_anchor[sk] = ST_XPORT_ANCHOR_NONE;
 			st_stem_mbox_set_requested_sector(
 				&g_stem_mbox[sk],
 				st_xport_want(&g_stem_stream[sk], needed[sk], resident[sk],
 					      from_pin[sk],
 					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
 					      ST_STEM_GEOM.sector_count,
-					      /* st74: in the read length the
-					       * streamer is on this block */
-					      (uint32_t)scr_run, want_dir,
+					      ST_PL_REFILL_GROUPS, want_dir,
 					      /* st72: backward through the loop's
 					       * ENTRY pin, the ring's next job is
 					       * the far side of the wrap */
 					      (lp_on && from_pin[sk] &&
 					       pin_idx[sk] < ST_LOOP_PIN_ENTRY_SECTORS)
-					      ? st_xport_back_req(lp_hi, (uint32_t)scr_run)
+					      ? st_xport_back_req(lp_hi, ST_PL_REFILL_GROUPS)
 					      : ST_XPORT_NO_REQ));
 		}
 
@@ -7570,7 +7479,7 @@ static uint32_t stem_prime_read_ahead(void)
  * a livelock guard rather than a tuning knob: refilling one stem's ring from
  * completely empty takes SLOTS/R batches, and past that a round provably finds
  * every slot resident and returns nothing. */
-#define ST_STEM_REFILL_ROUNDS ((ST_STEM_MBOX_SLOTS / ST_XPORT_SCR_RUN) + 1u)
+#define ST_STEM_REFILL_ROUNDS ((ST_STEM_MBOX_SLOTS / ST_PL_REFILL_GROUPS) + 1u)
 
 /* The rotating sweep indexes stems with a mask, which is only the same thing as
  * a modulo while the count is a power of two. */
@@ -8243,9 +8152,7 @@ static void streamer_thread(void *a, void *b, void *c)
 				if (!st_stem_mbox_producer_next_run(
 					    &g_stem_mbox[stem],
 					    ST_STEM_GEOM.sector_count,
-					    /* st74: pairs while a hand is on
-					     * the record, else the full run */
-					    (uint32_t)atomic_get(&g_stem_refill_run),
+					    ST_PL_REFILL_GROUPS,
 					    &first, &target_slot, &n)) {
 					continue;
 				}
@@ -9400,28 +9307,22 @@ static void controls_diag(void)
 	 * st74: THE GESTURE'S TIMING, and the loop under the hand.
 	 *
 	 *   in2cmd= ms from the rail first reading a direction to its stroke
-	 *           being commanded: last, worst. Two control passes by design
-	 *           (ST_SCR_SETTLE): 8 to 16, more only if the pass ran long.
+	 *           being commanded: last, worst. st76: the rail's shared
+	 *           three-pass debounce, as st73 had it: 16 to 24, more only
+	 *           if the pass ran long.
 	 *   prs=    shortest / longest commanded stroke, ms (65535: none yet)
 	 *   turn=   least time between the starts of two opposite strokes, ms
 	 *   c2a=    us from "commanded" to the render of the first block under
 	 *           that command beginning: last, worst. At most one block
 	 *           (5333) plus whatever delayed the audio thread.
 	 *   laps=   loop wraps under the hand: going forward, going backward
-	 *   flk=    st75: programmed strokes thrown, and how many of them did
-	 *           NOT have their whole fragment in memory (those are shaped
-	 *           by the governor and will sound different)
-	 *   wait=   st75: blocks strokes spent waiting for their fragment, and
-	 *           the longest any one waited (x 5.3 ms; at most 12)
 	 */
-	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u flk=%u,%u wait=%u,%u\n",
+	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u\n",
 	       (unsigned)g_stem_scr_cdiag.in2cmd_last, (unsigned)g_stem_scr_cdiag.in2cmd_max,
 	       (unsigned)g_stem_scr_cdiag.press_min, (unsigned)g_stem_scr_cdiag.press_max,
 	       (unsigned)g_stem_scr_cdiag.turn_min,
 	       (unsigned)g_stem_scr_adiag.c2a_last_us, (unsigned)g_stem_scr_adiag.c2a_max_us,
-	       (unsigned)g_stem_scr_adiag.fwd_laps, (unsigned)s_xp_diag.back_wraps,
-	       (unsigned)g_stem_scr_adiag.flicks, (unsigned)g_stem_scr_adiag.uncovered,
-	       (unsigned)g_stem_scr_adiag.wait_blocks, (unsigned)g_stem_scr_adiag.wait_max);
+	       (unsigned)g_stem_scr_adiag.fwd_laps, (unsigned)s_xp_diag.back_wraps);
 	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],

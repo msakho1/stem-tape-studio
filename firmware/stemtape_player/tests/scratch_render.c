@@ -1,5 +1,5 @@
 /*
- * scratch_render.c -- LISTEN TO THE SCRATCH (st74; st75). An offline tool, not a
+ * scratch_render.c -- LISTEN TO THE SCRATCH (st74; st76). An offline tool, not a
  * gate and not firmware.
  *
  * Three hardware rounds were judged by ear on the device and came back
@@ -33,17 +33,15 @@
  * audio can be heard side by side:
  *
  *   playback   no hand at all
- *   st75       the firmware's: st_scr_xport_block(), unmodified -- every
- *              press a programmed flick with a cut, the ring anchored
- *              under it, the fader applied to what is written
- *   st74       last round's: a held direction at the song's own rate
- *              x 19/16, no fader, the ring centred on the head. Scored
- *              0/10 on the device. Re-created here from the st74 source.
- *   st73       the round before: thrown to 2x, running down to 0.75x.
- *              Built with -DRENDER_ST73 -DST_SCR_USE_SHARED_DEBOUNCE
- *              -DTG_SCR_NO_CENTRED_RING so the gesture timing and the ring
- *              are st73's too. Re-created from the st73 source, not the
- *              st73 binary.
+ *   st76       the firmware's: st_scr_xport_block(), unmodified. st76 IS
+ *              st73's scratch and scrub, restored from the st73 source
+ *              (7db38e3): thrown to 2x, running down to a 0.75x drag,
+ *              1.5x scrub from 750 ms, the rail's shared debounce, the
+ *              directional three-sector ring.
+ *   st73       st73's velocity model as this tool re-created it from the
+ *              st73 source in st74, independently of the firmware's code.
+ *              Run over the same rig it must write the SAME samples as
+ *              st76: CI compares the two files byte for byte.
  *
  * THE SOURCE AUDIO is synthesised here -- a drum break, a bass line, chord
  * stabs and a formant-synthesised vocal-like phrase -- because the
@@ -66,8 +64,7 @@
 #define TG_RENDER_HOOKS
 #define TG_SCR_MODEL_FN render_model
 #include "st_scratch.h"
-static bool render_model(st_scr_xport_t *x, uint32_t cmd, uint32_t normal_q16, uint32_t cap_q16,
-			 uint32_t runway);
+static bool render_model(st_scr_xport_t *x, uint32_t cmd, uint32_t normal_q16, uint32_t cap_q16);
 #include "test_reverse_compose_gate.c"
 
 #define SR 48000u
@@ -108,9 +105,7 @@ static void tg_out_frame(const int32_t *l, const int32_t *r)
 			m += (l[k] + r[k]) / 2;
 		}
 	}
-	/* st75: the fader, as main.c's output stage applies the master gain
-	 * it was folded into (Q8, ramped across the block) */
-	out_push((m * tg_out_gain()) >> 8);
+	out_push(m);
 	g_block_frames++;
 }
 
@@ -380,8 +375,8 @@ static int16_t *wav_read(const char *path, uint32_t *frames)
 
 /* ------------------------------------------------- the comparison models */
 
-static const char *g_model = "st75";
-static uint32_t    g_stroke_q16;     /* st73's, and model c's, one word of state */
+static const char *g_model = "st76";
+static uint32_t    g_stroke_q16;     /* the st73 model's one word of state */
 
 static int32_t slew_to(int32_t v, int32_t t, int32_t slew)
 {
@@ -390,55 +385,6 @@ static int32_t slew_to(int32_t v, int32_t t, int32_t slew)
 	return v + (d > slew ? slew : d < -slew ? -slew : d);
 }
 
-/* Everything but the target speed is the firmware's shape: engage from the
- * transport's rate, release back to it, rest is zero, the cap is honoured. */
-static bool model_generic(st_scr_xport_t *x, uint32_t cmd, uint32_t normal, uint32_t cap,
-			  uint32_t speed, uint32_t slew)
-{
-	const bool on = (cmd & ST_SCR_CMD_ON) != 0u;
-	const int dir = st_scr_cmd_dir(cmd);
-	const bool scrub = on && dir != 0 && (cmd & ST_SCR_CMD_SCRUB) != 0u;
-	uint32_t want;
-	int32_t t;
-
-	x->governed = false;
-	x->struck = false;
-	if (!x->active) {
-		if (!on) {
-			return false;
-		}
-		x->active = true;
-		x->v_q16 = (int32_t)normal;
-		x->dir = 0;
-	}
-	if (cap < ST_SCR_CRAWL_Q16) {
-		cap = ST_SCR_CRAWL_Q16;
-	}
-	want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;
-	x->governed = on && dir != 0 && want > cap;
-	if (want > cap) {
-		want = cap;
-	}
-	t = !on ? (int32_t)normal : dir > 0 ? (int32_t)want : dir < 0 ? -(int32_t)want : 0;
-	x->struck = on && dir != 0 && dir != (int)x->dir;
-	x->dir = (int8_t)(on ? dir : 0);
-	x->target_q16 = t;
-	/* into the scrub: the firmware's own gentle climb, so that these
-	 * models differ from st74 in the stroke and in nothing else */
-	if (scrub && slew >= speed &&
-	    ((t > 0 && x->v_q16 >= (int32_t)speed && x->v_q16 < t) ||
-	     (t < 0 && x->v_q16 <= -(int32_t)speed && x->v_q16 > t))) {
-		slew = ST_RS_ONE / 32u;          /* st74's ST_SCR_SCRUB_SLEW_Q16 */
-	}
-	x->v_q16 = slew_to(x->v_q16, t, (int32_t)slew);
-	if (!on && x->v_q16 == t) {
-		x->active = false;
-		return false;
-	}
-	return true;
-}
-
-#ifdef RENDER_ST73
 /* st73, from its source at 7db38e3: peak 2x, an eighth of the excess over a
  * 0.75x drag given up per block once reached, slew 1x a block. */
 static bool model_st73(st_scr_xport_t *x, uint32_t cmd, uint32_t normal, uint32_t cap)
@@ -502,29 +448,16 @@ static bool model_st73(st_scr_xport_t *x, uint32_t cmd, uint32_t normal, uint32_
 	}
 	return true;
 }
-#endif
 
-static bool render_model(st_scr_xport_t *x, uint32_t cmd, uint32_t normal, uint32_t cap,
-			 uint32_t runway)
+static bool render_model(st_scr_xport_t *x, uint32_t cmd, uint32_t normal, uint32_t cap)
 {
 	if (strcmp(g_model, "playback") == 0) {
 		return false;
 	}
-#ifdef RENDER_ST73
 	if (strcmp(g_model, "st73") == 0) {
 		return model_st73(x, cmd, normal, cap);
 	}
-#endif
-	if (strcmp(g_model, "st74") == 0) {
-		/* st74, from its source at f950cd4: the song's own rate x 19/16,
-		 * never under nominal nor over the scrub; the slew is that speed
-		 * a block. The fader is never touched: st74 had none. */
-		uint32_t sp = (uint32_t)(((uint64_t)normal * 19u) / 16u);
-
-		sp = (sp < ST_RS_ONE) ? ST_RS_ONE : (sp > ST_SCR_SUSTAIN_Q16) ? ST_SCR_SUSTAIN_Q16 : sp;
-		return model_generic(x, cmd, normal, cap, sp, sp);
-	}
-	return st_scr_xport_block(x, cmd, normal, cap, runway);   /* st75: the firmware's */
+	return st_scr_xport_block(x, cmd, normal, cap);   /* st76: the firmware's */
 }
 
 /* ----------------------------------------------------------- the gestures */
@@ -631,16 +564,13 @@ int main(int argc, char **argv)
 				stems[k] = argv[++i];
 			}
 		} else {
-			fprintf(stderr, "usage: %s --model playback|st75|st74|st73 "
+			fprintf(stderr, "usage: %s --model playback|st76|st73 "
 				"--out PREFIX [--solo 0..3] [--start-ms N] "
 				"[--stems vox.wav drums.wav bass.wav inst.wav]\n", argv[0]);
 			return 2;
 		}
 	}
 
-	/* every model but the firmware's own keeps st74's ring: centred on
-	 * the head, in pairs (st73's binary has neither: -DTG_SCR_NO_CENTRED_RING) */
-	tg_ring_st74 = strcmp(g_model, "st75") != 0;
 	script();
 	if (stems[0] != NULL) {
 		AUD_FRAMES = UINT32_MAX;
@@ -689,7 +619,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	fprintf(tr, "block,t_ms,function,rocker,cmd_dir,scrub,v_target,v_effective,"
-		    "position_frames,runway_frames,governed,stalled,reads,mode,fader\n");
+		    "position_frames,runway_frames,governed,stalled,reads\n");
 	fprintf(gs, "t_ms,function,rocker,label\n");
 	for (k = 0; k < EV_N; k++) {
 		fprintf(gs, "%u,%d,%d,%s\n", (unsigned)EV[k].t_ms, (int)EV[k].fn, EV[k].rocker,
@@ -719,7 +649,7 @@ int main(int argc, char **argv)
 		while (OUT_N - n0 < BLK_FRAMES) {
 			out_push(0);
 		}
-		fprintf(tr, "%u,%u,%d,%d,%d,%d,%.4f,%.4f,%.3f,%u,%d,%d,%u,%u,%u\n", (unsigned)block,
+		fprintf(tr, "%u,%u,%d,%d,%d,%d,%.4f,%.4f,%.3f,%u,%d,%d,%u\n", (unsigned)block,
 			(unsigned)t_ms, (int)R.fn,
 			R.ain1 == A_RUP ? 1 : R.ain1 == A_RDOWN ? -1 : 0,
 			st_scr_cmd_dir(C.scr_cmd), (int)((C.scr_cmd & ST_SCR_CMD_SCRUB) != 0u),
@@ -728,18 +658,14 @@ int main(int argc, char **argv)
 			(double)pos_q16() / 65536.0,
 			(unsigned)(O.scr_runway_last == UINT32_MAX ? 0u : O.scr_runway_last),
 			(int)(O.scr_governed != g0), (int)(O.scr_stalled != s0),
-			(unsigned)ST.reads, (unsigned)(SCR.active ? SCR.mode : 0u),
-			(unsigned)FADER);
+			(unsigned)ST.reads);
 	}
 	fclose(tr);
 	snprintf(path, sizeof(path), "%s.wav", prefix);
 	wav_write(path, OUT, OUT_N);
-	printf("%-9s %s.wav  %.1f s  governed %u blocks, stalled %u, strokes %u, reads %u, "
-	       "flicks %u, without-tape %u, waited %u blocks (longest %u)\n",
+	printf("%-9s %s.wav  %.1f s  governed %u blocks, stalled %u, strokes %u, reads %u\n",
 	       g_model, prefix, (double)OUT_N / SR, (unsigned)O.scr_governed,
-	       (unsigned)O.scr_stalled, (unsigned)O.scr_struck, (unsigned)ST.reads,
-	       (unsigned)O.scr_flicks, (unsigned)O.scr_uncovered, (unsigned)O.scr_wait_blocks,
-	       (unsigned)O.scr_wait_max);
+	       (unsigned)O.scr_stalled, (unsigned)O.scr_struck, (unsigned)ST.reads);
 	(void)fx_chord; (void)reverse_gesture; (void)latch_gesture; (void)n_reversed;
 	(void)forward_stems_together; (void)run_ms;
 	return 0;

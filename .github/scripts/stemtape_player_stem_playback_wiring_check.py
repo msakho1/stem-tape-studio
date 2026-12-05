@@ -1752,7 +1752,7 @@ def main() -> int:
     # ceiling, whether a session can reach the power hold or add an ADC
     # conversion. This section is that half.
     report.append("")
-    report.append("## L. Master scratch (st_scratch.h, st72; reworked st73, st74, st75)")
+    report.append("## L. Master scratch (st_scratch.h, st72; reworked st73, st74, st75; st73 restored st76)")
     report.append("")
     full_all = open(main_c_path, errors="ignore").read()
     full_src = strip_c_comments(full_all)
@@ -1821,91 +1821,48 @@ def main() -> int:
         "NO ADC CONVERSION WAS ADDED: main.c still has exactly 10 ladder_read() call "
         "sites, the st71 count (postmortem 2.3, S1)":
             n_adc == 10,
-        "st73/st75: the audio thread takes the hand's velocity once per block from "
-        "ONE read of the command word, the transport's own rate (where it starts "
-        "from and returns to), the storage governor's cap and the tape in hand -- "
-        "no pitch, no ceiling: the hand's speeds are st_scratch.h's own":
+        "st73: the audio thread takes the hand's velocity once per block from ONE "
+        "read of the command word, the transport's own rate (where it starts from "
+        "and returns to) and the storage governor's cap -- no pitch, no ceiling: "
+        "the hand's speeds are st_scratch.h's own":
             len(re.findall(r"atomic_get\(&g_stem_scr_cmd\)", blk_code)) == 1 and
             re.search(r"const uint32_t scr_cmd\s*=\s*\(uint32_t\)atomic_get\(&g_stem_scr_cmd\);",
                       blk_code) and
-            re.search(r"st_scr_xport_block\(&s_scr,\s*scr_cmd,\s*normal_q16,\s*scr_cap,\s*"
-                      r"scr_runway\)", blk_code) and
+            re.search(r"st_scr_xport_block\(&s_scr,\s*scr_cmd,\s*normal_q16,\s*scr_cap\)",
+                      blk_code) and
             len(re.findall(r"\bst_scr_xport_block\(", blk_code)) == 1 and
             "st_pitch_ceiling_q16" not in blk_code,
         "st73: THE GOVERNOR IS FED ONE NUMBER FOR THE WHOLE TAPE: the runway is "
         "measured over all four streams and mailboxes with the loop pin's own "
-        "lookup and the loop window, in the commanded direction -- or, st75, the "
-        "direction of a flick still running with the rocker up (forward with no "
+        "lookup and the loop window, in the commanded direction (forward with no "
         "hand), BEFORE the velocity is taken; with a hand at rest it is reset; and "
         "its cap goes to st_scr_xport_block() and nowhere else":
             re.search(r"const int gov_dir\s*=\s*\(\(scr_cmd\s*&\s*ST_SCR_CMD_ON\)\s*!=\s*0u\)\s*\?\s*"
-                      r"st_scr_gov_dir\(&s_scr,\s*scr_cmd\)\s*:\s*1;", blk_code) and
+                      r"st_scr_cmd_dir\(scr_cmd\)\s*:\s*1;", blk_code) and
             re.search(r"scr_runway\s*=\s*st_xport_runway\(g_stem_stream,\s*g_stem_mbox,\s*gov_dir,"
                       r"\s*ST_STEM_GEOM\.sector_count,\s*stem_loop_pin_lookup,\s*g_on,\s*g_lo,",
                       blk_code) and
             re.search(r"scr_cap\s*=\s*st_xport_gov_cap\(&s_scr_gov,\s*scr_runway,\s*scr_edge,\s*"
-                      r"gov_dir,\s*\(uint32_t\)atomic_get\(&g_stem_refill_run\)\);", blk_code) and
+                      r"gov_dir,\s*ST_PL_REFILL_GROUPS\);", blk_code) and
             0 <= blk_code.find("st_xport_runway(") < blk_code.find("st_xport_gov_cap(")
               < blk_code.find("st_scr_xport_block(") and
             len(re.findall(r"\bscr_cap\b", blk_code)) == 3 and
             re.search(r"\}\s*else\s*\{\s*st_xport_gov_reset\(&s_scr_gov\);", blk_code),
-        "st74: UNDER A HAND THE RING IS READ IN PAIRS AND KEPT ROUND THE HEAD: the "
-        "session (the command's ON bit, st_xport_scratch_keep()) picks the read "
-        "length, the audio thread publishes it in one word that the streamer's "
-        "producer and the governor both read, ordinary stems outside a loop pin "
-        "ask st_xport_want_scratch() where the window goes -- leaning only for a "
-        "scrub, and (st75) ANCHORED under a programmed stroke, at the pair "
-        "st_xport_scratch_anchor() placed from where the head stood on the first "
-        "run of the block the stroke was struck -- the request and the "
-        "backward-wrap fetch use that same length, the length divides the ring, "
-        "and it and the anchors are put back when the hand is taken off the tape":
-            re.search(r"const bool scr_keep\s*=\s*st_xport_scratch_keep\(scr_cmd\);", blk_code) and
-            re.search(r"scr_run\s*=\s*scr_keep\s*\?\s*\(atomic_val_t\)ST_XPORT_SCR_RUN\s*:\s*"
-                      r"\(atomic_val_t\)ST_PL_REFILL_GROUPS;", blk_code) and
-            re.search(r"if\s*\(atomic_get\(&g_stem_refill_run\)\s*!=\s*scr_run\)\s*\{\s*"
-                      r"atomic_set\(&g_stem_refill_run,\s*scr_run\);", blk_code) and
-            re.search(r"if\s*\(scr_keep\s*&&\s*st_xport_ordinary\(&g_stem_stream\[sk\]\)\s*&&\s*"
-                      r"!from_pin\[sk\]\)", blk_code) and
-            re.search(r"st_xport_want_scratch\(&g_stem_mbox\[sk\],\s*needed\[sk\],\s*resident\[sk\],"
-                      r"\s*cmd_dir,\s*st_xport_scratch_lean\(scr_cmd,\s*cmd_dir\),\s*"
-                      r"s_scr_anchor\[sk\],\s*ST_STEM_GEOM\.sector_count\)", blk_code) and
-            re.search(r"const bool scr_follow\s*=\s*scr_on\s*&&\s*st_scr_follows\(&s_scr\);",
-                      blk_code) and
-            re.search(r"s_scr_anchor\[sk\]\s*=\s*\(!scr_on\s*\|\|\s*scr_follow\)\s*\?\s*"
-                      r"ST_XPORT_ANCHOR_NONE\s*:\s*st_xport_scratch_anchor\(s_scr_anchor\[sk\],\s*"
-                      r"needed\[sk\],\s*s_scr\.fdir,\s*s_scr\.struck\s*&&\s*f\s*==\s*0u\);",
-                      blk_code) and
-            len(re.findall(r"\bst_xport_scratch_anchor\(", blk_code)) == 1 and
-            re.search(r"cmd_dir\s*=\s*st_scr_want_dir\(&s_scr\);", blk_code) and
-            re.search(r"s_scr_anchor\[sk\]\s*=\s*ST_XPORT_ANCHOR_NONE;",
-                      code_only(substrings_in_function(lines, func_of_line,
-                                                       "stem_scratch_abort"))) and
-            len(re.findall(r"\bst_xport_want_scratch\(", blk_code)) == 1 and
-            re.search(r"st_xport_back_req\(lp_hi,\s*\(uint32_t\)scr_run\)", blk_code) and
-            re.search(r"st_stem_mbox_producer_next_run\([^;]*\(uint32_t\)atomic_get\("
-                      r"&g_stem_refill_run\)", full_src) and
-            re.search(r"_Static_assert\(\(ST_STEM_MBOX_SLOTS\s*%\s*ST_XPORT_SCR_RUN\)\s*==\s*0u",
-                      full_src) and
-            re.search(r"atomic_set\(&g_stem_refill_run,\s*\(atomic_val_t\)ST_PL_REFILL_GROUPS\);",
-                      code_only(substrings_in_function(lines, func_of_line,
-                                                       "stem_scratch_abort"))),
-        "st75: THE FADER IS THE MASTER GAIN THE OUTPUT STAGE ALREADY RAMPS: once a "
-        "block, straight after the velocity is taken, the stroke's fader is folded "
-        "into the block's own m0/md/mv from where the last block left it "
-        "(st_scr_fader_fold()), open when no hand owns the block -- so the block "
-        "after a release brings it back up -- and it is opened again when a "
-        "session is aborted; nothing else writes it and no second gain stage exists":
-            re.search(r"const uint32_t fader\s*=\s*scr_on\s*\?\s*\(uint32_t\)s_scr\.gain_q8\s*:\s*"
-                      r"ST_SCR_GAIN_OPEN;\s*st_scr_fader_fold\(&m0,\s*&md,\s*&mv,\s*"
-                      r"\(uint32_t\)s_scr_fader_q8,\s*fader\);\s*s_scr_fader_q8\s*=\s*"
-                      r"\(uint16_t\)fader;", blk_code) and
-            len(re.findall(r"\bst_scr_fader_fold\(", full_src)) == 1 and
-            0 <= blk_code.find("st_scr_xport_block(") < blk_code.find("st_scr_fader_fold(")
-              < blk_code.find("stem_render_run(") and
-            len(re.findall(r"\bs_scr_fader_q8\s*=[^=]", full_src)) == 3 and
-            re.search(r"s_scr_fader_q8\s*=\s*\(uint16_t\)ST_SCR_GAIN_OPEN;",
-                      code_only(substrings_in_function(lines, func_of_line,
-                                                       "stem_scratch_abort"))),
+        "st76: st73'S RING AND st73'S SOUND, RESTORED: the ring is asked for in the "
+        "direction the hand is taking the tape, in st73's three-sector batches, by "
+        "st_xport_want() for every stem -- no scratch-only window, no read length "
+        "that changes under the hand -- and nothing scales the output while a hand "
+        "is on the record (no fader)":
+            re.search(r"const int want_dir\s*=\s*st_xport_want_dir\(tr,\s*xdir,\s*cmd_dir,\s*"
+                      r"ST_PL_REFILL_GROUPS\);", blk_code) and
+            re.search(r"cmd_dir\s*=\s*\(s_scr\.target_q16\s*<\s*0\)\s*\?\s*-1\s*:\s*"
+                      r"\(s_scr\.target_q16\s*>\s*0\)\s*\?\s*1\s*:\s*0;", blk_code) and
+            re.search(r"ST_STEM_GEOM\.sector_count,\s*ST_PL_REFILL_GROUPS,\s*want_dir,", blk_code) and
+            re.search(r"st_xport_back_req\(lp_hi,\s*ST_PL_REFILL_GROUPS\)", blk_code) and
+            re.search(r"st_stem_mbox_producer_next_run\([^;]*ST_PL_REFILL_GROUPS,", full_src) and
+            all(t not in full_src for t in ("st_xport_want_scratch", "st_xport_scratch_keep",
+                                            "g_stem_refill_run", "st_scr_fader_fold",
+                                            "s_scr_fader_q8", "st_xport_scratch_anchor")),
         "st73: THE GOVERNOR LOOKS AND DOES NOT TOUCH: st_transport.h's runway reads "
         "the ring through st_stem_mbox_peek() only -- it acquires, releases and "
         "requests nothing -- and the peek is one load with no store":
