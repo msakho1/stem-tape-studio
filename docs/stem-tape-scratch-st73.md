@@ -761,3 +761,59 @@ without them and that cost a cycle.
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
 | st72 | `ec50d57` | master scratch — partial hardware checkpoint, 61/64 |
 | st73 | `7db38e3` | master scratch corrected — awaiting hardware |
+
+---
+
+## 15. Hardware result
+
+**st73 is a partial hardware checkpoint. Master scratch is not musically
+accepted.** Recorded as reported by the owner after physical testing; nothing
+in this section was measured by me. Written observations take precedence over
+individual boxes.
+
+| | |
+|---|---|
+| Build | st73, commit `7db38e39c3d2042787c49c1443ff8d94759320c7` |
+| Binary | 135,836 B, SHA-256 `06b281447cb930010ea3afc66c32aece2f7f1f3accb47c871f73d0749d78b2d3` |
+| Checklist | **36 of 54** |
+| Subjective scratch quality | **2 / 10** |
+| Serial diagnostics | **none collected** |
+
+| Category | Result |
+|---|---|
+| Forward scratch correction | 3 / 6 |
+| Genuine vinyl scratch feel | 3 / 10 |
+| Sustained scrub | 8 / 8 |
+| FX target confirmation | 8 / 8 |
+| Musical FX LEDs | 3 / 9 |
+| Composition and safety | 11 / 13 |
+
+Two all-four-FX scratch and scrub tests were not practically performed: the
+procedure I wrote asked for a gesture a pair of hands cannot make. They are
+**not** functional failures, and the fault is the procedure's.
+
+### What held
+
+* Forward and backward both produce audible strokes. No layered audio, no
+  clicks, no crackle, no dropout.
+* Release resumes from the manipulated position.
+* The scrub: 750 ms and 1.5x are accepted.
+* The two-flash target acknowledgement works.
+* The stutter's retrigger light.
+
+### What did not
+
+| | Observation |
+|---|---|
+| **The sound** | A horn, a turbo engine. Not a vinyl scratch. Short gestures are not recognisable scratches; rapid alternation is not scratching; acceleration and deceleration do not sound natural; not fast enough, not responsive enough; gesture length gives no satisfying variation; repeated strokes are not consistent. |
+| **Forward scrub** | Slows the song down before it speeds up. |
+| **Loop scratch** | Appears confined to one subdivision -- one chase LED to the next. |
+| **Target acknowledgement** | Only visible after the buttons are released. Selecting the same stem again should return to master. Entering FX mode should default to master. |
+| **FX mode LEDs** | Dark until an effect is triggered. Filter, echo and distortion still not reactive enough. |
+
+### What this says about section 3
+
+The stroke -- thrown to 2x, running down to 0.75x -- was a pitch contour the
+firmware played on every press, whatever the hand did. That is the "predeter-
+mined sound envelope" and it is what a horn is. `stem-tape-scratch-st74.md`
+has the diagnosis and the replacement.
