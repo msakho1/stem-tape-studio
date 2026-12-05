@@ -1401,6 +1401,82 @@ static void case_loop_chase_through_fx_mode(void)
 }
 
 /*
+ * st71: THE CHASE SHOWS THE DIVISION THAT IS ACTUALLY LOOPING. From the st70
+ * hardware session: "the LED indication initially shows all four
+ * subdivisions, but after increasing or decreasing the loop length, I cannot
+ * return to that original state". The chase is the playhead's beat, so it
+ * visits as many LEDs as the loop has beats -- provided every press that was
+ * meant to resize it did.
+ */
+static unsigned chase_leds_seen(rig_t *r, uint32_t ms)
+{
+	const uint32_t end = r->now + ms;
+	st_led_frame_t led;
+	unsigned seen = 0, k;
+
+	while ((int32_t)(end - r->now) > 0) {
+		pass(r);
+		led_frame(r, &led);
+		for (k = 0; k < 4u; k++) {
+			if (led.level[k] >= ST_LED_MAX - ST_LED_FX_DIP) {
+				seen |= 1u << k;
+			}
+		}
+	}
+	return seen;
+}
+
+static unsigned bits(unsigned v)
+{
+	unsigned n = 0;
+
+	for (; v != 0u; v &= v - 1u) {
+		n++;
+	}
+	return n;
+}
+
+static void case_chase_shows_the_division(void)
+{
+	static const uint32_t press_ms[] = { 90u, 150u, 190u, 400u };
+	unsigned p;
+
+	CASE("the chase visits four LEDs for a bar, two for half, one for a quarter -- "
+	     "and four again after resizing back, whatever the press length");
+	for (p = 0; p < 4u; p++) {
+		rig_t r;
+		unsigned n;
+
+		rig_init(&r);
+		latch_loop(&r);
+		n = bits(chase_leds_seen(&r, 6000u));
+		CHECK(n == 4u, "%u ms presses: one bar shows %u LEDs", (unsigned)press_ms[p], n);
+		r.fn = true;
+		run(&r, 100u);
+		vol_tap(&r, A_VDOWN, press_ms[p]);
+		n = bits(chase_leds_seen(&r, 6000u));
+		/* a loop that starts mid-beat straddles one more beat than it
+		 * is long, so half a bar is two or three LEDs */
+		CHECK(r.ctl.loop.length_index == 2u && (n == 2u || n == 3u),
+		      "%u ms: after Vol-, half a bar shows %u LEDs (division %u)",
+		      (unsigned)press_ms[p], n, (unsigned)r.ctl.loop.length_index);
+		vol_tap(&r, A_VDOWN, press_ms[p]);
+		n = bits(chase_leds_seen(&r, 6000u));
+		CHECK(r.ctl.loop.length_index == 1u && (n == 1u || n == 2u),
+		      "%u ms: after Vol- again, a quarter bar shows %u LED(s)",
+		      (unsigned)press_ms[p], n);
+		vol_tap(&r, A_VUP, press_ms[p]);
+		vol_tap(&r, A_VUP, press_ms[p]);
+		n = bits(chase_leds_seen(&r, 6000u));
+		CHECK(r.ctl.loop.length_index == 3u && n == 4u,
+		      "%u ms: after Vol+ twice, one bar again: %u LEDs (division %u)",
+		      (unsigned)press_ms[p], n, (unsigned)r.ctl.loop.length_index);
+		CHECK(r.resizes == 4, "%u ms: four presses, four resizes (%d)",
+		      (unsigned)press_ms[p], r.resizes);
+	}
+}
+
+/*
  * EVERY COMBINATION of the four layers -- pitch moved, a loop latched, a stem
  * reversed, an effect latched -- and from each one, every capability the
  * contract names is exercised and must still do its one thing.
@@ -1554,6 +1630,7 @@ int main(void)
 	case_overlay_entry_and_exit_touch_nothing();
 	case_fx_during_a_momentary_loop();
 	case_loop_chase_through_fx_mode();
+	case_chase_shows_the_division();
 	case_every_combination();
 
 	printf("\n");
