@@ -86,3 +86,38 @@ same gestures.
 
 Score the scratch and scrub against st73 directly: same / different (and
 how).
+
+## 6. Build identity
+
+| | |
+|---|---|
+| Build tag | `st76` (boot banner `STEMTAPE BUILD st76`) |
+| Commit | `c63e29938e2a4011d870edd812c15a4b66b55c49` |
+| Binary | 137,180 B (st75: 139,928; st73: 135,836) |
+| SHA-256 | `1a2ae5373320e1c52138f22259416ddd692b4ab387dbf30e44eda6edf2c89ce6` |
+| RAM | 224,734 B used, 37,410 B free — 4,642 B above the 32,768 B floor (st75: 37,282 free) |
+| Stack frames | `stem_audio_block` 380 B (st73's figure; st75 396), `stem_render_run` 228 B, `st_fx_process_block` 100 B |
+| CI | run 47575902640 — four jobs green; 86 steps in the firmware job |
+
+The image differs from st73's by st74/st75's FX and light changes and the
+diagnostics; its scratch path is st73's (§1, §3).
+
+## 7. Verification (host and CI)
+
+| | |
+|---|---|
+| Host gates | all 49 build-and-run commands pass |
+| Scratch gate | 20 cases, 4,351 checks (st73's 19 unchanged, plus loop traversal) |
+| Mutations | 230 across 14 suites, all red: scratch 55 (st73's list), FX composition 36, LED 38, FX rack 29, transport 25, loop resize 12, song end 12, reverse resync 11, resampler cursor 11, resample lock 8, volume route 7, loop pitch 6, reverse composition 6, reverse start 5 |
+| Renders | st76 WAVs byte-identical to the independent st73 model, mix / vocal / drums (checked in CI) |
+| Static checks | wiring (st73's scratch properties restored; st74/st75 scratch paths pinned absent), declaration order, link closure, RAM ownership, power liveness |
+
+## 8. Recoverable checkpoints
+
+| Build | Commit | |
+|---|---|---|
+| st71 | `d034401` | hardware-validated baseline, 50/50 |
+| st73 | `7db38e3` | the scratch and scrub reference |
+| st74 | `f950cd4` | hardware-validated non-scratch checkpoint, 37/47 |
+| st75 | `d1cfebc` | programmed stroke — not accepted |
+| st76 | `c63e299` | st73 scratch + st75 everything else — awaiting hardware |
