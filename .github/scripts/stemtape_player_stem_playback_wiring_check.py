@@ -1752,7 +1752,7 @@ def main() -> int:
     # ceiling, whether a session can reach the power hold or add an ADC
     # conversion. This section is that half.
     report.append("")
-    report.append("## L. Master scratch (st_scratch.h, st72; reworked st73)")
+    report.append("## L. Master scratch (st_scratch.h, st72; reworked st73, st74)")
     report.append("")
     full_all = open(main_c_path, errors="ignore").read()
     full_src = strip_c_comments(full_all)
@@ -1843,11 +1843,38 @@ def main() -> int:
                       r"\s*ST_STEM_GEOM\.sector_count,\s*stem_loop_pin_lookup,\s*g_on,\s*g_lo,",
                       blk_code) and
             re.search(r"scr_cap\s*=\s*st_xport_gov_cap\(&s_scr_gov,\s*scr_runway,\s*scr_edge,\s*"
-                      r"gov_dir,\s*ST_PL_REFILL_GROUPS\);", blk_code) and
+                      r"gov_dir,\s*\(uint32_t\)atomic_get\(&g_stem_refill_run\)\);", blk_code) and
             0 <= blk_code.find("st_xport_runway(") < blk_code.find("st_xport_gov_cap(")
               < blk_code.find("st_scr_xport_block(") and
             len(re.findall(r"\bscr_cap\b", blk_code)) == 3 and
             re.search(r"\}\s*else\s*\{\s*st_xport_gov_reset\(&s_scr_gov\);", blk_code),
+        "st74: UNDER A HAND THE RING IS READ IN PAIRS AND KEPT ROUND THE HEAD: the "
+        "session (the command's ON bit, st_xport_scratch_keep()) picks the read "
+        "length, the audio thread publishes it in one word that the streamer's "
+        "producer and the governor both read, ordinary stems outside a loop pin "
+        "ask st_xport_want_scratch() where the window goes -- leaning only for a "
+        "scrub -- the request and the backward-wrap fetch use that same length, "
+        "the length divides the ring, and it is put back when the hand is taken "
+        "off the tape":
+            re.search(r"const bool scr_keep\s*=\s*st_xport_scratch_keep\(scr_cmd\);", blk_code) and
+            re.search(r"scr_run\s*=\s*scr_keep\s*\?\s*\(atomic_val_t\)ST_XPORT_SCR_RUN\s*:\s*"
+                      r"\(atomic_val_t\)ST_PL_REFILL_GROUPS;", blk_code) and
+            re.search(r"if\s*\(atomic_get\(&g_stem_refill_run\)\s*!=\s*scr_run\)\s*\{\s*"
+                      r"atomic_set\(&g_stem_refill_run,\s*scr_run\);", blk_code) and
+            re.search(r"if\s*\(scr_keep\s*&&\s*st_xport_ordinary\(&g_stem_stream\[sk\]\)\s*&&\s*"
+                      r"!from_pin\[sk\]\)", blk_code) and
+            re.search(r"st_xport_want_scratch\(&g_stem_mbox\[sk\],\s*needed\[sk\],\s*resident\[sk\],"
+                      r"\s*cmd_dir,\s*st_xport_scratch_lean\(scr_cmd,\s*cmd_dir\),\s*"
+                      r"ST_STEM_GEOM\.sector_count\)", blk_code) and
+            len(re.findall(r"\bst_xport_want_scratch\(", blk_code)) == 1 and
+            re.search(r"st_xport_back_req\(lp_hi,\s*\(uint32_t\)scr_run\)", blk_code) and
+            re.search(r"st_stem_mbox_producer_next_run\([^;]*\(uint32_t\)atomic_get\("
+                      r"&g_stem_refill_run\)", full_src) and
+            re.search(r"_Static_assert\(\(ST_STEM_MBOX_SLOTS\s*%\s*ST_XPORT_SCR_RUN\)\s*==\s*0u",
+                      full_src) and
+            re.search(r"atomic_set\(&g_stem_refill_run,\s*\(atomic_val_t\)ST_PL_REFILL_GROUPS\);",
+                      code_only(substrings_in_function(lines, func_of_line,
+                                                       "stem_scratch_abort"))),
         "st73: THE GOVERNOR LOOKS AND DOES NOT TOUCH: st_transport.h's runway reads "
         "the ring through st_stem_mbox_peek() only -- it acquires, releases and "
         "requests nothing -- and the peek is one load with no store":
@@ -1880,18 +1907,43 @@ def main() -> int:
                       r"stem_used\[s_stem_transport\];", blk_code) and
             len(re.findall(r'printk\("STSCR2 ', full_src)) == 1 and
             "printk(" not in blk_code,
-        "st73: THE FX TARGET ACKNOWLEDGEMENT is raised by the control pass's "
-        "one-pass verdict and by nothing else, timed from the pass's own clock "
-        "reading, and drawn by led_service() from elapsed time -- no sleep, no ADC "
-        "read, nothing on the audio thread":
+        "st73/st74: THE FX ACKNOWLEDGEMENT is raised by the control pass's "
+        "one-pass verdict and by nothing else, NAMES WHAT THAT SAME PASS PUBLISHES "
+        "AS THE TARGET (the master: all eight LEDs; else that stem), is timed from "
+        "the pass's own clock reading, and is drawn by led_service() from elapsed "
+        "time -- no sleep, no ADC read, nothing on the audio thread":
             len(re.findall(r"s_fx_ack_live\s*=\s*true;", full_src)) == 1 and
-            re.search(r"if\s*\(g_stem_fx_out\.target_ack\)\s*\{\s*s_fx_ack_stem\s*=\s*"
+            re.search(r"if\s*\(g_stem_fx_out\.target_ack\)\s*\{\s*s_fx_ack_all\s*=\s*"
+                      r"g_stem_fx_out\.scope\s*==\s*ST_FX_SCOPE_GLOBAL;\s*s_fx_ack_stem\s*=\s*"
                       r"g_stem_fx_out\.target_stem;\s*s_fx_ack_ms0\s*=\s*pi\.now_ms;\s*"
                       r"s_fx_ack_live\s*=\s*true;", main_code) and
-            re.search(r"if\s*\(el\s*<\s*ST_LED_ACK_TOTAL_MS\)\s*\{\s*in\.fx_ack_on\s*=\s*true;",
+            re.search(r"if\s*\(el\s*<\s*ST_LED_ACK_TOTAL_MS\)\s*\{\s*in\.fx_ack_on\s*=\s*true;\s*"
+                      r"in\.fx_ack_all\s*=\s*s_fx_ack_all;\s*in\.fx_ack_stem\s*=\s*s_fx_ack_stem;",
                       led_code) and
+            len(re.findall(r"s_fx_ack_all\s*=", full_src)) == 1 and
             "s_fx_ack" not in blk_code and "k_msleep" not in led_code and
             n_adc == 10,
+        "st74: THE LIGHTS ARE NOT TOLD WHERE THE RACK IS, ONLY WHAT IT IS DOING: "
+        "led_service() hands the LED module the overlay's open flag, its two "
+        "masks and the filter's position, and neither the scope nor the target -- "
+        "the side row is the song's with the overlay open (st_led_mvp.h)":
+            re.search(r"in\.fx_filter_pos\s*=\s*g_stem_fx_out\.macro\[ST_FX_FILTER\];", led_code) and
+            "fx_global" not in led_code and "fx_target" not in led_code and
+            "target_stem" not in led_code and ".scope" not in led_code,
+        "st74: THE TIMING DIAGNOSTICS COST NOTHING WHILE PLAYING: the control pass "
+        "stamps the cycle counter only when the command word changes, the audio "
+        "thread reads it only on the block a stroke is taken up, both are printed "
+        "once after the fact (STSCR3, STFX2), and there is still no print in the "
+        "audio block":
+            re.search(r"if\s*\(atomic_get\(&g_stem_scr_cmd\)\s*!=\s*w\)\s*\{\s*"
+                      r"atomic_set\(&g_stem_scr_cmd_cyc,\s*\(atomic_val_t\)k_cycle_get_32\(\)\);\s*"
+                      r"atomic_set\(&g_stem_scr_cmd,\s*w\);", main_code) and
+            len(re.findall(r"\bk_cycle_get_32\(", blk_code)) == 1 and
+            re.search(r"if\s*\(s_scr\.struck\)\s*\{\s*const uint32_t c2a\s*=\s*"
+                      r"k_cyc_to_us_floor32\(k_cycle_get_32\(\)", blk_code) and
+            len(re.findall(r'printk\("STSCR3 ', full_src)) == 1 and
+            len(re.findall(r'printk\("STFX2 ', full_src)) == 1 and
+            "printk(" not in blk_code,
         "the block's rate is the velocity's magnitude and its direction the "
         "velocity's sign; at rest the direction is left where it was":
             re.search(r"rate_q16\s*=\s*\(uint32_t\)\(\(v\s*<\s*0\)\s*\?\s*-v\s*:\s*v\)", blk_code) and
@@ -1955,8 +2007,12 @@ def main() -> int:
         "st_fx_visual() is called exactly once, in stem_audio_block(), after the last run":
             len(re.findall(r"\bst_fx_visual\(", full_src)) == 1 and 0 <= p_render < p_vis,
         "and its word is what is published (g_stem_fx_vis_pub)":
-            re.search(r"atomic_set\(&g_stem_fx_vis_pub,\s*\(atomic_val_t\)st_fx_visual\(",
-                      block_code),
+            re.search(r"const uint32_t vis_w\s*=\s*st_fx_visual\(&g_stem_fx,\s*&g_stem_fx_vis\);\s*"
+                      r"atomic_set\(&g_stem_fx_vis_pub,\s*\(atomic_val_t\)vis_w\);", block_code),
+        "st74: and folded, every block, into a second word whose three levels are "
+        "the highest since the lights last drew (st_fx_vis_merge())":
+            re.search(r"atomic_set\(&g_stem_fx_vis_peak,\s*\(atomic_val_t\)st_fx_vis_merge\(\s*"
+                      r"\(uint32_t\)atomic_get\(&g_stem_fx_vis_peak\),\s*vis_w\)\);", block_code),
         "the reverse publication is built from the heads, after the toggle is applied":
             0 <= p_rev_req < p_rev_pub and
             all(("g_stem_stream[%d].reverse" % k) in block_code[p_rev_pub:p_rev_pub + 400]
@@ -1967,7 +2023,11 @@ def main() -> int:
                 ("fx_level_echo", "ST_FX_VIS_ECHO"), ("fx_level_dirt", "ST_FX_VIS_DIRT"),
                 ("fx_stutter_state", "ST_FX_VIS_STUT_STATE"),
                 ("fx_stutter_phase", "ST_FX_VIS_STUT_PHASE"))) and
-            re.search(r"vis\s*=\s*\(uint32_t\)atomic_get\(&g_stem_fx_vis_pub\)", led_code),
+            # st74: the held word, read AND CLEARED in one exchange, merged
+            # with the current one -- and that exchange happens exactly once
+            re.search(r"vis\s*=\s*st_fx_vis_merge\(\s*\(uint32_t\)atomic_set\(&g_stem_fx_vis_peak,"
+                      r"\s*0\),\s*\(uint32_t\)atomic_get\(&g_stem_fx_vis_pub\)\)", led_code) and
+            len(re.findall(r"g_stem_fx_vis_peak", full_src)) == 4,
         "led_service() takes the reverse light from the engine's publication":
             re.search(r"in\.reverse_mask\s*=\s*\(uint8_t\)atomic_get\(&g_stem_reverse_pub\)",
                       led_code),

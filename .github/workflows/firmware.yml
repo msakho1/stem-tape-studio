@@ -2928,7 +2928,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_fx_compose_mutations.py \
             audit/fx-compose-mutations.md | tee audit/fx-compose-mut.txt
-          grep -q 'All 29 mutations compile and turn the gate red' audit/fx-compose-mutations.md
+          grep -q 'All 34 mutations compile and turn the gate red' audit/fx-compose-mutations.md
           {
             echo '### Stem Tape FX composition (st69)'
             echo '```text'
@@ -3093,6 +3093,22 @@ jobs:
         # drag), the same both ways; the scrub at 750 ms; the storage
         # governor that eases the tape into the edge of memory instead of
         # stalling on it.
+        #
+        # st74. st73 came back 36/54 with the scratch itself at 2/10: "a
+        # horn or a turbo engine", a forward hold that slowed the song
+        # before it sped it up, and a loop that seemed to move one LED at a
+        # time. The stroke WAS the horn -- a pitch contour the firmware
+        # played on every press -- so there is no stroke any more: a
+        # direction held is one steady speed (the song's own x 19/16), for
+        # as long as it is held, starting and stopping in one block. The
+        # ring under the hand is read in pairs and kept centred on the
+        # head, so a stroke and its return are, as far as six sectors
+        # allow, tape already in memory. New here: the whole loop under the
+        # hand, beat by beat, both ways, at every loop length; exact
+        # retrace to the frame and the fraction where no sector join is in
+        # the way; and what the governor is NOT allowed to do to a held
+        # stroke. What it sounds like is the renders' and the device's to
+        # say (the next step).
         working-directory: ${{ github.workspace }}/project
         run: |
           set -euo pipefail
@@ -3110,24 +3126,26 @@ jobs:
             firmware/stemtape_player/src/st_loop.c \
             firmware/stemtape_player/src/st_ladder.c \
             firmware/stemtape_player/src/st_pwr_hold.c \
+            firmware/stemtape_player/src/st_beat_phase.c \
             firmware/stemtape_player/tests/test_scratch_gate.c \
             -o audit/test_scratch_gate -lm
           ./audit/test_scratch_gate | tee audit/scratch-gate.txt
           grep -q 'SCRATCH GATE PASSED' audit/scratch-gate.txt
           for Q in 'the gesture: FUNCTION alone is nothing' \
-                   'the envelope (st73): a press is a stroke' \
+                   "the hand's speed (st74): a direction held is ONE steady speed" \
                    'the governor: the tape may not reach the end of what is in memory' \
                    'FUNCTION held alone for three seconds' \
                    'engage, turn, rest, release through the real control pass' \
                    'FUNCTION + rocker FORWARD, from the rail (st73)' \
                    'the response, through the real control pass' \
                    'the scrub: not before 750 ms' \
-                   'transient and sustained: a stroke goes above the sustained limit' \
+                   'tape in hand and tape to be fetched' \
                    'a stroke back then the same stroke forward' \
                    'a thousand changes of direction' \
                    'storage: sustained backward costs what forward costs' \
                    'starvation under the hand' \
                    'loops: backward the tape wraps at loop start' \
+                   'the whole loop under the hand (st74)' \
                    'reverse: a reversed stem is never the master' \
                    'the ends of the song: the tape stops under the hand' \
                    'the power hold: it never reads the session' \
@@ -3138,13 +3156,90 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_scratch_mutations.py \
             audit/scratch-mutations.md | tee audit/scratch-mut.txt
-          grep -q 'All 55 mutations compile and turn the gate red' audit/scratch-mutations.md
+          grep -q 'All 60 mutations compile and turn the gate red' audit/scratch-mutations.md
           {
-            echo '### Stem Tape master scratch (st72, reworked st73)'
+            echo '### Stem Tape master scratch (st72, reworked st73, st74)'
             echo '```text'
             grep -E '^case|^    |PASSED|FAILED' audit/scratch-gate.txt
             echo '```'
             cat audit/scratch-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape SCRATCH RENDERS -- the gestures as audio, every model, for the ear (st74)
+        # THREE HARDWARE ROUNDS WERE JUDGED BY EAR AND FAILED BY EAR, after
+        # passing every gate above -- a gate can hold a position and cannot
+        # hear. This step makes the thing that can be listened to BEFORE a
+        # build is flashed: one fixed set of rocker gestures (single short
+        # strokes, an equal pair, baby scratches, rapid alternation, unequal
+        # strokes, short-short-long, a stationary hold, both scrubs, the
+        # release) rendered through the production gesture, control pass,
+        # transport, stream, ring and resampler cursor -- the same rig the
+        # scratch gate runs, with real PCM for tape and every output frame
+        # written to a WAV.
+        #
+        # Seven responses over the same audio and the same gestures:
+        # ordinary playback, st73 (re-created from its source, with st73's
+        # debounce and ring), st74, a fixed 1.00x / 1.25x / 1.50x, a
+        # directional-force model and a cadence model. For the four-stem mix,
+        # for the vocal-like stem alone and for the drums alone. Each with a
+        # per-block trace (commanded and effective velocity, position,
+        # runway, governor, stalls, reads) and the gesture timestamps, and
+        # one table of what the traces say.
+        #
+        # THE SOURCE AUDIO IS SYNTHESISED BY THE TOOL -- the repository
+        # holds no recordings -- and is original. NOTHING HERE IS A VERDICT:
+        # nobody has listened to these files in this job, and no number in
+        # the table is how anything sounds. They are in the
+        # stemtape-player-audit artifact, under audit/scratch-render/.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          S=firmware/stemtape_player/src; T=firmware/stemtape_player/tests
+          L=""
+          for f in st_stem_stream.c st_stem_bufmbox.c st_pitch.c st_planar.c \
+                   st_sector_v11.c st_crc32.c st_checksum32.c st_fx_ctl.c st_ctl.c \
+                   st_loop.c st_ladder.c; do L="$L $S/$f"; done
+          # (-w: the tool includes the gates' rig with its main() compiled
+          # out, which leaves that rig's cases unused. The rig itself is
+          # built with -Werror by its own steps.)
+          cc -std=c11 -O2 -w -I$S -I$T $L $T/scratch_render.c -lm -o audit/scratch_render
+          cc -std=c11 -O2 -w -DRENDER_ST73 -DST_SCR_USE_SHARED_DEBOUNCE \
+            -DTG_SCR_NO_CENTRED_RING -I$S -I$T $L $T/scratch_render.c -lm \
+            -o audit/scratch_render_st73
+          mkdir -p audit/scratch-render
+          cp $T/scratch_render.README.txt audit/scratch-render/README.txt
+          for SRC in mix vocal drums; do
+            case $SRC in
+              mix) SOLO="" ;;
+              vocal) SOLO="--solo 0" ;;
+              drums) SOLO="--solo 1" ;;
+            esac
+            for M in playback st74 a100 a125 a150 b c; do
+              ./audit/scratch_render --model $M --out audit/scratch-render/${SRC}_$M $SOLO > /dev/null
+            done
+            ./audit/scratch_render_st73 --model st73 --out audit/scratch-render/${SRC}_st73 $SOLO > /dev/null
+          done
+          ( cd audit/scratch-render
+            python3 ../../$T/scratch_render_report.py report.md baby.svg \
+              playback=mix_playback st73=mix_st73 st74=mix_st74 a100=mix_a100 \
+              a125=mix_a125 a150=mix_a150 b=mix_b c=mix_c > /dev/null )
+          test "$(ls audit/scratch-render/*.wav | wc -l)" = 24
+          # What the traces must say about the build's own model, or the
+          # render is not of the thing the gate checked: a held forward
+          # stroke never under its own speed before the scrub, no stalled
+          # block anywhere in the gestures.
+          grep -E '^\| st74 \|' audit/scratch-render/report.md | tee audit/scratch-render/st74-row.txt
+          awk -F'|' '/^\| st74 \|/ { v = $11; gsub(/[^0-9.]/, "", v); gsub(/ /, "", $15);
+                 if (v + 0 < 1.18 || $15 != "0") {
+                   print "::error::st74 row: forward hold slowest " v "x, stalled " $15; exit 1 } }' \
+            audit/scratch-render/report.md
+          rm -f audit/scratch_render audit/scratch_render_st73
+          {
+            echo '### Stem Tape scratch renders (st74) -- for listening; nothing here is a verdict'
+            echo
+            cat audit/scratch-render/report.md
+            echo
+            echo 'WAV, trace and gesture files: artifact `stemtape-player-audit`, `audit/scratch-render/`.'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stem Tape LED COMPOSITION -- each effect's light against the rendered audio (st70)
@@ -3157,6 +3252,18 @@ jobs:
         # st_beat_phase.c. TRANSCRIBED: main.c's unpacking of the published
         # word (wiring check K-4). MODELLED: synthetic audio; one LED frame
         # per audio block. NOT HERE: how it looks on the panel.
+        #
+        # st74. The device still reported the filter, echo and distortion
+        # lights as not reactive enough, and FX mode as dark until an effect
+        # was engaged. Three losses were found between the rack and the LED
+        # and are measured here on the production code: the lights drew
+        # whichever telemetry word was current when they looked, so a flash
+        # that had begun a few blocks earlier was drawn at whatever was left
+        # of it ("between two looks": the same echo tail at a 25 ms cadence
+        # from every phase, both ways); the filter's level stood near the
+        # top of its window under any sustained note; and the distortion's
+        # was read from its output, which the stage has already flattened.
+        # And the layering: opening the overlay now changes no light.
         #
         # The LED acceptance matrix (tests/test_st_led_mvp.c) and the
         # composition gate's pass-by-pass loop-chase comparison ran in
@@ -3177,7 +3284,8 @@ jobs:
                    'STUTTER: one flash per retrigger' \
                    'FILTER: the light is the filtered signal' \
                    'DISTORTION: the light is the driven signal' \
-                   'DISTORTION (st73): a steady driven tone reads in the middle' \
+                   'DISTORTION (st73; st74): a steady driven tone reads in the middle' \
+                   'between two looks (st74): a flash is as high as it was' \
                    'STUTTER at its shortest fragment' \
                    'overlay shut, effects still on' \
                    'asking for the lights changes nothing'; do
@@ -3186,7 +3294,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_led_compose_mutations.py \
             audit/led-compose-mutations.md | tee audit/led-compose-mut.txt
-          grep -q 'All 30 mutations compile and turn a gate red' audit/led-compose-mutations.md
+          grep -q 'All 38 mutations compile and turn a gate red' audit/led-compose-mutations.md
           {
             echo '### Stem Tape LED composition (st70)'
             echo '```text'

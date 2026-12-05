@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st73-VOLCAL"
+#define ST_BUILD_TAG "st74-VOLCAL"
 #else
-#define ST_BUILD_TAG "st73"
+#define ST_BUILD_TAG "st74"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2823,6 +2823,15 @@ static atomic_t        g_stem_scr_cmd = ATOMIC_INIT(0);
 static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
 static st_xport_gov_t  s_scr_gov;
+/* st74: HOW MANY SECTORS THE STREAMER READS AT A TIME. ST_PL_REFILL_GROUPS,
+ * always, except while a hand is on the record and not scrubbing: then
+ * ST_XPORT_SCR_RUN, and the ring is kept centred on the head
+ * (st_xport_want_scratch(), st_transport.h). The audio thread writes it,
+ * only when it changes; the streamer reads it once per fill. Either value
+ * divides the ring, which is all st_stem_mbox_producer_next_run() asks. */
+static atomic_t        g_stem_refill_run = ATOMIC_INIT(ST_PL_REFILL_GROUPS);
+_Static_assert((ST_STEM_MBOX_SLOTS % ST_XPORT_SCR_RUN) == 0u,
+	       "the centred ring's read must divide the ring too");
 static int8_t          s_stem_xdir = 1;
 static st_scr_diag_t   g_stem_scr_diag = { .runway_min = UINT32_MAX };
 
@@ -2894,18 +2903,55 @@ static struct {
 	uint16_t reverse_toggles;
 	uint8_t  prev_active;
 	uint8_t  prev_latch;
+	/* st74 ("STFX2"): the target, and its acknowledgement */
+	uint16_t ack_entry;           /* overlay openings acknowledged */
+	uint16_t ack_master;          /* target statements that named the master */
+	uint16_t ack_stem;            /* ... that named a stem */
+	uint16_t holds;               /* FUNCTION + Track holds committed */
+	uint16_t hold_last_ms;        /* press age when the last one committed */
+	uint16_t hold_max_ms;         /* ... and the oldest any press was */
+	uint16_t draw_last_ms;        /* statement -> first frame drawn with it */
+	uint16_t draw_max_ms;
+	bool     draw_pending;
 } g_stem_fx_cdiag;
 /* st70: the rack's state for the lights (st_fx_visual()): the audio thread's
  * three peak holds, and the one word it publishes per block. */
 static st_fx_vis_t g_stem_fx_vis;
 static atomic_t    g_stem_fx_vis_pub = ATOMIC_INIT(0);
+/* st74: the same word with its three levels HELD AT THEIR HIGHEST since the
+ * lights last drew (st_fx.h, st_fx_vis_merge()). Written by the audio thread
+ * each block, read and cleared by led_service(). */
+static atomic_t    g_stem_fx_vis_peak = ATOMIC_INIT(0);
 static uint32_t g_stem_fx_runs_stem;    /* runs the rack processed, STEM scope */
 static uint32_t g_stem_fx_runs_global;  /* ...GLOBAL scope */
 
-static void stem_fx_diag_note(const st_fx_out_t *fo, const st_ctl_out_t *co)
+static void stem_fx_diag_note(const st_fx_out_t *fo, const st_ctl_out_t *co,
+			      uint32_t hold_age_ms)
 {
 	const uint8_t rose = (uint8_t)(fo->active_mask & ~g_stem_fx_cdiag.prev_active);
 	const uint8_t lat  = (uint8_t)(fo->latch_mask ^ g_stem_fx_cdiag.prev_latch);
+
+	/* st74: how old the press was when the dispatcher called it a hold
+	 * (ST_CTL_FN_HOLD_MS, plus at most a pass), and who was acknowledged. */
+	if (co->fn_hold) {
+		const uint16_t age = (hold_age_ms > 0xFFFFu) ? 0xFFFFu : (uint16_t)hold_age_ms;
+
+		g_stem_fx_cdiag.holds++;
+		g_stem_fx_cdiag.hold_last_ms = age;
+		if (age > g_stem_fx_cdiag.hold_max_ms) {
+			g_stem_fx_cdiag.hold_max_ms = age;
+		}
+	}
+	if (fo->target_ack) {
+		if (fo->opened) {
+			g_stem_fx_cdiag.ack_entry++;
+		} else if (fo->scope == ST_FX_SCOPE_GLOBAL) {
+			g_stem_fx_cdiag.ack_master++;
+		} else {
+			g_stem_fx_cdiag.ack_stem++;
+		}
+		g_stem_fx_cdiag.draw_pending = true;
+	}
 
 	if (fo->opened)         g_stem_fx_cdiag.opens++;
 	if (fo->closed)         g_stem_fx_cdiag.closes++;
@@ -3066,6 +3112,7 @@ static st_fx_out_t g_stem_fx_out;
  * only -- both ends are in the main loop -- so these are plain words. It
  * costs no ADC read, no sleep and nothing on the audio thread. */
 static bool     s_fx_ack_live;
+static bool     s_fx_ack_all;         /* st74: the master -- all eight LEDs */
 static uint8_t  s_fx_ack_stem;
 static uint32_t s_fx_ack_ms0;
 
@@ -3085,10 +3132,83 @@ static struct {
 	uint32_t raw[2];      /* raw rail decodes of that direction, FUNCTION down */
 	uint32_t deb[2];      /* debounced readings of it inside a session         */
 	uint32_t strokes[2];  /* strokes commanded to the audio thread             */
-} g_stem_scr_cdiag;
+	/* st74 ("STSCR3"): the gesture's TIMING, milliseconds, as this thread
+	 * saw it -- a pass is 8 ms, so that is the grain. */
+	uint16_t in2cmd_last; /* raw edge of a direction -> its stroke commanded   */
+	uint16_t in2cmd_max;
+	uint16_t press_min;   /* shortest commanded stroke (0xFFFF: none yet)      */
+	uint16_t press_max;   /* longest                                           */
+	uint16_t turn_min;    /* least time from one stroke's start to the start of
+			       * the opposite one (0xFFFF: none yet)               */
+	/* working state, not printed */
+	uint32_t raw_ms0;
+	uint32_t stk_ms0;
+	int8_t   raw_dir;
+	int8_t   stk_dir;
+	int8_t   prev_dir;
+	uint32_t prev_ms0;
+} g_stem_scr_cdiag = { .press_min = 0xFFFFu, .turn_min = 0xFFFFu };
 
-static void stem_scr_diag_note(const st_scr_out_t *so)
+/* st74: the audio thread's half of the timing. The control pass stamps the
+ * cycle counter when it publishes a changed command; the block that takes up
+ * a new stroke reads it back. Microseconds from "commanded" to "the render of
+ * the first block under that command began" -- which is NOT yet "heard": the
+ * rendered block still has the output queue ahead of it
+ * (docs/stem-tape-scratch-st74.md has the whole budget). */
+static atomic_t g_stem_scr_cmd_cyc = ATOMIC_INIT(0);
+static struct {
+	uint32_t c2a_last_us;
+	uint32_t c2a_max_us;
+	uint32_t fwd_laps;    /* loop wraps taken going FORWARD under the hand
+			       * (backward ones are XPORT's bwrap)                */
+	uint32_t laps0;       /* working: forward wraps at this block's start      */
+} g_stem_scr_adiag;
+
+static uint16_t diag_ms16(uint32_t ms)
 {
+	return (ms > 0xFFFFu) ? 0xFFFFu : (uint16_t)ms;
+}
+
+static void stem_scr_diag_note(const st_scr_out_t *so, uint32_t now_ms)
+{
+	/* st74: timing. A raw edge opens a measurement; the stroke commanded
+	 * for that direction closes it. A stroke runs until the commanded
+	 * direction is no longer its own. */
+	if (so->raw_fwd_edge || so->raw_back_edge) {
+		g_stem_scr_cdiag.raw_dir = so->raw_fwd_edge ? (int8_t)1 : (int8_t)-1;
+		g_stem_scr_cdiag.raw_ms0 = now_ms;
+	}
+	if (g_stem_scr_cdiag.stk_dir != 0 && so->dir != g_stem_scr_cdiag.stk_dir) {
+		const uint16_t len = diag_ms16(now_ms - g_stem_scr_cdiag.stk_ms0);
+
+		if (len < g_stem_scr_cdiag.press_min) g_stem_scr_cdiag.press_min = len;
+		if (len > g_stem_scr_cdiag.press_max) g_stem_scr_cdiag.press_max = len;
+		g_stem_scr_cdiag.prev_dir = g_stem_scr_cdiag.stk_dir;
+		g_stem_scr_cdiag.prev_ms0 = g_stem_scr_cdiag.stk_ms0;
+		g_stem_scr_cdiag.stk_dir = 0;
+	}
+	if (so->stroke_fwd || so->stroke_back) {
+		const int8_t d = so->stroke_fwd ? (int8_t)1 : (int8_t)-1;
+
+		if (g_stem_scr_cdiag.raw_dir == d) {
+			const uint16_t lat = diag_ms16(now_ms - g_stem_scr_cdiag.raw_ms0);
+
+			g_stem_scr_cdiag.in2cmd_last = lat;
+			if (lat > g_stem_scr_cdiag.in2cmd_max) g_stem_scr_cdiag.in2cmd_max = lat;
+			g_stem_scr_cdiag.raw_dir = 0;
+		}
+		if (g_stem_scr_cdiag.prev_dir == (int8_t)-d) {
+			const uint16_t gap = diag_ms16(now_ms - g_stem_scr_cdiag.prev_ms0);
+
+			if (gap < g_stem_scr_cdiag.turn_min) g_stem_scr_cdiag.turn_min = gap;
+		}
+		g_stem_scr_cdiag.stk_dir = d;
+		g_stem_scr_cdiag.stk_ms0 = now_ms;
+	}
+	if (so->released) {
+		g_stem_scr_cdiag.prev_dir = 0;
+		g_stem_scr_cdiag.raw_dir = 0;
+	}
 	if (so->engaged)    g_stem_scr_cdiag.engages++;
 	if (so->released)   g_stem_scr_cdiag.releases++;
 	if (so->turned)     g_stem_scr_cdiag.turns++;
@@ -3177,6 +3297,7 @@ static void stem_scratch_abort(void)
 	}
 	st_scr_xport_reset(&s_scr);
 	st_xport_gov_reset(&s_scr_gov);
+	atomic_set(&g_stem_refill_run, (atomic_val_t)ST_PL_REFILL_GROUPS);
 	atomic_set(&g_stem_scr_pub, 0);
 }
 
@@ -3915,7 +4036,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 						     g_lo, g_hi),
 					     &scr_edge);
 		scr_cap = st_xport_gov_cap(&s_scr_gov, scr_runway, scr_edge, gov_dir,
-					   ST_PL_REFILL_GROUPS);
+					   (uint32_t)atomic_get(&g_stem_refill_run));
 	} else {
 		st_xport_gov_reset(&s_scr_gov);
 	}
@@ -4247,11 +4368,26 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			}
 		}
 		if (s_scr.struck) {
+			/* st74: commanded -> this block's render began */
+			const uint32_t c2a = k_cyc_to_us_floor32(k_cycle_get_32() -
+					(uint32_t)atomic_get(&g_stem_scr_cmd_cyc));
+
+			g_stem_scr_adiag.c2a_last_us = c2a;
+			if (c2a > g_stem_scr_adiag.c2a_max_us) {
+				g_stem_scr_adiag.c2a_max_us = c2a;
+			}
 			g_stem_scr_diag.strokes[(s_scr.dir < 0) ? 1 : 0]++;
 			if (scr_runway < g_stem_scr_diag.runway_min) {
 				g_stem_scr_diag.runway_min = scr_runway;
 			}
 		}
+		/* st74: loop laps taken going forward under the hand, as the
+		 * difference the previous block under it made */
+		if ((atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) != 0) {
+			g_stem_scr_adiag.fwd_laps += (s_xp_diag.wraps + s_xp_diag.backstops) -
+						     g_stem_scr_adiag.laps0;
+		}
+		g_stem_scr_adiag.laps0 = s_xp_diag.wraps + s_xp_diag.backstops;
 		if (s_scr.governed) {
 			g_stem_scr_diag.governed++;
 		}
@@ -4615,21 +4751,43 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * before the velocity's sign changes (st_xport_want_dir()). */
 		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir,
 						       ST_PL_REFILL_GROUPS);
+		/* st74: UNDER THE HAND THE RING IS KEPT CENTRED, IN PAIRS -- the
+		 * pair under the head, the one below, the one above -- so that
+		 * a stroke and its return are tape already in memory. Not while
+		 * scrubbing, and not for a head the loop pin is serving. */
+		const bool scr_keep = st_xport_scratch_keep(scr_cmd);
+		const atomic_val_t scr_run = scr_keep ? (atomic_val_t)ST_XPORT_SCR_RUN
+						      : (atomic_val_t)ST_PL_REFILL_GROUPS;
+
+		if (atomic_get(&g_stem_refill_run) != scr_run) {
+			atomic_set(&g_stem_refill_run, scr_run);
+		}
 
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
+			if (scr_keep && st_xport_ordinary(&g_stem_stream[sk]) && !from_pin[sk]) {
+				st_stem_mbox_set_requested_sector(
+					&g_stem_mbox[sk],
+					st_xport_want_scratch(&g_stem_mbox[sk], needed[sk],
+						resident[sk], cmd_dir,
+						st_xport_scratch_lean(scr_cmd, cmd_dir),
+						ST_STEM_GEOM.sector_count));
+				continue;
+			}
 			st_stem_mbox_set_requested_sector(
 				&g_stem_mbox[sk],
 				st_xport_want(&g_stem_stream[sk], needed[sk], resident[sk],
 					      from_pin[sk],
 					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
 					      ST_STEM_GEOM.sector_count,
-					      ST_PL_REFILL_GROUPS, want_dir,
+					      /* st74: in the read length the
+					       * streamer is on this block */
+					      (uint32_t)scr_run, want_dir,
 					      /* st72: backward through the loop's
 					       * ENTRY pin, the ring's next job is
 					       * the far side of the wrap */
 					      (lp_on && from_pin[sk] &&
 					       pin_idx[sk] < ST_LOOP_PIN_ENTRY_SECTORS)
-					      ? st_xport_back_req(lp_hi, ST_PL_REFILL_GROUPS)
+					      ? st_xport_back_req(lp_hi, (uint32_t)scr_run)
 					      : ST_XPORT_NO_REQ));
 		}
 
@@ -4959,8 +5117,15 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 * block's last run. A read of state the kernels already keep -- eleven
 	 * loads and three CLZ, nothing per sample, no buffer -- and one atomic
 	 * store; the LED path reads the word whenever it next draws. */
-	atomic_set(&g_stem_fx_vis_pub,
-		   (atomic_val_t)st_fx_visual(&g_stem_fx, &g_stem_fx_vis));
+	{
+		const uint32_t vis_w = st_fx_visual(&g_stem_fx, &g_stem_fx_vis);
+
+		atomic_set(&g_stem_fx_vis_pub, (atomic_val_t)vis_w);
+		/* st74: and folded into the word the lights read and clear, so
+		 * a flash between two of their frames is not lost or halved. */
+		atomic_set(&g_stem_fx_vis_peak, (atomic_val_t)st_fx_vis_merge(
+				(uint32_t)atomic_get(&g_stem_fx_vis_peak), vis_w));
+	}
 
 	if (s_xp_diag.runs - xp_runs0 > s_xp_diag.runs_max) {
 		s_xp_diag.runs_max = s_xp_diag.runs - xp_runs0;
@@ -7341,7 +7506,7 @@ static uint32_t stem_prime_read_ahead(void)
  * a livelock guard rather than a tuning knob: refilling one stem's ring from
  * completely empty takes SLOTS/R batches, and past that a round provably finds
  * every slot resident and returns nothing. */
-#define ST_STEM_REFILL_ROUNDS ((ST_STEM_MBOX_SLOTS / ST_PL_REFILL_GROUPS) + 1u)
+#define ST_STEM_REFILL_ROUNDS ((ST_STEM_MBOX_SLOTS / ST_XPORT_SCR_RUN) + 1u)
 
 /* The rotating sweep indexes stems with a mask, which is only the same thing as
  * a modulo while the count is a power of two. */
@@ -8014,7 +8179,9 @@ static void streamer_thread(void *a, void *b, void *c)
 				if (!st_stem_mbox_producer_next_run(
 					    &g_stem_mbox[stem],
 					    ST_STEM_GEOM.sector_count,
-					    ST_PL_REFILL_GROUPS,
+					    /* st74: pairs while a hand is on
+					     * the record, else the full run */
+					    (uint32_t)atomic_get(&g_stem_refill_run),
 					    &first, &target_slot, &n)) {
 					continue;
 				}
@@ -9046,6 +9213,21 @@ static void controls_diag(void)
 	       (unsigned)g_stem_fx_runs_stem, (unsigned)g_stem_fx_runs_global,
 	       (unsigned)atomic_get(&g_stem_reverse_pub));
 	diag_breathe();
+	/* st74: THE FX TARGET AND ITS ACKNOWLEDGEMENT.
+	 *   ent=      overlay openings acknowledged (each is on the master
+	 *             unless an effect was latched on a stem)
+	 *   ackm acks target statements that named the master / a stem
+	 *   hold=     FUNCTION + Track holds committed, the age in ms of the
+	 *             press when the last one committed, and the oldest any
+	 *             was: ST_CTL_FN_HOLD_MS (600) plus at most two passes
+	 *   draw=     ms from a statement to the first LED frame drawn with
+	 *             it: last, worst */
+	printk("STFX2 ent=%u ackm=%u acks=%u hold=%u,%u,%u draw=%u,%u\n",
+	       (unsigned)g_stem_fx_cdiag.ack_entry, (unsigned)g_stem_fx_cdiag.ack_master,
+	       (unsigned)g_stem_fx_cdiag.ack_stem, (unsigned)g_stem_fx_cdiag.holds,
+	       (unsigned)g_stem_fx_cdiag.hold_last_ms, (unsigned)g_stem_fx_cdiag.hold_max_ms,
+	       (unsigned)g_stem_fx_cdiag.draw_last_ms, (unsigned)g_stem_fx_cdiag.draw_max_ms);
+	diag_breathe();
 	/* THE LOOP CONTROL LINE and THE PLAY-LADDER LINE (st71) -- see
 	 * g_stem_loop_cdiag and g_stem_lad_diag.
 	 *   idx lo hi       the division now (0 = 1/8 bar .. 3 = one bar) and
@@ -9147,6 +9329,26 @@ static void controls_diag(void)
 	       (unsigned)g_stem_scr_diag.rest_blocks, (unsigned)g_stem_scr_diag.governed,
 	       (unsigned)g_stem_scr_diag.scrub_blocks,
 	       (unsigned)g_stem_scr_diag.runway_min);
+	diag_breathe();
+	/*
+	 * st74: THE GESTURE'S TIMING, and the loop under the hand.
+	 *
+	 *   in2cmd= ms from the rail first reading a direction to its stroke
+	 *           being commanded: last, worst. Two control passes by design
+	 *           (ST_SCR_SETTLE): 8 to 16, more only if the pass ran long.
+	 *   prs=    shortest / longest commanded stroke, ms (65535: none yet)
+	 *   turn=   least time between the starts of two opposite strokes, ms
+	 *   c2a=    us from "commanded" to the render of the first block under
+	 *           that command beginning: last, worst. At most one block
+	 *           (5333) plus whatever delayed the audio thread.
+	 *   laps=   loop wraps under the hand: going forward, going backward
+	 */
+	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u\n",
+	       (unsigned)g_stem_scr_cdiag.in2cmd_last, (unsigned)g_stem_scr_cdiag.in2cmd_max,
+	       (unsigned)g_stem_scr_cdiag.press_min, (unsigned)g_stem_scr_cdiag.press_max,
+	       (unsigned)g_stem_scr_cdiag.turn_min,
+	       (unsigned)g_stem_scr_adiag.c2a_last_us, (unsigned)g_stem_scr_adiag.c2a_max_us,
+	       (unsigned)g_stem_scr_adiag.fwd_laps, (unsigned)s_xp_diag.back_wraps);
 	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],
@@ -9732,16 +9934,24 @@ static void led_service(void)
 	 * solo inside st_led_mvp_decide(): while the overlay is open the Track
 	 * buttons are effects, not solos. */
 	in.fx_open      = g_stem_fx_out.fx_open;
-	in.fx_global    = g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
-	in.fx_target    = g_stem_fx_out.target_stem;
 	in.fx_momentary = g_stem_fx_out.momentary_mask;
 	in.fx_latched   = g_stem_fx_out.latch_mask;
+	in.fx_filter_pos = g_stem_fx_out.macro[ST_FX_FILTER];
 	/* st73: the target acknowledgement, while its 280 ms last. */
 	if (s_fx_ack_live) {
 		const uint32_t el = (uint32_t)k_uptime_get() - s_fx_ack_ms0;
 
+		if (g_stem_fx_cdiag.draw_pending) {
+			/* st74: statement -> the first frame drawn with it */
+			g_stem_fx_cdiag.draw_pending = false;
+			g_stem_fx_cdiag.draw_last_ms = (el > 0xFFFFu) ? 0xFFFFu : (uint16_t)el;
+			if (g_stem_fx_cdiag.draw_last_ms > g_stem_fx_cdiag.draw_max_ms) {
+				g_stem_fx_cdiag.draw_max_ms = g_stem_fx_cdiag.draw_last_ms;
+			}
+		}
 		if (el < ST_LED_ACK_TOTAL_MS) {
 			in.fx_ack_on   = true;
+			in.fx_ack_all  = s_fx_ack_all;
 			in.fx_ack_stem = s_fx_ack_stem;
 			in.fx_ack_ms   = el;
 		} else {
@@ -9758,7 +9968,15 @@ static void led_service(void)
 	 * ONLY WHILE PLAYING. Stopped, the audio thread publishes nothing new
 	 * and the last word would be shown as if it were still true. */
 	if (in.playing) {
-		const uint32_t vis = (uint32_t)atomic_get(&g_stem_fx_vis_pub);
+		/* st74: THE LEVELS ARE THE HIGHEST SINCE THE LAST FRAME DRAWN,
+		 * not whatever the word held at this instant (st_fx.h,
+		 * st_fx_vis_merge()). Read-and-clear of the held word -- the
+		 * same exchange the stem meters make below -- merged with the
+		 * current one, so two looks inside one audio block do not read
+		 * the emptied hold as silence. */
+		const uint32_t vis = st_fx_vis_merge(
+			(uint32_t)atomic_set(&g_stem_fx_vis_peak, 0),
+			(uint32_t)atomic_get(&g_stem_fx_vis_pub));
 
 		in.fx_live          = ST_FX_VIS_LIVE(vis);
 		in.fx_level_filter  = ST_FX_VIS_FILTER(vis);
@@ -11263,9 +11481,14 @@ int main(void)
 			 * master volume and the pitch rocker: VOL_NONE if the
 			 * overlay took the press. */
 			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
-			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out);
-			stem_scr_diag_note(&g_stem_scr_out);
+			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out,
+					  pi.now_ms - g_stem_ctl.fn_trk_down_ms);
+			stem_scr_diag_note(&g_stem_scr_out, pi.now_ms);
 			if (g_stem_fx_out.target_ack) {
+				/* st74: what is acknowledged is what this same
+				 * pass publishes as the target, so the flash
+				 * cannot name a place the rack is not. */
+				s_fx_ack_all  = g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
 				s_fx_ack_stem = g_stem_fx_out.target_stem;
 				s_fx_ack_ms0  = pi.now_ms;
 				s_fx_ack_live = true;
@@ -11280,6 +11503,10 @@ int main(void)
 					(atomic_val_t)st_scr_cmd(&g_stem_scr_out);
 
 				if (atomic_get(&g_stem_scr_cmd) != w) {
+					/* st74: stamped first, so the block that
+					 * sees the new word sees its own stamp */
+					atomic_set(&g_stem_scr_cmd_cyc,
+						   (atomic_val_t)k_cycle_get_32());
 					atomic_set(&g_stem_scr_cmd, w);
 				}
 			}
