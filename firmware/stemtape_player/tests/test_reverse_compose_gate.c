@@ -229,6 +229,7 @@ static bool forward_stems_together(void)
 	return true;
 }
 
+#ifndef RCG_NO_MAIN
 static void case_reverse_in_fx_mode(int half)
 {
 	char what[64];
@@ -460,3 +461,4 @@ int main(void)
 	       "checked; nothing is heard.\n");
 	return 0;
 }
+#endif /* !RCG_NO_MAIN */
