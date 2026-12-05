@@ -90,14 +90,17 @@ static void case_every_press_length(void)
 {
 	static const char *const mode_name[] = { "FUNCTION held (latched)", "PLAY held (momentary)" };
 	static const char *const fx_name[] = { "overlay shut", "overlay open",
-					       "overlay open, echo latched" };
+					       "overlay open, echo latched",
+					       "overlay open, filter held under PLAY" };
 	unsigned mode, fx, lost = 0, doubled = 0, moved = 0, wrong_end = 0, combos = 0;
 	uint32_t ms, first_lost = 0, first_doubled = 0;
 
 	CASE("every Volume press from 80 ms to 900 ms is exactly one resize; three down "
 	     "and three up returns to one bar, in place");
 	for (mode = 0; mode < 2u; mode++) {
-		for (fx = 0; fx < 3u; fx++) {
+		/* the fourth FX state needs a Track held without FUNCTION, which
+		 * only the PLAY-held loop allows */
+		for (fx = 0; fx < (mode == 1u ? 4u : 3u); fx++) {
 			for (ms = 80u; ms <= 900u; ms += (ms < 300u ? 10u : 100u)) {
 				uint32_t s0, target0;
 				uint8_t latch0, macro0[ST_FX_COUNT];
@@ -119,6 +122,15 @@ static void case_every_press_length(void)
 					R.ain0 = T_PLAY;
 					run_ms(700u);
 					s0 = R.ctl.loop.start_frame;
+					if (fx == 3u) {
+						/* PLAY + Track 1: 1866 on the ladder */
+						R.ain0 = 1866;
+						run_ms(150u);
+						if ((R.fxo.momentary_mask & 0x1u) == 0u) {
+							CHECK(false, "setup: the filter is not held "
+							      "under PLAY");
+						}
+					}
 				}
 				if (R.ctl.loop.length_index != ST_LOOP_LEN_DEFAULT || !C.loop_active) {
 					CHECK(false, "setup: %s, %s: no one-bar loop", mode_name[mode],
@@ -178,7 +190,7 @@ static void case_every_press_length(void)
 			}
 		}
 	}
-	CHECK(combos == 2u * 3u * 29u, "setup: %u combinations ran", combos);
+	CHECK(combos == 7u * 29u, "setup: %u combinations ran", combos);
 	CHECK(lost == 0u, "%u presses did nothing (first at %u ms) -- st68..st70 lost every "
 	      "press that ended between the chord window and the dispatcher's settle", lost,
 	      (unsigned)first_lost);

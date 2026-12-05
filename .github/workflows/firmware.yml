@@ -2920,7 +2920,8 @@ jobs:
                    'FUNCTION + rocker walks the FX' \
                    'changes none of them' \
                    'as a device that never opened it' \
-                   'all 16 combinations of pitch / loop / reverse / FX'; do
+                   'all 16 combinations of pitch / loop / reverse / FX' \
+                   'a momentary loop held with PLAY'; do
             grep -qF "$Q" audit/fx-compose-gate.txt || {
               echo "::error::the FX composition gate no longer runs: $Q"; exit 1; }
           done
@@ -2991,6 +2992,69 @@ jobs:
             cat audit/reverse-compose-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape LOOP RESIZE -- every press once, the loop where it was put, the audio following (st71)
+        # From the st70 hardware session: lengthening a loop sounded like the
+        # loop moving and the original division could not be recovered; and
+        # lengthening with a stem reversed gave a feedback-like sound, then
+        # playback stopped until PLAY.
+        #
+        # FOUND AND HELD HERE: (1) a Volume press that ended between the FX
+        # overlay's 120 ms chord window and the dispatcher's settle after it
+        # resized nothing -- about 130..160 ms with PLAY held, 130..220 ms
+        # with FUNCTION held, in st68, st69 and st70 alike; (2) with the head
+        # past a shortened loop's end and under one period of song left, the
+        # head parked at the end of the song inside the active loop.
+        # NOT FOUND: the feedback-like sound (docs/stem-tape-loop-st71.md).
+        #
+        # REAL: the control pass main.c runs, from raw rail readings, driving
+        # the whole of test_transport_gate.c's machine. Every press length
+        # 80..900 ms in seven loop / FX states; the four divisions and their
+        # clamps; the measured loop span in the rendered positions at four
+        # pitches, momentary and latched; twelve resize sequences with a
+        # reversed stem (every expansion and contraction); the first and last
+        # bar of the song; one stem's storage three times the worst case.
+        # MODELLED: the rails, the streamer, the tape. NOT HERE: the rack.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            -Ifirmware/stemtape_player/tests \
+            firmware/stemtape_player/src/st_stem_stream.c \
+            firmware/stemtape_player/src/st_stem_bufmbox.c \
+            firmware/stemtape_player/src/st_pitch.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_ctl.c \
+            firmware/stemtape_player/src/st_loop.c \
+            firmware/stemtape_player/src/st_ladder.c \
+            firmware/stemtape_player/tests/test_loop_resize_gate.c \
+            -o audit/test_loop_resize_gate -lm
+          ./audit/test_loop_resize_gate | tee audit/loop-resize-gate.txt
+          grep -q 'LOOP RESIZE GATE PASSED' audit/loop-resize-gate.txt
+          for Q in 'every Volume press from 80 ms to 900 ms is exactly one resize' \
+                   'the four divisions, in order, and both ends clamp' \
+                   'latched loop, pitch +0' 'momentary loop, pitch -7' \
+                   'reversed 1500 ms into the lap, pitch +5' \
+                   "a loop in the song's last bar, pitch +5" \
+                   'a loop that starts 0.2 s into the song' \
+                   "one stem's reads three times the worst case"; do
+            grep -qF "$Q" audit/loop-resize-gate.txt || {
+              echo "::error::the loop resize gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_loop_resize_mutations.py \
+            audit/loop-resize-mutations.md | tee audit/loop-resize-mut.txt
+          grep -q 'All 12 mutations compile and turn the gate red' audit/loop-resize-mutations.md
+          {
+            echo '### Stem Tape loop resize (st71)'
+            echo '```text'
+            grep -E '^case|PASSED|FAILED|most render' audit/loop-resize-gate.txt
+            echo '```'
+            cat audit/loop-resize-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape LED COMPOSITION -- each effect's light against the rendered audio (st70)
         # Until st70 the FX overlay drew the whole LED frame while it was
         # open -- the loop chase disappeared (reported from hardware) -- and
@@ -3021,6 +3085,7 @@ jobs:
                    'STUTTER: one flash per retrigger' \
                    'FILTER: the light is the filtered signal' \
                    'DISTORTION: the light is the driven signal' \
+                   'STUTTER at its shortest fragment' \
                    'overlay shut, effects still on' \
                    'asking for the lights changes nothing'; do
             grep -qF "$Q" audit/led-compose-gate.txt || {
@@ -3028,7 +3093,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_led_compose_mutations.py \
             audit/led-compose-mutations.md | tee audit/led-compose-mut.txt
-          grep -q 'All 15 mutations compile and turn a gate red' audit/led-compose-mutations.md
+          grep -q 'All 20 mutations compile and turn a gate red' audit/led-compose-mutations.md
           {
             echo '### Stem Tape LED composition (st70)'
             echo '```text'
