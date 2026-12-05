@@ -172,6 +172,12 @@ typedef struct {
 	 * and `target_stem` as this same pass publishes them: the master
 	 * (GLOBAL) or one stem. */
 	bool          target_ack;
+	/* st75: FX MODE WAS CLOSED ON THIS PASS -- the lights answer that the
+	 * way they answer its opening, on all eight LEDs, whatever the target
+	 * was (st_led_mvp.h). One pass. It is not a target statement, and
+	 * target_ack is not raised with it: nothing about the target, the
+	 * latches or the scope changes when the overlay shuts. */
+	bool          exit_ack;
 
 	/* CONSUMPTION. When true, the named input has been claimed by the
 	 * overlay and no normal-mode handler may act on it this pass. */

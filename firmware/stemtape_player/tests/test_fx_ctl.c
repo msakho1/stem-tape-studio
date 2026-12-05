@@ -34,6 +34,7 @@ typedef struct {
 	st_fx_out_t  out;
 	/* Accumulated across a scenario so a one-pass edge cannot be missed. */
 	int          opens, closes, target_changes, pairings, ambiguous;
+	int exit_acks;          /* st75: closings the lights are to answer */
 	int          vol_minus_fires, vol_plus_fires;
 } drv_t;
 
@@ -70,6 +71,7 @@ static void step(drv_t *d, uint32_t dt_ms)
 	st_fx_ctl_service(&d->s, &d->in, &d->out);
 	if (d->out.opened) d->opens++;
 	if (d->out.closed) d->closes++;
+	if (d->out.exit_ack) d->exit_acks++;
 	if (d->out.target_changed) d->target_changes++;
 	if (d->out.pairing) d->pairings++;
 	if (d->out.ambiguous) d->ambiguous++;
@@ -476,9 +478,18 @@ static void case_entry(void)
 	settle(&d, 60);
 	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO) && d.out.scope == ST_FX_SCOPE_STEM &&
 	      d.out.target_stem == 1u, "echo latched on stem 1");
+	{
+	const int exits0 = d.exit_acks, closes0 = d.closes;
+
+	CHECK(exits0 == closes0, "so far every closing, and nothing else, was an exit "
+	      "(%d of %d)", exits0, closes0);
 	open_overlay(&d);
 	CHECK(!d.out.fx_open && d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO),
 	      "closed, still latched");
+	/* st75: closing is stated, once, and is not a target statement */
+	CHECK(d.exit_acks == exits0 + 1 && d.closes == closes0 + 1 && !d.out.target_ack,
+	      "closing the overlay raised the exit acknowledgement once (%d -> %d)", exits0,
+	      d.exit_acks);
 	acks = 0;
 	d.in.vol_minus_down = true;
 	d.in.vol_plus_down = true;
@@ -494,6 +505,8 @@ static void case_entry(void)
 	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO) && d.out.active_mask == ST_FX_BIT(ST_FX_ECHO),
 	      "the latch is exactly as it was");
 	CHECK(acks == 1, "and the entry is still acknowledged once (%d)", acks);
+	CHECK(d.exit_acks == exits0 + 1, "and opening is not an exit (%d)", d.exit_acks);
+	}
 }
 
 /* st74: THE HOLD'S THREE OUTCOMES. The verdict itself (one pass, at the

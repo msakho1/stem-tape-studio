@@ -122,6 +122,10 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 			if (s->open) {
 				s->open = false;
 				out->closed = true;
+#ifndef ST_FX_CTL_NO_EXIT_ACK
+				/* st75: and say so, as the opening was said */
+				out->exit_ack = true;
+#endif
 				/* Latches and scope are NOT cleared: latched
 				 * effects keep sounding in the rack's last
 				 * scope, and reopening restores them. */

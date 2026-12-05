@@ -1938,13 +1938,15 @@ def main() -> int:
                       r"stem_used\[s_stem_transport\];", blk_code) and
             len(re.findall(r'printk\("STSCR2 ', full_src)) == 1 and
             "printk(" not in blk_code,
-        "st73/st74: THE FX ACKNOWLEDGEMENT is raised by the control pass's "
-        "one-pass verdict and by nothing else, NAMES WHAT THAT SAME PASS PUBLISHES "
-        "AS THE TARGET (the master: all eight LEDs; else that stem), is timed from "
-        "the pass's own clock reading, and is drawn by led_service() from elapsed "
+        "st73/st74/st75: THE FX ACKNOWLEDGEMENT is raised by the control pass's "
+        "one-pass verdicts and by nothing else, NAMES WHAT THAT SAME PASS PUBLISHES "
+        "AS THE TARGET (the master: all eight LEDs; else that stem) -- or, st75, "
+        "that FX MODE WAS LEFT, which is always all eight -- is timed from the "
+        "pass's own clock reading, and is drawn by led_service() from elapsed "
         "time -- no sleep, no ADC read, nothing on the audio thread":
             len(re.findall(r"s_fx_ack_live\s*=\s*true;", full_src)) == 1 and
-            re.search(r"if\s*\(g_stem_fx_out\.target_ack\)\s*\{\s*s_fx_ack_all\s*=\s*"
+            re.search(r"if\s*\(g_stem_fx_out\.target_ack\s*\|\|\s*g_stem_fx_out\.exit_ack\)\s*\{\s*"
+                      r"s_fx_ack_all\s*=\s*g_stem_fx_out\.exit_ack\s*\|\|\s*"
                       r"g_stem_fx_out\.scope\s*==\s*ST_FX_SCOPE_GLOBAL;\s*s_fx_ack_stem\s*=\s*"
                       r"g_stem_fx_out\.target_stem;\s*s_fx_ack_ms0\s*=\s*pi\.now_ms;\s*"
                       r"s_fx_ack_live\s*=\s*true;", main_code) and

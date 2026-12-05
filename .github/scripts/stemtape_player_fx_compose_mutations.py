@@ -223,6 +223,16 @@ MUTATIONS = [
      "\t\t\ts->latch = 0u;\n\t\t}\n", [],
      "CORRUPTED LATCH STATE: sending the rack to another stem silently "
      "switches off the effects that were latched on it."),
+
+    # ---- st75: leaving FX mode is acknowledged -----------------------------
+    ("FC-35 leaving FX mode is not acknowledged (st74)", None,
+     "", "", ["-DST_FX_CTL_NO_EXIT_ACK"],
+     "NO ANSWER ON EXIT: the overlay shuts and the lights say nothing -- the "
+     "st74 behaviour the device was reported with."),
+    ("FC-36 leaving FX mode is flashed on the target's LED, not on all eight", None,
+     "", "", ["-DFCG_EXIT_ACK_ONE_LED"],
+     "WRONG ANSWER ON EXIT: with a stem as the target, leaving flashes that "
+     "stem's one LED -- which reads as a target statement, not as the mode."),
 ]
 
 

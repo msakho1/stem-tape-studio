@@ -2912,6 +2912,7 @@ static struct {
 	uint8_t  prev_latch;
 	/* st74 ("STFX2"): the target, and its acknowledgement */
 	uint16_t ack_entry;           /* overlay openings acknowledged */
+	uint16_t ack_exit;            /* st75: ... and closings */
 	uint16_t ack_master;          /* target statements that named the master */
 	uint16_t ack_stem;            /* ... that named a stem */
 	uint16_t holds;               /* FUNCTION + Track holds committed */
@@ -2948,6 +2949,10 @@ static void stem_fx_diag_note(const st_fx_out_t *fo, const st_ctl_out_t *co,
 		if (age > g_stem_fx_cdiag.hold_max_ms) {
 			g_stem_fx_cdiag.hold_max_ms = age;
 		}
+	}
+	if (fo->exit_ack) {
+		g_stem_fx_cdiag.ack_exit++;
+		g_stem_fx_cdiag.draw_pending = true;
 	}
 	if (fo->target_ack) {
 		if (fo->opened) {
@@ -9274,15 +9279,17 @@ static void controls_diag(void)
 	diag_breathe();
 	/* st74: THE FX TARGET AND ITS ACKNOWLEDGEMENT.
 	 *   ent=      overlay openings acknowledged (each is on the master
-	 *             unless an effect was latched on a stem)
+	 *             unless an effect was latched on a stem), and -- st75 --
+	 *             closings (always all eight LEDs)
 	 *   ackm acks target statements that named the master / a stem
 	 *   hold=     FUNCTION + Track holds committed, the age in ms of the
 	 *             press when the last one committed, and the oldest any
 	 *             was: ST_CTL_FN_HOLD_MS (600) plus at most two passes
 	 *   draw=     ms from a statement to the first LED frame drawn with
 	 *             it: last, worst */
-	printk("STFX2 ent=%u ackm=%u acks=%u hold=%u,%u,%u draw=%u,%u\n",
-	       (unsigned)g_stem_fx_cdiag.ack_entry, (unsigned)g_stem_fx_cdiag.ack_master,
+	printk("STFX2 ent=%u,%u ackm=%u acks=%u hold=%u,%u,%u draw=%u,%u\n",
+	       (unsigned)g_stem_fx_cdiag.ack_entry, (unsigned)g_stem_fx_cdiag.ack_exit,
+	       (unsigned)g_stem_fx_cdiag.ack_master,
 	       (unsigned)g_stem_fx_cdiag.ack_stem, (unsigned)g_stem_fx_cdiag.holds,
 	       (unsigned)g_stem_fx_cdiag.hold_last_ms, (unsigned)g_stem_fx_cdiag.hold_max_ms,
 	       (unsigned)g_stem_fx_cdiag.draw_last_ms, (unsigned)g_stem_fx_cdiag.draw_max_ms);
@@ -11550,11 +11557,18 @@ int main(void)
 			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out,
 					  pi.now_ms - g_stem_ctl.fn_trk_down_ms);
 			stem_scr_diag_note(&g_stem_scr_out, pi.now_ms);
-			if (g_stem_fx_out.target_ack) {
+			if (g_stem_fx_out.target_ack || g_stem_fx_out.exit_ack) {
 				/* st74: what is acknowledged is what this same
 				 * pass publishes as the target, so the flash
-				 * cannot name a place the rack is not. */
-				s_fx_ack_all  = g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
+				 * cannot name a place the rack is not.
+				 * st75: LEAVING FX MODE is answered too, and
+				 * always on all eight -- it is the mode that is
+				 * being stated, not a target. The overlay is
+				 * already shut on this pass, so the frame the
+				 * flash is drawn over, and the one after its
+				 * 280 ms, is ordinary playback's. */
+				s_fx_ack_all  = g_stem_fx_out.exit_ack ||
+						g_stem_fx_out.scope == ST_FX_SCOPE_GLOBAL;
 				s_fx_ack_stem = g_stem_fx_out.target_stem;
 				s_fx_ack_ms0  = pi.now_ms;
 				s_fx_ack_live = true;

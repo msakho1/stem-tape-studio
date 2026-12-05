@@ -169,6 +169,12 @@ typedef struct {
 	int            entry_acks;       /* st74: overlay openings acknowledged */
 	bool           entry_ack_all;    /* ... on the master */
 	uint32_t       ack_pass_ms;      /* st74: when the last statement was made */
+	int            exit_acks;        /* st75: overlay closings acknowledged */
+	/* main.c's capture, as led_service() is given it: s_fx_ack_live,
+	 * s_fx_ack_all, s_fx_ack_stem, s_fx_ack_ms0 */
+	bool           ack_live, ack_all;
+	uint8_t        ack_stem;
+	uint32_t       ack_ms0;
 	bool           ack_btn_down;     /* ... and whether a Track was down then */
 	int            macro_steps[ST_FX_COUNT];
 	uint8_t        solo_seen;    /* any Track bit that reached the mixer */
@@ -247,6 +253,20 @@ static void pass(rig_t *r)
 	if (r->fxo.opened)         r->opens++;
 	if (r->fxo.closed)         r->closes++;
 	if (r->fxo.target_changed) r->target_changes++;
+	/* main.c: the acknowledgement's capture */
+	if (r->fxo.target_ack || r->fxo.exit_ack) {
+#ifdef FCG_EXIT_ACK_ONE_LED   /* mutation: leaving is flashed on the target's LED */
+		r->ack_all  = r->fxo.scope == ST_FX_SCOPE_GLOBAL;
+#else
+		r->ack_all  = r->fxo.exit_ack || r->fxo.scope == ST_FX_SCOPE_GLOBAL;
+#endif
+		r->ack_stem = r->fxo.target_stem;
+		r->ack_ms0  = r->now;
+		r->ack_live = true;
+	}
+	if (r->fxo.exit_ack) {
+		r->exit_acks++;
+	}
 	if (r->fxo.target_ack && r->fxo.opened) {
 		r->entry_acks++;
 		r->entry_ack_all = r->fxo.scope == ST_FX_SCOPE_GLOBAL;
@@ -449,6 +469,36 @@ static void led_frame(const rig_t *r, st_led_frame_t *f)
 	in.fx_momentary = r->fxo.momentary_mask;
 	in.fx_latched   = r->fxo.latch_mask;
 	in.reverse_mask = r->reversed;
+	st_led_mvp_decide(&in, f);
+}
+
+/* st75: ...and with the acknowledgement main.c's led_service() would be
+ * drawing at this moment, if one is still running. */
+static void led_frame_ack(const rig_t *r, st_led_frame_t *f, bool with_ack)
+{
+	st_led_inputs_t in;
+	st_beat_timing_t timing;
+
+	memset(&in, 0, sizeof(in));
+	in.song_selected = true;
+	in.playing       = true;
+	(void)st_beat_timing_init(&timing, (uint32_t)((48000ull * 60u * 256u) / FPB), 0u, 48000u);
+	st_beat_pulse(&timing, r->play, &in.beat);
+	in.loop_state    = r->co.loop_active
+			   ? (r->co.loop_latched ? ST_LED_LOOP_LATCHED
+						 : ST_LED_LOOP_MOMENTARY)
+			   : ST_LED_LOOP_NONE;
+	in.fx_open      = r->fxo.fx_open;
+	in.fx_filter_pos = r->fxo.macro[ST_FX_FILTER];
+	in.fx_momentary = r->fxo.momentary_mask;
+	in.fx_latched   = r->fxo.latch_mask;
+	in.reverse_mask = r->reversed;
+	if (with_ack && r->ack_live && (uint32_t)(r->now - r->ack_ms0) < ST_LED_ACK_TOTAL_MS) {
+		in.fx_ack_on   = true;
+		in.fx_ack_all  = r->ack_all;
+		in.fx_ack_stem = r->ack_stem;
+		in.fx_ack_ms   = r->now - r->ack_ms0;
+	}
 	st_led_mvp_decide(&in, f);
 }
 
@@ -1442,6 +1492,113 @@ static void case_overlay_entry_and_exit_touch_nothing(void)
 }
 
 /*
+ * st75: LEAVING FX MODE IS ANSWERED AS ENTERING IT IS. All eight LEDs, twice,
+ * whatever the target was -- it is the mode that is being stated -- and then
+ * ordinary playback's lights with nothing of the overlay left on them.
+ */
+static void case_exit_is_acknowledged(void)
+{
+	rig_t r;
+	st_led_frame_t led, plain;
+	uint32_t t0, i;
+	unsigned flashes = 0u, on_all = 0u, on_some = 0u, dark_all = 0u;
+	bool was_on = false, differs_after = false;
+	int entry0, target0;
+
+	CASE("leaving FX mode: all eight LEDs flash twice, as on entry, whatever the "
+	     "target was; then the lights are ordinary playback's at once");
+	rig_init(&r);
+	fx_chord(&r);
+	/* name a stem, so that the target is NOT the master when we leave */
+	r.fn = true;
+	run(&r, 40u);
+	r.ain0 = T_3;
+	run(&r, ST_CTL_FN_HOLD_MS + 80u);
+	r.ain0 = T_IDLE;
+	run(&r, 60u);
+	r.fn = false;
+	run(&r, 400u);
+	CHECK(r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_STEM && r.fxo.target_stem == 2u &&
+	      r.exit_acks == 0,
+	      "setup: FX mode open, the target is stem 3 (scope %d stem %u), nothing "
+	      "acknowledged as an exit yet (%d)", (int)r.fxo.scope,
+	      (unsigned)r.fxo.target_stem, r.exit_acks);
+	entry0 = r.entry_acks;
+	target0 = r.target_acks;
+
+	/* the chord, by hand, so the passes after it can be watched */
+	r.ain1 = A_BOTH;
+	run(&r, 160u);
+	r.ain1 = A_IDLE;
+	for (i = 0; i < 40u && r.fxo.fx_open; i++) {
+		pass(&r);
+	}
+	CHECK(!r.fxo.fx_open && r.closes == 1 && r.exit_acks == 1,
+	      "the chord closed the overlay and that was stated once (closes=%d exit "
+	      "acks=%d)", r.closes, r.exit_acks);
+	CHECK(r.ack_live && r.ack_all && r.entry_acks == entry0 && r.target_acks == target0,
+	      "on ALL EIGHT -- not on stem 3's LED -- and as an exit: no entry and no "
+	      "target statement was counted (all=%d entry %d->%d target %d->%d)",
+	      (int)r.ack_all, entry0, r.entry_acks, target0, r.target_acks);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_STEM && r.fxo.target_stem == 2u,
+	      "and leaving moved nothing: the target is still stem 3");
+	t0 = r.ack_ms0;
+	while ((uint32_t)(r.now - t0) < ST_LED_ACK_TOTAL_MS) {
+		unsigned lit = 0u, k;
+
+		led_frame_ack(&r, &led, true);
+		for (k = 0; k < ST_LED_COUNT; k++) {
+			if (led.level[k] == ST_LED_MAX) {
+				lit++;
+			}
+		}
+		if (lit == ST_LED_COUNT) {
+			on_all++;
+			if (!was_on) {
+				flashes++;
+			}
+			was_on = true;
+		} else {
+			unsigned any = 0u;
+
+			for (k = 0; k < ST_LED_COUNT; k++) {
+				any += led.level[k] != 0u;
+			}
+			if (any != 0u) {
+				on_some++;
+			} else {
+				dark_all++;
+			}
+			was_on = false;
+		}
+		pass(&r);
+	}
+	CHECK(flashes == 2u && on_some == 0u && on_all >= 4u && dark_all >= 4u,
+	      "over its %u ms: %u flashes (want 2), each on all eight at full brightness "
+	      "(%u frames), dark between and around them (%u), and no frame with only "
+	      "some of the LEDs lit (%u)", (unsigned)ST_LED_ACK_TOTAL_MS, flashes, on_all,
+	      dark_all, on_some);
+	/* afterwards: exactly what playback draws with no overlay and no ack */
+	for (i = 0; i < 60u; i++) {
+		pass(&r);
+		led_frame_ack(&r, &led, true);
+		led_frame_ack(&r, &plain, false);
+		if (memcmp(&led, &plain, sizeof(led)) != 0) {
+			differs_after = true;
+		}
+	}
+	CHECK(!differs_after && !r.fxo.fx_open,
+	      "after it the frame is ordinary playback's, on the first pass and every one "
+	      "after");
+	/* and entering again is still the entry's statement, not an exit's */
+	run(&r, 300u);
+	fx_chord(&r);
+	CHECK(r.fxo.fx_open && r.entry_acks == entry0 + 1 && r.exit_acks == 1,
+	      "opening again is an entry (entry acks %d, exit acks %d)", r.entry_acks,
+	      r.exit_acks);
+}
+
+/*
  * st71: FX DURING A MOMENTARY LOOP. The hardware finding was exact: FX works
  * in ordinary playback and in a latched loop, and cannot be used while PLAY
  * is holding a momentary one. PLAY is the top of the Track ladder and the
@@ -1898,6 +2055,7 @@ int main(void)
 	case_fx_during_a_momentary_loop();
 	case_loop_chase_through_fx_mode();
 	case_chase_shows_the_division();
+	case_exit_is_acknowledged();
 	case_every_combination();
 
 	printf("\n");
