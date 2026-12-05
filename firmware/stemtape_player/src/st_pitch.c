@@ -129,6 +129,11 @@ uint32_t st_pitch_ratio_q16(const st_pitch_t *p)
 	return k_pitch_q16[idx];
 }
 
+uint32_t st_pitch_ceiling_q16(void)
+{
+	return k_pitch_q16[ST_PITCH_MAX_HALF - ST_PITCH_MIN_HALF];
+}
+
 uint32_t st_pitch_slow_glide(uint32_t cur_q16, bool want_slow, uint32_t frames,
 			      uint32_t sample_rate)
 {

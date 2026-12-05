@@ -219,6 +219,15 @@ st_pitch_action_t st_pitch_tick(st_pitch_t *p, uint32_t now_ms);
 uint32_t st_pitch_ratio_q16(const st_pitch_t *p);
 
 /*
+ * THE FASTEST THE TAPE MAY BE READ, Q16: the rate at ST_PITCH_MAX_HALF, which
+ * this file's header derives from what the eMMC read path sustains. It is a
+ * THROUGHPUT ceiling, so anything else that sets the transport's speed --
+ * st72's master scratch and its scrub -- is bounded by this same number
+ * rather than by one of its own (st_scratch.h).
+ */
+uint32_t st_pitch_ceiling_q16(void);
+
+/*
  * THE PRODUCT: the transport rate the two controls ask for together, which is
  * the whole of "slow layers over the varispeed".
  *
