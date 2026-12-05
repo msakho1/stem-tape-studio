@@ -141,6 +141,7 @@ static uint32_t          JUMP_TO, SEAM_LO, SEAM_HI;
 static uint8_t           TRANSPORT;
 /* st72: master scratch -- main.c's s_scr, s_stem_xdir, s_stem_jump_dir */
 static st_scr_xport_t    SCR;
+static st_xport_gov_t    GOV;
 static int8_t            XDIR;
 static int8_t            JUMP_DIR;
 static st_xport_policy_t POL;
@@ -209,6 +210,14 @@ static struct {
 	uint32_t eof_under_hand;          /* end of song reached under the hand */
 	int64_t  travel_q16;              /* signed tape travelled, Q16 frames  */
 	uint32_t rest_moved;              /* runs that consumed tape at rate 0  */
+	/* st73 */
+	uint32_t scr_governed;            /* blocks the runway lowered a stroke */
+	uint32_t scr_struck;              /* strokes the audio side took up     */
+	uint32_t scr_vpeak[2];            /* largest velocity, [0] fwd [1] back */
+	uint32_t scr_vblocks[2];          /* blocks at a velocity of that sign  */
+	int64_t  scr_travel[2];           /* source frames (Q16) by direction   */
+	uint32_t scr_runway_last;         /* the runway the last block was given */
+	uint32_t fast_runs;               /* runs rendered above 1x             */
 } O;
 
 static bool s_was_silent[NS];
@@ -265,6 +274,7 @@ static void machine_init(uint32_t frames)
 	JUMP_PEND = 0u;
 	TRANSPORT = 0u;
 	st_scr_xport_reset(&SCR);
+	st_xport_gov_reset(&GOV);
 	s_scr_was_on = false;
 	s_scr_engage_pos = 0u;
 	XDIR = 1;
@@ -712,13 +722,41 @@ static void end_of_song(void)
 static void audio_block(void)
 {
 	const uint32_t normal_q16 = st_rs_rate_clamp(C.rate_q16);
-	/* st72: the hand. main.c: st_scr_xport_block(&s_scr, cmd, pitch_q16,
-	 * st_pitch_ceiling_q16(), normal_q16). The gate has no start/stop
-	 * envelope, so the pitch IS the normal rate. */
+	/* st73: the hand. main.c: the runway in the commanded direction, then
+	 * st_scr_xport_block(&s_scr, cmd, normal_q16, runway). */
 	uint32_t rate_q16 = normal_q16;
 	int xdir = 1;
-	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16,
-					       st_pitch_ceiling_q16(), normal_q16);
+	uint32_t scr_edge = 0u;
+	uint32_t scr_runway = UINT32_MAX;
+	/* main.c: the governor watches the edge with no hand on the tape too,
+	 * forward, so a stroke begins knowing how long the fetch has run. */
+#ifdef TG_SCR_GOV_COLD   /* mutation: asked only while a hand commands a direction */
+	const int gov_dir = st_scr_cmd_dir(C.scr_cmd);
+#else
+	const int gov_dir = ((C.scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_cmd_dir(C.scr_cmd) : 1;
+#endif
+	uint32_t scr_cap_gov = ST_SCR_CAP_FREE;
+
+	if (gov_dir != 0) {
+		const bool g_on = C.loop_active && C.lp_hi > C.lp_lo;
+		const uint32_t g_lo = g_on ? C.lp_lo : 0u;
+		const uint32_t g_hi = g_on ? C.lp_hi : 0u;
+
+		scr_runway = st_xport_runway(S, MB, gov_dir, SONG_SECTORS,
+					     pin_lookup, g_on, g_lo,
+					     st_xport_loop_end(g_on, &S[TRANSPORT], g_lo, g_hi),
+					     &scr_edge);
+		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, REFILL);
+	} else {
+		st_xport_gov_reset(&GOV);
+	}
+#ifdef TG_SCR_NO_GOVERNOR
+	const uint32_t scr_cap = ST_SCR_CAP_FREE;
+	(void)scr_cap_gov;
+#else
+	const uint32_t scr_cap = scr_cap_gov;
+#endif
+	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16, scr_cap);
 	int cmd_dir = 1;
 
 	if (scr_on) {
@@ -806,6 +844,21 @@ static void audio_block(void)
 			s_scr_engage_pos = S[TRANSPORT].song_frame;
 		}
 		O.scr_blocks++;
+		O.scr_runway_last = scr_runway;
+		if (SCR.governed) {
+			O.scr_governed++;
+		}
+		if (SCR.struck) {
+			O.scr_struck++;
+		}
+		if (SCR.v_q16 != 0) {
+			const unsigned vi = (SCR.v_q16 < 0) ? 1u : 0u;
+
+			O.scr_vblocks[vi]++;
+			if (rate_q16 > O.scr_vpeak[vi]) {
+				O.scr_vpeak[vi] = rate_q16;
+			}
+		}
 	}
 #ifdef TG_SCR_RELEASE_SEEKS
 	/* mutation: letting go puts the tape back where the hand found it */
@@ -1027,6 +1080,15 @@ static void audio_block(void)
 			O.rest_moved++;
 		}
 		O.travel_q16 += (int64_t)xdir * (int64_t)run_rate * (int64_t)out_n;
+		if (scr_on) {
+			O.scr_travel[(xdir < 0) ? 1 : 0] += (int64_t)run_rate * (int64_t)out_n;
+		}
+		/* Above 1x a run that ends on a sector join can fall one whole
+		 * source frame short of what its rate asked for (st_rs_cursor.h,
+		 * the forced frame; since st57). This is the bound on how many. */
+		if (run_rate > ST_RS_ONE) {
+			O.fast_runs++;
+		}
 		for (sk = 0; sk < NS; sk++) {
 			s_was_silent[sk] = !resident[sk];
 		}

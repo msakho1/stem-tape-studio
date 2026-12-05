@@ -71,6 +71,8 @@ static struct {
 	st_scr_ctl_t   scr;           /* st72: master scratch's gesture */
 	st_scr_out_t   so;
 	int            scr_engages, scr_releases, scr_turns, scr_scrubs, scr_conflicts;
+	/* st73: the input half of the chain, [0] forward [1] backward */
+	int            scr_raw[2], scr_deb[2], scr_strokes[2];
 	int            pitch_clicks;  /* rocker commits that reached the pitch control */
 	int            target_moves;  /* FX target walks */
 	st_ladder_t    fxlad;
@@ -155,6 +157,12 @@ static void control_pass(void)
 	if (R.so.turned)     R.scr_turns++;
 	if (R.so.scrub_edge) R.scr_scrubs++;
 	if (R.so.conflict)   R.scr_conflicts++;
+	if (R.so.raw_fwd_edge)  R.scr_raw[0]++;
+	if (R.so.raw_back_edge) R.scr_raw[1]++;
+	if (R.so.deb_fwd_edge)  R.scr_deb[0]++;
+	if (R.so.deb_back_edge) R.scr_deb[1]++;
+	if (R.so.stroke_fwd)    R.scr_strokes[0]++;
+	if (R.so.stroke_back)   R.scr_strokes[1]++;
 #ifndef SCG_CMD_NOT_PUBLISHED
 	C.scr_cmd = st_scr_cmd(&R.so);
 #endif

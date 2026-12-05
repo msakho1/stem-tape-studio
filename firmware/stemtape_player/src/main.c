@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st72-VOLCAL"
+#define ST_BUILD_TAG "st73-VOLCAL"
 #else
-#define ST_BUILD_TAG "st72"
+#define ST_BUILD_TAG "st73"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2816,12 +2816,15 @@ static st_xport_diag_t    s_xp_diag;
  *                  thing that may accompany a change of it.
  * g_stem_scr_diag  the snapshot ("STSCR"). Audio thread writes, the diag
  *                  print reads; plain words, read after the fact.
+ * s_scr_gov        st73: the storage governor's memory of the edge in front
+ *                  of the heads (st_xport_gov_cap()). Audio-thread-only.
  */
 static atomic_t        g_stem_scr_cmd = ATOMIC_INIT(0);
 static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
+static st_xport_gov_t  s_scr_gov;
 static int8_t          s_stem_xdir = 1;
-static st_scr_diag_t   g_stem_scr_diag;
+static st_scr_diag_t   g_stem_scr_diag = { .runway_min = UINT32_MAX };
 
 /* THE ONE PLACE the carried state is dropped. Five call sites drop it -- a
  * seek, a loop wrap, the wrap backstop, a song reload and a stop -- and each
@@ -3067,6 +3070,11 @@ static struct {
 	uint32_t turns;       /* changes to the opposite direction           */
 	uint32_t scrubs;      /* scratch -> scrub transitions                */
 	uint32_t conflicts;   /* FUNCTION + rocker that could not be a scratch */
+	/* st73, per direction: [0] forward (rocker up), [1] backward. The
+	 * INPUT half of the chain st_scr_diag_t's own note describes. */
+	uint32_t raw[2];      /* raw rail decodes of that direction, FUNCTION down */
+	uint32_t deb[2];      /* debounced readings of it inside a session         */
+	uint32_t strokes[2];  /* strokes commanded to the audio thread             */
 } g_stem_scr_cdiag;
 
 static void stem_scr_diag_note(const st_scr_out_t *so)
@@ -3076,6 +3084,12 @@ static void stem_scr_diag_note(const st_scr_out_t *so)
 	if (so->turned)     g_stem_scr_cdiag.turns++;
 	if (so->scrub_edge) g_stem_scr_cdiag.scrubs++;
 	if (so->conflict)   g_stem_scr_cdiag.conflicts++;
+	if (so->raw_fwd_edge)  g_stem_scr_cdiag.raw[0]++;
+	if (so->raw_back_edge) g_stem_scr_cdiag.raw[1]++;
+	if (so->deb_fwd_edge)  g_stem_scr_cdiag.deb[0]++;
+	if (so->deb_back_edge) g_stem_scr_cdiag.deb[1]++;
+	if (so->stroke_fwd)    g_stem_scr_cdiag.strokes[0]++;
+	if (so->stroke_back)   g_stem_scr_cdiag.strokes[1]++;
 }
 /* WHO A VOLUME-RAIL PRESS BELONGS TO (st_vol_route.h). Control thread only. */
 static st_vol_route_t s_vol_route = {
@@ -3152,6 +3166,7 @@ static void stem_scratch_abort(void)
 			g_stem_stream[s_stem_transport].song_frame;
 	}
 	st_scr_xport_reset(&s_scr);
+	st_xport_gov_reset(&s_scr_gov);
 	atomic_set(&g_stem_scr_pub, 0);
 }
 
@@ -3836,7 +3851,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			     st_inertia_env_q16(&s_stem_inertia)) >> 16));
 
 	/*
-	 * ---- A HAND ON THE TAPE (st72) ----------------------------------
+	 * ---- A HAND ON THE TAPE (st72; the velocity reworked in st73) ----
 	 * With no scratch session st_scr_xport_block() returns false, the
 	 * rate is `normal_q16`, the direction is +1, and nothing below differs
 	 * from a build without it.
@@ -3848,18 +3863,53 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 * tape. st_rs_rate_clamp() is deliberately not applied: it turns 0
 	 * into "the slowest possible forward", which is a tape that creeps.
 	 *
-	 * The scratch speed is the PITCH, not `normal_q16`: the start/stop
-	 * envelope is not a speed the song has. The ceiling is the top of the
-	 * pitch range, which is the storage ceiling (st_pitch.h) -- the same
-	 * constant, so the hand can never ask for a rate the pitch control
-	 * could not.
+	 * st73: THE HAND'S SPEEDS ARE ITS OWN (st_scratch.h) -- a stroke's
+	 * peak, its drag, the scrub -- not the song's. `normal_q16` is only
+	 * where the velocity starts from on engagement and where it returns
+	 * to on release. What storage contributes is ONE number, the cap:
+	 * how fast the tape may move this block without reaching the edge of
+	 * what is in memory before the batch beyond it can have arrived
+	 * (st_xport_runway(), st_xport_gov_cap()).
 	 */
 	uint32_t rate_q16 = normal_q16;
 	int xdir = 1;
-	const bool scr_on = st_scr_xport_block(&s_scr,
-					       (uint32_t)atomic_get(&g_stem_scr_cmd),
-					       pitch_q16, st_pitch_ceiling_q16(),
-					       normal_q16);
+	const uint32_t scr_cmd = (uint32_t)atomic_get(&g_stem_scr_cmd);
+	uint32_t scr_cap = ST_SCR_CAP_FREE;
+	uint32_t scr_runway = UINT32_MAX;
+	/* THE GOVERNOR WATCHES THE EDGE EVEN WITH NO HAND ON THE TAPE, in the
+	 * direction the tape is going -- forward. What it needs to know when a
+	 * stroke begins is how long the batch beyond the runway has ALREADY
+	 * been on request, and during ordinary playback that is most of the
+	 * time: asked afresh on the block the rocker goes down, it would take
+	 * the fetch to be starting only now and hold the first forward stroke
+	 * under the song's own speed for the three blocks the batch has in
+	 * fact nearly finished arriving in. It looks (st_stem_mbox_peek(), the
+	 * pin's lookup) and stores nothing but its own three words; its answer
+	 * is used by st_scr_xport_block() and by nothing else, so with no hand
+	 * it changes nothing. With a hand resting -- no direction commanded --
+	 * there is no edge to wait for and it is reset. */
+	const int gov_dir = ((scr_cmd & ST_SCR_CMD_ON) != 0u) ? st_scr_cmd_dir(scr_cmd) : 1;
+
+	if (gov_dir != 0) {
+		uint32_t scr_edge = 0u;
+		/* The loop window, as the run loop below will read it. */
+		const uint32_t g_lo = (uint32_t)atomic_get(&g_stem_loop_start_fr);
+		const uint32_t g_hi = (uint32_t)atomic_get(&g_stem_loop_end_fr);
+		const bool g_on = atomic_get(&g_stem_loop_active) != 0 && g_hi > g_lo;
+
+		scr_runway = st_xport_runway(g_stem_stream, g_stem_mbox, gov_dir,
+					     ST_STEM_GEOM.sector_count,
+					     stem_loop_pin_lookup, g_on, g_lo,
+					     st_xport_loop_end(g_on,
+						     &g_stem_stream[s_stem_transport],
+						     g_lo, g_hi),
+					     &scr_edge);
+		scr_cap = st_xport_gov_cap(&s_scr_gov, scr_runway, scr_edge, gov_dir,
+					   ST_PL_REFILL_GROUPS);
+	} else {
+		st_xport_gov_reset(&s_scr_gov);
+	}
+	const bool scr_on = st_scr_xport_block(&s_scr, scr_cmd, normal_q16, scr_cap);
 	/* Where the hand is TAKING the tape: the sign of the velocity's target,
 	 * which leads the velocity itself through a turn. Only storage is told
 	 * (st_xport_want_dir()). */
@@ -4174,6 +4224,29 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		g_stem_scr_diag.v_eff_q16 = s_scr.v_q16;
 		if (rate_q16 > g_stem_scr_diag.v_max_q16) {
 			g_stem_scr_diag.v_max_q16 = rate_q16;
+		}
+		/* st73: the velocity half of the chain, per direction. */
+		if (s_scr.v_q16 == 0) {
+			g_stem_scr_diag.rest_blocks++;
+		} else {
+			const unsigned vi = (s_scr.v_q16 < 0) ? 1u : 0u;
+
+			g_stem_scr_diag.vblocks[vi]++;
+			if (rate_q16 > g_stem_scr_diag.vpeak_q16[vi]) {
+				g_stem_scr_diag.vpeak_q16[vi] = rate_q16;
+			}
+		}
+		if (s_scr.struck) {
+			g_stem_scr_diag.strokes[(s_scr.dir < 0) ? 1 : 0]++;
+			if (scr_runway < g_stem_scr_diag.runway_min) {
+				g_stem_scr_diag.runway_min = scr_runway;
+			}
+		}
+		if (s_scr.governed) {
+			g_stem_scr_diag.governed++;
+		}
+		if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
+			g_stem_scr_diag.scrub_blocks++;
 		}
 	} else if ((atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) != 0) {
 		g_stem_scr_diag.releases++;
@@ -4780,6 +4853,14 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					resident, s_stem_rate_frac, s_rs_prev_valid,
 					&s_xp_diag, xdir);
 
+		/* st73: THE RENDER HALF OF THE CHAIN -- the tape the master lane
+		 * actually consumed under the hand, by direction. A direction
+		 * with velocity blocks and nothing here did not move. */
+		if (scr_on) {
+			g_stem_scr_diag.travel[(xdir < 0) ? 1 : 0] +=
+				stem_used[s_stem_transport];
+		}
+
 		/* ---- THE WRAP BACKSTOP ------------------------------------
 		 * The ducked wrap above is the normal path. This catches a
 		 * boundary the duck could not have been armed for (a LENGTH
@@ -4887,7 +4968,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			pub = ST_SCR_PUB_ON;
 			if (rate_q16 != 0u) {
 				pub |= (xdir < 0) ? ST_SCR_PUB_BACK : ST_SCR_PUB_FWD;
-				if (rate_q16 > pitch_q16) {
+				/* st73: the scrub is a COMMAND now, not a speed
+				 * -- a stroke's peak is faster than the scrub. */
+				if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
 					pub |= ST_SCR_PUB_SCRUB;
 				}
 			}
@@ -9025,6 +9108,35 @@ static void controls_diag(void)
 	       (unsigned)g_stem_scr_diag.stalls, (unsigned)g_stem_scr_diag.runs_max,
 	       (unsigned)s_xp_diag.turns, (unsigned)s_xp_diag.back_wraps,
 	       (unsigned)g_stem_scr_diag.edges, (unsigned)g_stem_scr_diag.eof);
+	diag_breathe();
+	/*
+	 * st73: THE CHAIN, PER DIRECTION -- forward first, then backward.
+	 * Read it left to right and stop at the first zero:
+	 *
+	 *   raw=   rail decodes of that rocker direction with FUNCTION down
+	 *   deb=   debounced readings of it inside a session
+	 *   cmd=   strokes the control thread commanded        (INPUT ends here)
+	 *   stk=   strokes the audio thread took up
+	 *   vblk=  audio blocks at a velocity of that sign
+	 *   vpk=   the largest velocity of that sign, Q16     (VELOCITY ends here)
+	 *   trv=   source frames the master lane actually travelled that way
+	 *                                                      (RENDER ends here)
+	 *   rest=  blocks at exactly zero        gov=  blocks storage lowered
+	 *   scrub= blocks under a scrub command  rwmin= least runway (frames)
+	 *                                               at a stroke's first block
+	 */
+	printk("STSCR2 raw=%u,%u deb=%u,%u cmd=%u,%u stk=%u,%u vblk=%u,%u vpk=%u,%u "
+	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u\n",
+	       (unsigned)g_stem_scr_cdiag.raw[0], (unsigned)g_stem_scr_cdiag.raw[1],
+	       (unsigned)g_stem_scr_cdiag.deb[0], (unsigned)g_stem_scr_cdiag.deb[1],
+	       (unsigned)g_stem_scr_cdiag.strokes[0], (unsigned)g_stem_scr_cdiag.strokes[1],
+	       (unsigned)g_stem_scr_diag.strokes[0], (unsigned)g_stem_scr_diag.strokes[1],
+	       (unsigned)g_stem_scr_diag.vblocks[0], (unsigned)g_stem_scr_diag.vblocks[1],
+	       (unsigned)g_stem_scr_diag.vpeak_q16[0], (unsigned)g_stem_scr_diag.vpeak_q16[1],
+	       (unsigned)g_stem_scr_diag.travel[0], (unsigned)g_stem_scr_diag.travel[1],
+	       (unsigned)g_stem_scr_diag.rest_blocks, (unsigned)g_stem_scr_diag.governed,
+	       (unsigned)g_stem_scr_diag.scrub_blocks,
+	       (unsigned)g_stem_scr_diag.runway_min);
 	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],

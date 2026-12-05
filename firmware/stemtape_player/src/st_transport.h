@@ -149,6 +149,7 @@
 #define STEMTAPE_PLAYER_TRANSPORT_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "st_resample.h"
@@ -257,15 +258,15 @@ ST_XPORT_INLINE uint32_t st_xport_back_req(uint32_t lp_hi, uint32_t refill)
  * It is safe exactly when the tape cannot leave the batch it is in before it
  * stops: the request gives up the neighbour on the side it is still coasting
  * towards. ST_XPORT_TURN_GUARD is the most tape a deceleration can cover --
- * from the storage ceiling (1.1554x) at st_scratch.h's slew of half the
- * nominal speed per block that is 0.655 + 0.155 of a block, 208 frames --
- * rounded up to one block. Nearer the edge than that, the request simply
- * follows the direction of travel, as it always did.
+ * from a stroke's peak (2x) at st_scratch.h's slew of the nominal speed per
+ * block that is one block at 1x, 256 frames, and then it is standing --
+ * taken as a block and a half. Nearer the edge than that, the request
+ * simply follows the direction of travel, as it always did.
  *
  * A hint about WHAT TO FETCH, and nothing else: it never moves a head and
  * nothing reads it but st_xport_want().
  */
-#define ST_XPORT_TURN_GUARD 256u
+#define ST_XPORT_TURN_GUARD 384u
 
 ST_XPORT_INLINE int st_xport_want_dir(const st_stream_t *tr, int xdir, int cmd_dir,
 				       uint32_t refill)
@@ -297,6 +298,228 @@ ST_XPORT_INLINE int st_xport_want_dir(const st_stream_t *tr, int xdir, int cmd_d
 	}
 	return (room >= ST_XPORT_TURN_GUARD) ? cmd_dir : xdir;
 }
+
+/*
+ * THE RUNWAY (st73): how much tape is in memory in front of the heads.
+ *
+ * The contiguous resident frames from each head in its own direction of
+ * travel -- `dir` for an ordinary stem, backward for a reversed one, which
+ * keeps its direction under the hand -- and the LEAST of them. One number
+ * for the whole tape: no stem's residency can let the tape go faster, or
+ * make it go slower, than another's. *edge is where that least runway ends,
+ * as an absolute frame of the stem that set it: the name of the boundary,
+ * so the governor below can tell "the same edge, one block later" from "a
+ * new edge".
+ *
+ * It looks; it does not touch. st_stem_mbox_peek() is one atomic load per
+ * sector, at most ST_STEM_MBOX_SLOTS per stem, and acquires nothing. The
+ * answer is advisory -- a slot can be claimed after it is counted -- and that
+ * is all it needs to be: it sets a speed, and what may actually be READ is
+ * still decided, run by run, by st_xport_adopt() and st_xport_bounds().
+ *
+ * `pinned` is the loop pin's own lookup (main.c: stem_loop_pin_lookup()): a
+ * sector the pin holds is in memory as surely as one the ring holds.
+ */
+typedef bool (*st_xport_pin_fn)(uint32_t sector, uint32_t *idx);
+
+ST_XPORT_INLINE bool st_xport_runway_has(const st_stem_mbox_t *mb, st_xport_pin_fn pinned,
+					  uint32_t sector)
+{
+	uint32_t idx;
+
+	return st_stem_mbox_peek(mb, sector) || (pinned != NULL && pinned(sector, &idx));
+}
+
+/* Contiguous resident frames from `pos` (inclusive) in direction `d`.
+ * `ready` is the sector the head itself has adopted, or ST_STREAM_NO_SECTOR
+ * when `pos` is not where a head stands. */
+ST_XPORT_INLINE uint32_t st_xport_runway_from(const st_stem_mbox_t *mb,
+					       st_xport_pin_fn pinned, uint32_t pos, int d,
+					       uint32_t sector_count, uint32_t ready)
+{
+	const uint32_t sec = pos / ST11_FRAMES_PER_SECTOR;
+	const uint32_t fis = pos - sec * ST11_FRAMES_PER_SECTOR;
+	uint32_t run, n;
+
+	if (sec >= sector_count || !(ready == sec || st_xport_runway_has(mb, pinned, sec))) {
+		return 0u;
+	}
+	run = (d < 0) ? (fis + 1u) : (ST11_FRAMES_PER_SECTOR - fis);
+	for (n = 1u; n < ST_STEM_MBOX_SLOTS; n++) {
+		uint32_t nx;
+
+		if (d < 0) {
+			if (sec < n) {
+				break;
+			}
+			nx = sec - n;
+		} else {
+			nx = sec + n;
+			if (nx >= sector_count) {
+				break;
+			}
+		}
+		if (!st_xport_runway_has(mb, pinned, nx)) {
+			break;
+		}
+		run += ST11_FRAMES_PER_SECTOR;
+	}
+	return run;
+}
+
+ST_XPORT_INLINE uint32_t st_xport_runway(const st_stream_t *s, const st_stem_mbox_t *mb,
+					  int dir, uint32_t sector_count,
+					  st_xport_pin_fn pinned, bool lp_on, uint32_t lp_lo,
+					  uint32_t lp_end, uint32_t *edge)
+{
+	uint32_t least = UINT32_MAX;
+	uint32_t k;
+
+	*edge = UINT32_MAX;
+	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		const st_stream_t *st = &s[k];
+		const int d = st_xport_ordinary(st) ? dir : -1;
+		const uint32_t pos = st->song_frame;
+		uint32_t run, e;
+
+		if (st->state != ST_STREAM_PLAYING && st->state != ST_STREAM_UNDERRUN) {
+			continue;       /* parked or stopped: it is reading nothing */
+		}
+		if (d == 0) {
+			continue;
+		}
+		run = st_xport_runway_from(&mb[k], pinned, pos, d, sector_count,
+					   st->ready_sector);
+		e = (d < 0) ? (pos - run) : (pos + run);
+		/* INSIDE A LOOP THE TAPE IS A RING. Memory that reaches the
+		 * boundary the head is travelling towards carries on from the
+		 * frame the wrap lands on -- the loop's last frame going
+		 * backward, its first going forward -- not from the tape on
+		 * the far side of the boundary, which the head will never
+		 * read. Without this a hand in a loop would be slowed into
+		 * every wrap as if it were the edge of memory. */
+		if (lp_on && lp_end > lp_lo && pos >= lp_lo && pos < lp_end) {
+			const uint32_t dist = (d < 0) ? (pos - lp_lo + 1u) : (lp_end - pos);
+
+			if (run >= dist) {
+				const uint32_t to = (d < 0) ? (lp_end - 1u) : lp_lo;
+				const uint32_t more =
+					st_xport_runway_from(&mb[k], pinned, to, d, sector_count,
+							     ST_STREAM_NO_SECTOR);
+
+				run = dist + more;
+				e = (d < 0) ? (to - more) : (to + more);
+			}
+		}
+		if (run < least) {
+			least = run;
+			*edge = e;
+		}
+	}
+	return least;
+}
+
+/*
+ * THE GOVERNOR (st73): how fast a hand may move the tape this block.
+ *
+ * ONE RULE: the tape may not reach the end of what is in memory before the
+ * batch beyond it can have arrived.
+ *
+ *     speed <= runway / (256 * time still needed)
+ *
+ * `time still needed` starts at ST_XPORT_GOV_FETCH_Q8 -- 3.5 audio blocks,
+ * what a batch for four stems takes (4 x 3657 us measured-and-scaled read
+ * cost = 14.6 ms = 2.74 blocks, 3.4 in the gates' storage model) -- and
+ * falls by one for every block the SAME edge has been the one in front of
+ * the heads with a batch or less of runway left, which is when
+ * st_xport_want() has the batch beyond it on request. It never falls below
+ * ST_XPORT_GOV_MIN_Q8 (1.5 blocks), so the tape may use at most two thirds
+ * of what is left in any one block: it slows into the edge of memory and
+ * does not run off it.
+ *
+ * What that does, in the three situations there are:
+ *
+ *   TAPE IN HAND   a stroke that stays inside the ring -- the batch under
+ *                  the head and its neighbour, up to 3060 frames -- reads
+ *                  nothing and is not limited by storage at all. 1792 frames
+ *                  of runway is the full 2x of a stroke's peak.
+ *   KEEPING UP     moving steadily into new tape, the batch ahead goes on
+ *                  request as the head enters the one before it: 1530 frames
+ *                  and 3.5 blocks is 1.71x, and the allowance RISES from
+ *                  there as the fetch ages. The sustained scrub (1.5x,
+ *                  st_scratch.h) runs under it untouched for as long as
+ *                  storage really does deliver a batch in 3.5 blocks.
+ *   A TURN         the hand reverses 200 frames from a batch that has just
+ *                  been given up. Nothing can make that batch arrive sooner
+ *                  than it will; st72 ran into the edge and stalled -- a
+ *                  hard gap. Now the tape EASES back towards it -- 200
+ *                  frames over 3.5 blocks is 0.22x -- and is thrown as the
+ *                  batch lands. A record's turning point is slow anyway.
+ *
+ * It is one number for the whole tape (the least runway), a pure function of
+ * that number and the age of its edge, and it only ever LOWERS a speed the
+ * hand asked for. It is not the transport's safety: a run that is not
+ * resident is still not rendered (st_xport_bounds(), st_xport_policy()),
+ * governor or no governor. It makes that rare, and audible as a slowing
+ * rather than as a hole.
+ *
+ * The song's own edges are edges like any other, so the tape eases into the
+ * first and last frame as well.
+ */
+#define ST_XPORT_GOV_FETCH_Q8 896u    /* 3.5 blocks */
+#define ST_XPORT_GOV_MIN_Q8   384u    /* 1.5 blocks */
+#define ST_XPORT_GOV_FREE     UINT32_MAX
+
+typedef struct {
+	uint32_t edge;     /* the boundary in front of the heads, last block */
+	int8_t   dir;
+	uint8_t  age;      /* blocks it has been on request */
+} st_xport_gov_t;
+
+ST_XPORT_INLINE void st_xport_gov_reset(st_xport_gov_t *g)
+{
+	g->edge = UINT32_MAX;
+	g->dir  = 0;
+	g->age  = 0u;
+}
+
+/* The fastest the tape may move this block, Q16 of nominal, or
+ * ST_XPORT_GOV_FREE. `dir` is where the hand is taking the tape. */
+ST_XPORT_INLINE uint32_t st_xport_gov_cap(st_xport_gov_t *g, uint32_t runway,
+					   uint32_t edge, int dir, uint32_t refill)
+{
+	const uint32_t batch = ST11_FRAMES_PER_SECTOR * refill;
+	uint32_t need;
+	uint32_t cap;
+
+	if (dir == 0 || runway == UINT32_MAX) {
+		st_xport_gov_reset(g);
+		return ST_XPORT_GOV_FREE;
+	}
+	if (dir != (int)g->dir || edge != g->edge) {
+		g->dir  = (int8_t)dir;
+		g->edge = edge;
+		g->age  = 0u;
+	} else if (runway <= batch && g->age < 255u) {
+		g->age++;
+	}
+	need = ST_XPORT_GOV_FETCH_Q8;
+	if ((uint32_t)g->age * 256u + ST_XPORT_GOV_MIN_Q8 >= need) {
+		need = ST_XPORT_GOV_MIN_Q8;
+	} else {
+		need -= (uint32_t)g->age * 256u;
+	}
+	/* frames / (256 frames a block * blocks), Q16; the 256 is the Q8. A
+	 * runway is at most two rings long (a loop's far side), far inside 16
+	 * bits -- clamped so that it is, and the divide is the core's own
+	 * 32-bit one rather than a library call on the audio thread. */
+	if (runway > 0xFFFFu) {
+		runway = 0xFFFFu;
+	}
+	cap = (runway << 16) / need;
+	return cap;
+}
+
 
 /* The loop boundary the transport is heading for. Past loop_end (a loop
  * engaged or shortened behind the head) it is the next whole period, so

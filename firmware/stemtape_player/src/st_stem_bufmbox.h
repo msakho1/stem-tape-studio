@@ -367,6 +367,23 @@ void st_stem_mbox_publish_ready(st_stem_mbox_t *mb, uint32_t sector_index, uint3
 bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32_t *out_slot);
 
 /*
+ * st73: IS `sector` IN THE RING RIGHT NOW? One load, no store: it acquires
+ * nothing, holds nothing and changes nothing the producer can see.
+ *
+ * ADVISORY ONLY. The answer can be stale by the time it is used -- the
+ * producer may claim the slot on the next instruction -- so nothing may be
+ * READ on the strength of it. Reading still goes through
+ * st_stem_mbox_try_acquire(), every time. It exists so the transport can
+ * measure how much tape lies in memory in front of a head
+ * (st_xport_runway()) when deciding how fast a scratch stroke may go.
+ */
+static inline bool st_stem_mbox_peek(const st_stem_mbox_t *mb, uint32_t sector)
+{
+	return st_atomic_get(&mb->slot_sector[st_stem_mbox_slot_of(sector)]) ==
+	       (int32_t)sector;
+}
+
+/*
  * Publishes "I am not reading any buffer right now" (held_sector becomes
  * ST_STEM_MBOX_NO_SECTOR), freeing every slot for the producer.
  *
