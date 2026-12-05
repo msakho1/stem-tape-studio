@@ -542,7 +542,43 @@ Two things the mutation run taught me, both fixed before this build:
 
 ### Build identity
 
-*(filled in from the CI run — see §14)*
+From CI run `47480829211` (all four jobs green: `build`, `stemtape-m0`,
+`stemtape-player` — 85 steps — and `release-report`). These are the image's
+own figures, not estimates.
+
+| | st72 | st71 | Δ |
+|---|---|---|---|
+| Tag | `st72` | `st71` | |
+| Commit | `ec50d5786bcd0492a3515e91c41e9c139ddd9131` | `d034401` | |
+| Binary | **133,444 B** | 129,196 B | +4,248 |
+| SHA-256 | `35f8618d49567757c5dac852bb327ab4d2487c71aebebcb113085187afef6275` | `f24886bd…8de3` | |
+| RAM used | 224,606 B | 224,478 B | +128 |
+| RAM free | **37,538 B** | 37,666 B | −128 |
+| Margin above the 32,768 B floor | **4,770 B** | 4,898 B | −128 |
+| `stem_audio_block` stack frame | 380 B | 332 B | +48 |
+| `stem_render_run` stack frame | 228 B | 228 B | 0 |
+| `st_fx_process_block` stack frame | 100 B | 100 B | 0 |
+| FX cost, all four / worst block (cycles per frame) | 242.2 / 541.8 | 242.2 / 541.8 | 0 |
+
+The RAM floor holds. No buffer was added: the 128 bytes are the gesture
+state, the velocity, and the counters behind `STSCR`.
+
+The audio thread's stack is 3,072 bytes and its high-water mark has never
+been measured on the device (the RAM inventory says so). The audio block's
+frame grew by 48 bytes. The diagnostic print already reports unused audio
+stack; please include that line with the others. **[hardware]**
+
+The commits, in order:
+
+| Commit | |
+|---|---|
+| `3b6871f` | docs: st71 recorded as the hardware-validated baseline |
+| `c306ccb` | the shared resampler cursor accepts one direction, either direction |
+| `1935049` | stream primitives: `retreat_position` (clamping) and `nudge` |
+| `54fc525` | the pitch ceiling as an accessor |
+| `5984a2e` | the LED scratch layer |
+| `0cd063f` | **master scratch**: the velocity, the transport, `main.c`, the FX target |
+| `ec50d57` | the scratch gate, its 35 mutations, the CI step — **the st72 image** |
 
 ---
 
@@ -649,4 +685,4 @@ lines. `sep=0`, `eof=0`, `XPORT rep=0,0,0` are the structural results;
 | st69 | `3f00538` | FX rack |
 | st70 | `0731bad` | control composition |
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
-| st72 | *(§12)* | master scratch — awaiting hardware |
+| st72 | `ec50d57` | master scratch — awaiting hardware |
