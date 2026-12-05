@@ -12,7 +12,8 @@
  * ONE RACK. NOT FIVE.
  * ======================================================================
  * There is exactly one DSP rack. STEM scope inserts it on one selected stem;
- * GLOBAL scope inserts it over the complete audible mix. Walking the target
+ * GLOBAL scope inserts it over the complete audible mix (the MASTER, which is
+ * where FX mode opens, st74). Walking the target
  * MOVES that rack -- the stem it leaves returns to dry, and no second rack is
  * created. Latch state belongs to the rack and follows it.
  *
@@ -134,10 +135,11 @@ typedef struct {
 	 * one detector can know which (st_ctl.h, fn_tap). */
 	uint8_t  fn_tap_mask;
 	/* st72. THE DISPATCHER'S VERDICT ON A FUNCTION + TRACK HOLD: bit k set
-	 * on the one pass a FUNCTION-held press of Track (k+1) that lasted
-	 * ST_CTL_FN_HOLD_MS was released (st_ctl.h, fn_hold). In STEM scope
-	 * that stem becomes the FX target -- the route to target selection
-	 * that is still there while a loop owns FUNCTION + Volume.
+	 * on the one pass a FUNCTION-held press of Track (k+1) reached
+	 * ST_CTL_FN_HOLD_MS, still down (st74; st_ctl.h, fn_hold). That stem
+	 * becomes the FX target -- or, if it already is, the target goes back
+	 * to the master. The route to target selection that is still there
+	 * while a loop owns FUNCTION + Volume.
 	 *
 	 * It replaces st70's FUNCTION + rocker walk: FUNCTION + rocker is the
 	 * hand on the tape now (st_scratch.h), and the overlay no longer reads
@@ -160,11 +162,15 @@ typedef struct {
 	bool          opened;
 	bool          closed;
 	bool          target_changed;
-	/* st73: a FUNCTION + Track HOLD committed a target on this pass --
-	 * whether or not it is a different stem from the one before. One pass,
-	 * once per hold (the verdict arrives on the button's release). Never
-	 * set by a latch tap, a reverse, or the FUNCTION + Volume walk: it is
-	 * what the lights acknowledge. */
+	/* st73/st74: THE TARGET WAS STATED ON THIS PASS -- the lights
+	 * acknowledge it (st_led_mvp.h). One pass. Raised
+	 *   - when FX mode opens (st74): the target it opened on;
+	 *   - when a FUNCTION + Track HOLD commits, which is at its threshold
+	 *     with the button still down (st74; st73 raised it on the release);
+	 *   - when a FUNCTION + Volume press walks the target (st74).
+	 * Never by a latch tap or a reverse. What is acknowledged is `scope`
+	 * and `target_stem` as this same pass publishes them: the master
+	 * (GLOBAL) or one stem. */
 	bool          target_ack;
 
 	/* CONSUMPTION. When true, the named input has been claimed by the

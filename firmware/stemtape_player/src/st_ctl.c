@@ -102,6 +102,8 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 		c->trk_prev       = 0u;
 		c->rev_tap_trk    = -1;
 		c->rev_fn_held    = false;
+		c->fn_hold_done   = false;
+		c->fn_hold_was    = false;
 		st_loop_reset_gesture_edges(&c->loop);
 		publish_levels(c, out);
 		out->track_mask = 0u;
@@ -155,6 +157,42 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 			c->rev_fn_held = false;
 		}
 
+		/* st74: THE HOLD IS DECIDED AT ITS THRESHOLD, WITH THE BUTTON
+		 * STILL DOWN. st72 and st73 decided it on the release -- so the
+		 * target changed, and the lights answered, only after the player
+		 * had let go, having held for some unknown time past 600 ms with
+		 * nothing to say the press had been taken (the st73 hardware
+		 * report). The verdict is issued on the first pass the press is
+		 * ST_CTL_FN_HOLD_MS old: one Track, FUNCTION down for all of it,
+		 * FX mode.
+		 *
+		 * ONCE PER HOLD. fn_hold_done is set here and cleared only when
+		 * every Track button is up, so nothing a player can do without
+		 * letting go -- holding on for ten seconds, rolling a second
+		 * finger across another Track and off again -- commits twice.
+		 * And the release of a press that has been a hold is NOTHING:
+		 * not a tap, not half of a reverse (below). */
+		c->fn_hold_was = c->fn_hold_done;
+		if (trk == 0u) {
+			c->fn_hold_done = false;
+		} else if (!c->fn_hold_done && c->rev_fn_held && in->function_down &&
+			   in->fn_tap_resolves_on_release &&
+			   (trk & (uint8_t)(trk - 1u)) == 0u &&
+			   (uint32_t)(in->now_ms - c->fn_trk_down_ms) >= ST_CTL_FN_HOLD_MS) {
+			uint8_t k = 0u;
+
+			while (((trk >> k) & 1u) == 0u) {
+				k++;
+			}
+#ifdef ST_CTL_HOLD_ON_RELEASE            /* st73's timing; mutation testing only */
+			(void)k;
+#else
+			out->fn_hold       = true;
+			out->fn_hold_track = k;
+#endif
+			c->fn_hold_done    = true;
+		}
+
 		/* st70: A TRACK PRESSED UNDER FUNCTION IS A GESTURE, NOT A SOLO.
 		 * Until st70 each tap of a reverse double-tap also soloed its
 		 * stem for as long as the button was down -- the other three
@@ -178,18 +216,31 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 				while (((up_edges >> k) & 1u) == 0u) {
 					k++;
 				}
-				if (in->fn_tap_resolves_on_release &&
-				    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=
-				    ST_CTL_FN_HOLD_MS) {
+				if (c->fn_hold_was ||
+				    (in->fn_tap_resolves_on_release &&
+				     (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=
+				     ST_CTL_FN_HOLD_MS)) {
 					/* st72: A HOLD, NOT A TAP -- FX mode only.
-					 * It names this stem as the FX target and
+					 * It named this stem as the FX target and
 					 * is nothing else: no latch, and not the
 					 * first or second half of a reverse. A
 					 * first tap already pending from an
 					 * EARLIER press is left exactly as it is;
-					 * it resolves on its own clock. */
-					out->fn_hold       = true;
-					out->fn_hold_track = k;
+					 * it resolves on its own clock.
+					 *
+					 * st74: and the naming has ALREADY
+					 * HAPPENED, at the threshold, above. The
+					 * release reports nothing at all. (The
+					 * elapsed test is kept beside the flag:
+					 * a press this long is not a tap even if
+					 * the verdict was withheld -- a second
+					 * Track under it, say.) */
+#ifdef ST_CTL_HOLD_ON_RELEASE            /* st73's timing; mutation testing only */
+					if (c->fn_hold_was) {
+						out->fn_hold       = true;
+						out->fn_hold_track = k;
+					}
+#endif
 				} else
 				if (c->rev_tap_trk == (int8_t)k &&
 				    (in->now_ms - c->rev_tap_ms) <= ST_CTL_REVERSE_DBLTAP_MS) {

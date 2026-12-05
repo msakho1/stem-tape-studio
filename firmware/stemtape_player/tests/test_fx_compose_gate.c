@@ -162,8 +162,14 @@ typedef struct {
 					   * stem song: no storage, no audio) */
 	int            pitch_up, pitch_down;
 	int            opens, closes, target_changes;
-	int            target_acks;      /* st73: committed FUNCTION + Track holds */
-	int            target_ack_stem;  /* ... and the stem the last one named */
+	int            target_acks;      /* st73/st74: target statements acknowledged
+					  * -- holds and walks, NOT the entry */
+	int            target_ack_stem;  /* ... the stem the last one named */
+	bool           target_ack_all;   /* ... or that it named the master */
+	int            entry_acks;       /* st74: overlay openings acknowledged */
+	bool           entry_ack_all;    /* ... on the master */
+	uint32_t       ack_pass_ms;      /* st74: when the last statement was made */
+	bool           ack_btn_down;     /* ... and whether a Track was down then */
 	int            macro_steps[ST_FX_COUNT];
 	uint8_t        solo_seen;    /* any Track bit that reached the mixer */
 	/* per-pass observation hooks */
@@ -241,9 +247,15 @@ static void pass(rig_t *r)
 	if (r->fxo.opened)         r->opens++;
 	if (r->fxo.closed)         r->closes++;
 	if (r->fxo.target_changed) r->target_changes++;
-	if (r->fxo.target_ack) {
+	if (r->fxo.target_ack && r->fxo.opened) {
+		r->entry_acks++;
+		r->entry_ack_all = r->fxo.scope == ST_FX_SCOPE_GLOBAL;
+	} else if (r->fxo.target_ack) {
 		r->target_acks++;
 		r->target_ack_stem = (int)r->fxo.target_stem;
+		r->target_ack_all  = r->fxo.scope == ST_FX_SCOPE_GLOBAL;
+		r->ack_pass_ms     = r->now;
+		r->ack_btn_down    = st_ladder_mask(&r->fxlad) != 0u;
 	}
 	for (e = 0; e < ST_FX_COUNT; e++) {
 		if ((r->fxo.macro_stepped & ST_FX_BIT(e)) != 0u) {
@@ -433,8 +445,7 @@ static void led_frame(const rig_t *r, st_led_frame_t *f)
 						 : ST_LED_LOOP_MOMENTARY)
 			   : ST_LED_LOOP_NONE;
 	in.fx_open      = r->fxo.fx_open;
-	in.fx_global    = r->fxo.scope == ST_FX_SCOPE_GLOBAL;
-	in.fx_target    = r->fxo.target_stem;
+	in.fx_filter_pos = r->fxo.macro[ST_FX_FILTER];
 	in.fx_momentary = r->fxo.momentary_mask;
 	in.fx_latched   = r->fxo.latch_mask;
 	in.reverse_mask = r->reversed;
@@ -470,8 +481,10 @@ static void case_engage_inside_a_latched_loop(void)
 	led_frame(&r, &led);
 	CHECK(led.level[ST_LED_TRACK_FIRST + ST_FX_FILTER] >= ST_LED_FX_FLOOR,
 	      "its Track LED is lit");
-	CHECK(led.level[ST_LED_SIDE_FIRST + r.fxo.target_stem] == ST_LED_MAX,
-	      "and the targeted stem's side LED");
+	CHECK(led.level[ST_LED_S1] == ST_LED_MAX && led.level[ST_LED_S2] == 0u &&
+	      led.level[ST_LED_S3] == 0u,
+	      "and the side row is still the song's: the latched loop's marker on S1, "
+	      "nothing of the overlay's (st74)");
 	{
 		/* st70: the loop is still running, so its chase is still drawn.
 		 * Every other Track LED is either dark (its effect is off) or
@@ -586,12 +599,13 @@ static void case_target_walk_without_a_loop(void)
 	vol_tap(&r, A_VUP, 300u);
 	r.fn = false;
 	run(&r, 200u);
-	CHECK(r.target_changes == 2 && r.fxo.target_stem == 2u,
-	      "two presses, two stems (changes=%d target=%u)", r.target_changes,
-	      (unsigned)r.fxo.target_stem);
-	CHECK(r.target_acks == 0,
-	      "the Volume walk is not the hold gesture and raises no acknowledgement "
-	      "(acks=%d)", r.target_acks);
+	CHECK(r.target_changes == 2 && r.fxo.scope == ST_FX_SCOPE_STEM &&
+	      r.fxo.target_stem == 1u,
+	      "two presses from the master: stem 1, then stem 2 (changes=%d target=%u)",
+	      r.target_changes, (unsigned)r.fxo.target_stem);
+	CHECK(r.target_acks == 2 && r.target_ack_stem == 1 && !r.target_ack_all,
+	      "and each step of the walk is acknowledged -- it is the only place the "
+	      "target is shown (acks=%d)", r.target_acks);
 	CHECK(r.resizes == 0 && r.master_events == 0,
 	      "no resize, no master step (%d, %d)", r.resizes, r.master_events);
 	CHECK(r.macro_steps[ST_FX_FILTER] == 0 &&
@@ -700,7 +714,7 @@ static void case_global_entry_under_a_latched_loop(void)
 {
 	rig_t r;
 
-	CASE("FUNCTION + the Volume chord with a loop latched: GLOBAL scope, loop "
+	CASE("FUNCTION + the Volume chord with a loop latched: on the master, loop "
 	     "untouched");
 	rig_init(&r);
 	latch_loop(&r);
@@ -910,8 +924,11 @@ static void case_fx_without_a_loop(void)
 	     "and every effect engages, releases and latches");
 	rig_init(&r);
 	fx_chord(&r);
-	CHECK(r.opens == 1 && r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_STEM,
-	      "the chord alone opens the overlay, STEM scope (opens=%d)", r.opens);
+	CHECK(r.opens == 1 && r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_GLOBAL,
+	      "the chord alone opens the overlay, on the master (opens=%d)", r.opens);
+	CHECK(r.entry_acks == 1 && r.entry_ack_all && r.target_acks == 0,
+	      "and that is acknowledged once, as the master (entry acks=%d)", r.entry_acks);
+	CHECK(r.fxo.active_mask == 0u, "and engages nothing");
 	for (k = 0; k < 4u; k++) {
 		r.ain0 = T_BTN[k];
 		run(&r, 120u);
@@ -1153,63 +1170,130 @@ static void case_target_walk_in_a_loop(void)
 	rig_init(&r);
 	latch_loop(&r);
 	fx_chord(&r);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.entry_acks == 1 && r.entry_ack_all,
+	      "the overlay opens on the master, acknowledged once (entry acks=%d)",
+	      r.entry_acks);
 	latch_gesture(&r, ST_FX_FILTER);        /* an effect running throughout */
 	r.watch = ST_FX_BIT(ST_FX_FILTER);
 	r.watch_dropouts = 0;
 	idx0 = r.ctl.loop.length_index;
 	latch0 = r.fxo.latch_mask;
 
+	/* st74: THE HOLD COMMITS WHILE THE BUTTON IS STILL DOWN. */
+	{
+		uint32_t t0;
+
+		r.fn = true;
+		run(&r, 80u);
+		r.ain0 = T_BTN[2];
+		t0 = r.now;
+		run(&r, ST_CTL_FN_HOLD_MS - 80u);
+		CHECK(r.target_changes == 0 && r.target_acks == 0,
+		      "FUNCTION + Track 3, %u ms in: nothing yet (changes=%d)",
+		      ST_CTL_FN_HOLD_MS - 80u, r.target_changes);
+		run(&r, 200u);
+		CHECK(r.target_changes == 1 && r.fxo.scope == ST_FX_SCOPE_STEM &&
+		      r.fxo.target_stem == 2u,
+		      "%u ms in, the button STILL DOWN: the target is stem 3 (changes=%d "
+		      "target=%u)", ST_CTL_FN_HOLD_MS + 120u, r.target_changes,
+		      (unsigned)r.fxo.target_stem);
+		CHECK(r.target_acks == 1 && r.target_ack_stem == 2 && !r.target_ack_all &&
+		      r.ack_btn_down,
+		      "and it was acknowledged then, with the button down, for stem %d "
+		      "(acks=%d)", r.target_ack_stem + 1, r.target_acks);
+		/* the settled press is the ladder's debounce after the edge;
+		 * the commit is the threshold after that, to within two passes
+		 * and the pass the verdict takes to reach the overlay */
+		CHECK(r.ack_pass_ms - t0 >= ST_CTL_FN_HOLD_MS &&
+		      r.ack_pass_ms - t0 <= ST_CTL_FN_HOLD_MS + 80u,
+		      "the commit came %u ms after the button went down (threshold %u)",
+		      (unsigned)(r.ack_pass_ms - t0), ST_CTL_FN_HOLD_MS);
+		/* held on, for seconds: once per hold */
+		run(&r, 3000u);
+		CHECK(r.target_changes == 1 && r.target_acks == 1,
+		      "three more seconds of holding commit nothing more (changes=%d "
+		      "acks=%d)", r.target_changes, r.target_acks);
+		/* and the release is nothing at all */
+		r.ain0 = T_IDLE;
+		run(&r, 100u);
+		r.fn = false;
+		run(&r, 700u);
+		CHECK(r.target_changes == 1 && r.target_acks == 1 &&
+		      r.fxo.scope == ST_FX_SCOPE_STEM && r.fxo.target_stem == 2u,
+		      "letting go changes nothing and acknowledges nothing (changes=%d "
+		      "acks=%d)", r.target_changes, r.target_acks);
+		CHECK(r.fxo.latch_mask == latch0 && r.reversed == 0u && r.reverse_toggles == 0 &&
+		      r.solo_seen == 0u,
+		      "and latched nothing, reversed nothing, soloed nothing (latch 0x%x, "
+		      "reversed 0x%x, solo 0x%x)", r.fxo.latch_mask, r.reversed, r.solo_seen);
+		CHECK((r.fxo.momentary_mask & ST_FX_BIT(2u)) == 0u,
+		      "nor was Track 3's own effect ever engaged by the press");
+	}
+
+	/* st74: THE SAME STEM AGAIN IS THE WAY HOME. */
 	target_gesture(&r, 2u, 700u);
-	CHECK(r.target_changes == 1 && r.fxo.target_stem == 2u,
-	      "FUNCTION + Track 3 held 700 ms: the target is stem 3 (changes=%d target=%u)",
-	      r.target_changes, (unsigned)r.fxo.target_stem);
-	CHECK(r.fxo.latch_mask == latch0 && r.reversed == 0u && r.reverse_toggles == 0,
-	      "and it latched nothing and reversed nothing (latch 0x%x, reversed 0x%x)",
-	      r.fxo.latch_mask, r.reversed);
-	/* st73: AND IT IS ACKNOWLEDGED -- once, for that stem. */
-	CHECK(r.target_acks == 1 && r.target_ack_stem == 2,
-	      "the committed hold raised the acknowledgement %d time(s), for stem %d",
-	      r.target_acks, r.target_ack_stem + 1);
-	target_gesture(&r, 2u, 700u);
-	CHECK(r.target_changes == 1, "the same stem again changes nothing (changes=%d)",
+	CHECK(r.target_changes == 2 && r.fxo.scope == ST_FX_SCOPE_GLOBAL,
+	      "FUNCTION + Track 3 held again: the target is the master (changes=%d)",
 	      r.target_changes);
-	CHECK(r.target_acks == 2 && r.target_ack_stem == 2,
-	      "but the gesture is still answered: it was a committed selection (acks=%d)",
-	      r.target_acks);
-	/* held, and held on: nothing until the button comes up, then once */
-	r.fn = true;
-	run(&r, 80u);
-	r.ain0 = T_BTN[0];
-	run(&r, 2000u);
-	CHECK(r.target_acks == 2 && r.target_changes == 1,
-	      "two seconds into the hold nothing has been acknowledged yet, and nothing "
-	      "repeats while it is down (acks=%d)", r.target_acks);
-	r.ain0 = T_IDLE;
-	run(&r, 100u);
-	r.fn = false;
-	run(&r, 400u);
-	CHECK(r.target_changes == 2 && r.fxo.target_stem == 0u,
-	      "FUNCTION + Track 1 held: back to stem 1 (target=%u)",
-	      (unsigned)r.fxo.target_stem);
-	CHECK(r.target_acks == 3 && r.target_ack_stem == 0,
-	      "acknowledged once on the release, for stem 1 (acks=%d stem=%d)",
-	      r.target_acks, r.target_ack_stem + 1);
+	CHECK(r.target_acks == 2 && r.target_ack_all,
+	      "acknowledged as the master (acks=%d)", r.target_acks);
+	CHECK(r.fxo.latch_mask == latch0 && r.watch_dropouts == 0,
+	      "and the latched filter came with the rack, never dropping out");
+
+	/* a different stem is direct, from a stem as from the master */
+	target_gesture(&r, 0u, 700u);
+	CHECK(r.target_changes == 3 && r.fxo.scope == ST_FX_SCOPE_STEM &&
+	      r.fxo.target_stem == 0u && r.target_acks == 3 && r.target_ack_stem == 0 &&
+	      !r.target_ack_all,
+	      "FUNCTION + Track 1 held, from the master: stem 1 (target=%u acks=%d)",
+	      (unsigned)r.fxo.target_stem, r.target_acks);
+	target_gesture(&r, 3u, 700u);
+	CHECK(r.target_changes == 4 && r.fxo.scope == ST_FX_SCOPE_STEM &&
+	      r.fxo.target_stem == 3u && r.target_ack_stem == 3,
+	      "FUNCTION + Track 4 held, from stem 1: stem 4 directly, not via the master "
+	      "(target=%u)", (unsigned)r.fxo.target_stem);
 	CHECK(r.fxo.latch_mask == latch0,
 	      "still no latch from a hold -- Track 1 is the filter's own button (0x%x)",
 	      r.fxo.latch_mask);
 
+	/* FUNCTION let go FIRST, the Track still down: the hold has been
+	 * committed and what is left of the press is nothing -- not an effect */
+	r.fn = true;
+	run(&r, 80u);
+	r.ain0 = T_BTN[1];
+	run(&r, 800u);
+	CHECK(r.target_changes == 5 && r.fxo.target_stem == 1u, "FUNCTION + Track 2 held");
+	r.fn = false;
+	run(&r, 600u);
+	CHECK(r.fxo.momentary_mask == 0u && r.fxo.active_mask == latch0,
+	      "FUNCTION lifted with Track 2 still down: Track 2's effect is not engaged "
+	      "(momentary 0x%x)", r.fxo.momentary_mask);
+	r.ain0 = T_IDLE;
+	run(&r, 700u);
+	CHECK(r.target_changes == 5 && r.target_acks == 5 && r.fxo.latch_mask == latch0 &&
+	      r.reverse_toggles == 0 && r.solo_seen == 0u,
+	      "and its release committed, latched, reversed and soloed nothing (changes=%d "
+	      "acks=%d latch 0x%x)", r.target_changes, r.target_acks, r.fxo.latch_mask);
+
+	/* back to stem 1 for what follows */
+	target_gesture(&r, 0u, 700u);
+	CHECK(r.target_changes == 6 && r.fxo.target_stem == 0u && r.target_acks == 6,
+	      "setup: stem 1");
+#define ST74_HOLD_CHANGES 6
+#define ST74_HOLD_ACKS    6
+
 	/* a press that is NOT held is still what it always was */
 	target_gesture(&r, 2u, 300u);
-	CHECK(r.target_changes == 2 && (r.fxo.latch_mask ^ latch0) == ST_FX_BIT(2u),
+	CHECK(r.target_changes == ST74_HOLD_CHANGES && (r.fxo.latch_mask ^ latch0) == ST_FX_BIT(2u),
 	      "FUNCTION + Track 3 for 300 ms is a latch, not a target (changes=%d latch "
 	      "0x%x)", r.target_changes, r.fxo.latch_mask);
 	latch_gesture(&r, 2u);
 	CHECK(r.fxo.latch_mask == latch0, "and a tap unlatches it again");
 	reverse_gesture(&r, 3u);
-	CHECK(r.reversed == 0x8u && r.target_changes == 2,
+	CHECK(r.reversed == 0x8u && r.target_changes == ST74_HOLD_CHANGES,
 	      "two taps are still a reverse, and move no target (0x%x)", r.reversed);
 	reverse_gesture(&r, 3u);
-	CHECK(r.target_acks == 3,
+	CHECK(r.target_acks == ST74_HOLD_ACKS,
 	      "a latch, an unlatch and two reverses acknowledged nothing (acks=%d)",
 	      r.target_acks);
 
@@ -1218,8 +1302,8 @@ static void case_target_walk_in_a_loop(void)
 	vol_tap(&r, A_VDOWN, 100u);
 	CHECK(r.resizes == 1 && r.ctl.loop.length_index + 1u == idx0,
 	      "FUNCTION + Vol- : the loop halves, once (resizes=%d)", r.resizes);
-	CHECK(r.target_changes == 2, "and the target does not move with it");
-	CHECK(r.target_acks == 3, "nor is a resize acknowledged as a target (acks=%d)",
+	CHECK(r.target_changes == ST74_HOLD_CHANGES, "and the target does not move with it");
+	CHECK(r.target_acks == ST74_HOLD_ACKS, "nor is a resize acknowledged as a target (acks=%d)",
 	      r.target_acks);
 
 	/* FUNCTION + rocker, in the same hold: a hand on the tape. FUNCTION is
@@ -1238,7 +1322,7 @@ static void case_target_walk_in_a_loop(void)
 	run(&r, 200u);
 	CHECK(r.scr_releases == 1 && !r.so.session && !r.so.rocker_consumed,
 	      "FUNCTION released: the session is over (releases=%d)", r.scr_releases);
-	CHECK(r.target_changes == 2, "the rocker under FUNCTION moved no target (changes=%d)",
+	CHECK(r.target_changes == ST74_HOLD_CHANGES, "the rocker under FUNCTION moved no target (changes=%d)",
 	      r.target_changes);
 	CHECK(r.pitch_up == 0 && r.pitch_down == 0,
 	      "no rocker press under FUNCTION became a pitch step, even with FUNCTION "
@@ -1253,20 +1337,56 @@ static void case_target_walk_in_a_loop(void)
 	rocker_click(&r, A_RUP);
 	CHECK(r.pitch_up == 1, "and the bare rocker, afterwards, is pitch (up=%d)", r.pitch_up);
 
-	/* GLOBAL scope has no target */
+	/* opened with FUNCTION down: the master too, and the hold works from it */
 	rig_init(&r);
 	r.fn = true;
 	run(&r, 100u);
 	fx_chord(&r);
 	r.fn = false;
 	run(&r, 200u);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.entry_acks == 1 && r.entry_ack_all,
+	      "FUNCTION + the chord: the master, acknowledged once");
 	target_gesture(&r, 2u, 700u);
 	rocker_click(&r, A_RUP);
-	CHECK(r.target_acks == 0, "GLOBAL scope: nothing to acknowledge (acks=%d)",
+	CHECK(r.target_acks == 1 && r.target_ack_stem == 2 && !r.target_ack_all,
+	      "from the master a held FUNCTION + Track 3 names stem 3 (acks=%d)",
 	      r.target_acks);
-	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.pitch_up == 1 && r.target_changes == 0,
-	      "GLOBAL scope: a held FUNCTION + Track names nothing, the bare rocker is "
-	      "still pitch (up=%d changes=%d)", r.pitch_up, r.target_changes);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_STEM && r.pitch_up == 1 && r.target_changes == 1,
+	      "and the bare rocker is still pitch (up=%d changes=%d)", r.pitch_up,
+	      r.target_changes);
+
+	/* st74: WHERE THE OVERLAY OPENS DOES NOT DEPEND ON WHERE IT WAS LEFT.
+	 * Sent to a stem, shut, opened again: the master, acknowledged as the
+	 * master. And with an effect LATCHED on that stem the one exception:
+	 * it is left where it is sounding, and the acknowledgement says so. */
+	rig_init(&r);
+	fx_chord(&r);
+	target_gesture(&r, 1u, 700u);
+	CHECK(r.fxo.scope == ST_FX_SCOPE_STEM && r.fxo.target_stem == 1u, "setup: on stem 2");
+	fx_chord(&r);
+	CHECK(!r.fxo.fx_open && r.closes == 1, "setup: the overlay is shut");
+	fx_chord(&r);
+	CHECK(r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_GLOBAL,
+	      "reopened with nothing latched: the master, not the stem it was left on");
+	CHECK(r.entry_acks == 2 && r.entry_ack_all,
+	      "and acknowledged as the master (entry acks=%d)", r.entry_acks);
+	target_gesture(&r, 1u, 700u);
+	latch_gesture(&r, ST_FX_ECHO);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_ECHO) && r.fxo.scope == ST_FX_SCOPE_STEM,
+	      "setup: echo latched on stem 2");
+	fx_chord(&r);
+	r.watch = ST_FX_BIT(ST_FX_ECHO);
+	r.watch_dropouts = 0;
+	fx_chord(&r);
+	CHECK(r.fxo.fx_open && r.fxo.scope == ST_FX_SCOPE_STEM && r.fxo.target_stem == 1u,
+	      "reopened with an effect latched: the rack is left on the stem it is "
+	      "sounding on (target=%u)", (unsigned)r.fxo.target_stem);
+	CHECK(r.entry_acks == 3 && !r.entry_ack_all,
+	      "and the acknowledgement names that stem, not the master (entry acks=%d)",
+	      r.entry_acks);
+	CHECK(r.fxo.latch_mask == ST_FX_BIT(ST_FX_ECHO) && r.watch_dropouts == 0,
+	      "the latched echo never dropped out across the close and the reopen (%d "
+	      "passes)", r.watch_dropouts);
 
 	/* overlay shut: a long FUNCTION + Track press is what it was before st72 */
 	rig_init(&r);
@@ -1690,7 +1810,8 @@ static void case_every_combination(void)
 		      combo);
 		ev = r.target_changes;
 		target_gesture(&r, 2u, 700u);
-		CHECK(r.target_changes == ev + 1 && r.fxo.target_stem == 2u,
+		CHECK(r.target_changes == ev + 1 && r.fxo.scope == ST_FX_SCOPE_STEM &&
+		      r.fxo.target_stem == 2u,
 		      "combo %u: FUNCTION + a held Track names the FX target", combo);
 		{
 			const int e0 = r.scr_engages, p0 = r.pitch_up + r.pitch_down;

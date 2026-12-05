@@ -14,7 +14,9 @@ const uint8_t st_fx_signal_order[ST_FX_COUNT] = {
 void st_fx_ctl_reset(st_fx_ctl_t *s)
 {
 	memset(s, 0, sizeof(*s));
-	s->scope = ST_FX_SCOPE_STEM;
+	/* st74: the rack's home is the MASTER. A stem is somewhere the player
+	 * sends it. */
+	s->scope = ST_FX_SCOPE_GLOBAL;
 	s->chord = ST_FX_CHORD_IDLE;
 	s->macro[ST_FX_FILTER] = ST_FX_MACRO_DEFAULT_FILTER;
 	s->macro[ST_FX_ECHO]   = ST_FX_MACRO_DEFAULT_ECHO;
@@ -61,10 +63,11 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 		} else if (m_edge || p_edge) {
 			s->first_down_ms = in->now_ms;
 			s->first_was_minus = m_edge;
-			/* SCOPE IS LATCHED AT CHORD BEGIN, not at release. A
-			 * FUNCTION press that arrives after the chord has begun
-			 * must not retroactively turn a STEM entry into a
-			 * GLOBAL one. */
+			/* FUNCTION AT CHORD BEGIN, not at release: whether this
+			 * FUNCTION press is the chord's (and so nobody else's)
+			 * is settled when the chord starts. (Until st74 it
+			 * also chose the scope the overlay opened in; the
+			 * overlay opens on the master now, either way.) */
 			s->chord_fn = in->function_down;
 			s->chord = ST_FX_CHORD_ONE_DOWN;
 		}
@@ -124,9 +127,33 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 				 * scope, and reopening restores them. */
 			} else {
 				s->open = true;
-				s->scope = s->chord_fn ? ST_FX_SCOPE_GLOBAL
-						       : ST_FX_SCOPE_STEM;
+				/* st74: FX MODE OPENS ON THE MASTER.
+				 *
+				 * Until st74 it opened on a stem (or on the
+				 * master if FUNCTION was down at the chord) and
+				 * on whichever stem had been the target before
+				 * -- so what an effect was about to land on
+				 * depended on history the player could not see.
+				 *
+				 * THE ONE EXCEPTION IS A LATCHED EFFECT. It is
+				 * still sounding, on the target it was latched
+				 * on, and has been all the while the overlay
+				 * was shut (see the close branch above). Moving
+				 * the rack to the master here would move that
+				 * effect onto the whole mix, audibly, as a side
+				 * effect of opening a menu. So with a latch
+				 * standing the target is left exactly where it
+				 * is, and the acknowledgement says where that
+				 * is. With nothing latched -- the ordinary case
+				 * -- the target is the master.
+				 *
+				 * Opening engages nothing: no latch or momentary
+				 * bit is written here. */
+				if (s->latch == 0u) {
+					s->scope = ST_FX_SCOPE_GLOBAL;
+				}
 				out->opened = true;
+				out->target_ack = true;
 			}
 		} else {
 			out->ambiguous = true;   /* 600..2000 ms band */
@@ -178,51 +205,80 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 }
 
 /*
- * THE TARGET, STEM scope only. Two routes:
+ * THE TARGET (st74): the master, or one stem. Two routes:
  *
- *   FUNCTION + a Track HELD (st72)   that stem, directly. Decided by the
- *                                    dispatcher (st_ctl.h, fn_hold), which
- *                                    is the one detector that knows the
- *                                    press was not a latch tap or half of a
- *                                    reverse. Works whether or not a loop is
- *                                    running.
- *   FUNCTION + one Volume            the next / previous stem, while no loop
- *                                    is running (fired once the chord window
- *                                    has ruled out a two-volume chord, so it
- *                                    can never be confused with overlay
- *                                    entry). One press = one stem.
+ *   FUNCTION + a Track HELD          COMMITTED AT THE THRESHOLD, with the
+ *                                    button still down (st74). Decided by the
+ *                                    dispatcher (st_ctl.h, fn_hold), the one
+ *                                    detector that knows the press was not a
+ *                                    latch tap or half of a reverse, and
+ *                                    reported once per hold.
+ *                                      - a stem that is not the target:
+ *                                        that stem, directly -- from the
+ *                                        master or from another stem;
+ *                                      - the stem that IS the target:
+ *                                        back to the master.
+ *                                    Works whether or not a loop is running.
+ *   FUNCTION + one Volume            the next / previous place round the ring
+ *                                    MASTER, 1, 2, 3, 4, while no loop is
+ *                                    running (fired once the chord window has
+ *                                    ruled out a two-volume chord, so it can
+ *                                    never be confused with overlay entry).
+ *                                    One press = one place. (st74: the master
+ *                                    is on the ring. It has to be -- FX mode
+ *                                    opens there, and a walk that only existed
+ *                                    between stems could no longer start.)
+ *
+ * EVERY CHANGE IS ACKNOWLEDGED (target_ack) on the pass it is made: this is
+ * the only place the target is visible, now that the side row is the song's
+ * again (st_led_mvp.h).
+ *
+ * WHAT A CHANGE DOES TO THE SOUND. There is one rack. Changing the target
+ * moves its insert point and nothing else: no latch or momentary bit is
+ * written, no state is cleared, nothing is copied -- so no effect can be
+ * duplicated, a latch survives the move, and an echo already in the delay
+ * line goes on ringing out from the new insert point.
  *
  * st70's third route, FUNCTION + rocker, is gone: that gesture is the hand
  * on the tape now, and it means that everywhere.
  */
 static void target_walk(st_fx_ctl_t *s, st_fx_out_t *out, bool up)
 {
-	if (up) {
-		s->target_stem = (uint8_t)((s->target_stem + 1u) % ST_FX_STEM_COUNT);
+	/* the ring, as one number: 0 = master, 1..4 = stem 0..3 */
+	uint8_t at = (s->scope == ST_FX_SCOPE_GLOBAL) ? 0u : (uint8_t)(s->target_stem + 1u);
+
+	at = (uint8_t)((at + (up ? 1u : ST_FX_STEM_COUNT)) % (ST_FX_STEM_COUNT + 1u));
+	if (at == 0u) {
+		s->scope = ST_FX_SCOPE_GLOBAL;
 	} else {
-		s->target_stem = (uint8_t)((s->target_stem + ST_FX_STEM_COUNT - 1u)
-					    % ST_FX_STEM_COUNT);
+		s->scope = ST_FX_SCOPE_STEM;
+		s->target_stem = (uint8_t)(at - 1u);
 	}
 	out->target_changed = true;
+	out->target_ack = true;
 }
 
 static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 {
-	const bool here = s->open && s->scope == ST_FX_SCOPE_STEM && in->function_down;
+	const bool here = s->open && in->function_down;
 
-	/* st72: A HELD FUNCTION + TRACK NAMES THE TARGET. Not gated on
-	 * FUNCTION still being down: the verdict arrives the pass after the
-	 * button came up, and the player may have let go of both together. */
-	if (s->open && s->scope == ST_FX_SCOPE_STEM && (in->fn_hold_mask & 0xFu) != 0u) {
+	/* st72/st74: A HELD FUNCTION + TRACK NAMES THE TARGET. The verdict is
+	 * the dispatcher's, issued on the previous pass with the button down;
+	 * it is acted on whatever the buttons are doing by now. */
+	if (s->open && (in->fn_hold_mask & 0xFu) != 0u) {
 		uint8_t k = 0u;
 
 		while (((in->fn_hold_mask >> k) & 1u) == 0u) {
 			k++;
 		}
-		if (s->target_stem != k) {
+		if (s->scope == ST_FX_SCOPE_STEM && s->target_stem == k) {
+			/* the stem it is already on: home */
+			s->scope = ST_FX_SCOPE_GLOBAL;
+		} else {
+			s->scope = ST_FX_SCOPE_STEM;
 			s->target_stem = k;
-			out->target_changed = true;
 		}
+		out->target_changed = true;
 		out->target_ack = true;
 	}
 

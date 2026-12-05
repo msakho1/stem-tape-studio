@@ -135,11 +135,11 @@ MUTATIONS = [
      "A quick FUNCTION + chord or FUNCTION + rocker is also a tap-tempo tap "
      "(the wiring check, K-1, pins the main.c line)."),
 
-    ("FC-22 a held FUNCTION + Track is a tap again: no hold verdict (st72)", CTL,
-     "\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n\t\t\t\t    ST_CTL_FN_HOLD_MS) {\n",
-     "\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n\t\t\t\t    0xFFFFFFF0u) {\n", [],
+    ("FC-22 a held FUNCTION + Track is never called a hold (st72)", CTL,
+     "\t\t\t   (uint32_t)(in->now_ms - c->fn_trk_down_ms) >= ST_CTL_FN_HOLD_MS) {\n",
+     "\t\t\t   (uint32_t)(in->now_ms - c->fn_trk_down_ms) >= 0xFFFFFFF0u) {\n", [],
      "st69's limitation back: with a loop running the FX target cannot be "
-     "moved at all, and a long press latches."),
+     "moved at all."),
 
     ("FC-23 the dispatcher's hold verdict does not reach the overlay (st72)", PASS,
      "\tfi.fn_hold_mask     = fn_hold;\n",
@@ -147,44 +147,82 @@ MUTATIONS = [
      "A held FUNCTION + Track names nothing."),
 
     ("FC-25 a held FUNCTION + Track is a hold with the overlay SHUT too (st72)", CTL,
-     "\t\t\t\tif (in->fn_tap_resolves_on_release &&\n\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n",
-     "\t\t\t\tif ((in->fn_tap_resolves_on_release || in->stem_song) &&\n\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n", [],
-     "Outside FX mode a slow first tap of a reverse double-tap stops counting: "
-     "the reverse gesture changes where nothing asked it to."),
+     "\t\t} else if (!c->fn_hold_done && c->rev_fn_held && in->function_down &&\n"
+     "\t\t\t   in->fn_tap_resolves_on_release &&\n",
+     "\t\t} else if (!c->fn_hold_done && c->rev_fn_held && in->function_down &&\n"
+     "\t\t\t   (in->fn_tap_resolves_on_release || in->stem_song) &&\n", [],
+     "Outside FX mode a slow first tap of a reverse double-tap stops "
+     "counting: the reverse gesture changes where nothing asked it to."),
 
-    ("FC-26 a held FUNCTION + Track names a target in GLOBAL scope (st72)", FXC,
-     "\tif (s->open && s->scope == ST_FX_SCOPE_STEM && (in->fn_hold_mask & 0xFu) != 0u) {\n",
-     "\tif (s->open && (in->fn_hold_mask & 0xFu) != 0u) {\n", [],
-     "GLOBAL scope has no target; the stem it would return to is moved "
-     "behind the player's back."),
+    ("FC-26 the stem that is already the target is not the way back to the master (st74)", FXC,
+     "\t\tif (s->scope == ST_FX_SCOPE_STEM && s->target_stem == k) {\n",
+     "\t\tif (s->scope == ST_FX_SCOPE_STEM && s->target_stem == k && k > 9u) {\n", [],
+     "Once the rack has been sent to a stem there is no gesture that brings "
+     "it home but walking the ring."),
 
     # ---- st73: the target acknowledgement --------------------------------
     ("FC-27 a committed target hold is never acknowledged", FXC,
-     "\t\t}\n\t\tout->target_ack = true;\n",
-     "\t\t}\n", [],
+     "\t\tout->target_changed = true;\n\t\tout->target_ack = true;\n",
+     "\t\tout->target_changed = true;\n", [],
      "No answer to the gesture (st72 on the device)."),
 
-    ("FC-28 only a CHANGE of target is acknowledged", FXC,
-     "\t\t\tout->target_changed = true;\n\t\t}\n\t\tout->target_ack = true;\n",
-     "\t\t\tout->target_changed = true;\n\t\t\tout->target_ack = true;\n\t\t}\n", [],
-     "Holding the stem that is already the target gets no answer: the player "
-     "cannot tell a hold that registered from one that did not."),
+    ("FC-28 FX mode opens wherever the target was left (st73)", FXC,
+     "\t\t\t\tif (s->latch == 0u) {\n\t\t\t\t\ts->scope = ST_FX_SCOPE_GLOBAL;\n",
+     "\t\t\t\tif (s->latch == 0u && s->chord_fn) {\n\t\t\t\t\ts->scope = ST_FX_SCOPE_GLOBAL;\n", [],
+     "INCORRECT FX ENTRY TARGET: what an effect is about to land on depends "
+     "on history the player cannot see."),
 
-    ("FC-29 the FUNCTION + Volume walk raises the acknowledgement too", FXC,
-     "\t}\n\tout->target_changed = true;\n}\n",
-     "\t}\n\tout->target_changed = true;\n\tout->target_ack = true;\n}\n", [],
-     "The flashes are the hold gesture's answer; a walk has its own display."),
+    ("FC-29 opening FX mode is not acknowledged (st74)", FXC,
+     "\t\t\t\tout->opened = true;\n\t\t\t\tout->target_ack = true;\n",
+     "\t\t\t\tout->opened = true;\n", [],
+     "Nothing says the chord was taken, and nothing says where the rack is."),
 
-    ("FC-12 FX mode erases the loop chase (st69's exclusive overlay display)", LED,
-     "\t\tif (!loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n",
-     "\t\tif (!loop_chase || loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n", [],
+    ("FC-12 FX mode darkens the Track LEDs whose effects are doing nothing (st69, st73)", LED,
+     "\t\t\tif (!fx_shows(in, i)) {\n\t\t\t\tcontinue;        /* doing nothing: the LED is the song's */\n",
+     "\t\t\tif (!fx_shows(in, i)) {\n\t\t\t\tout->level[ST_LED_TRACK_FIRST + i] = 0u;\n\t\t\t\tcontinue;\n", [],
      "THE st69 HARDWARE FINDING: the looping LED behaviour disappears inside "
-     "FX mode."),
+     "FX mode -- and st73's: the LEDs are dark until an effect is triggered."),
 
     ("FC-24 an engaged effect draws nothing", LED,
      "\tif (!on && !live) {\n\t\treturn 0u;\n\t}\n",
      "\tif (on || !on) {\n\t\treturn 0u;\n\t}\n", [],
      "An effect engaged inside a latched loop shows only the loop chase."),
+
+    # ---- st74 ---------------------------------------------------------------
+    ("FC-30 the hold names its target when the button comes UP (st72, st73)", None,
+     "", "", ["-DST_CTL_HOLD_ON_RELEASE"],
+     "RELEASE-ONLY TARGET COMMITMENT: the target changes, and the lights "
+     "answer, only after the player has let go -- having held for some "
+     "unknown time with nothing to say the press was taken. The st73 "
+     "hardware finding."),
+
+    ("FC-31 a hold commits again on every pass it is held", CTL,
+     "\t\t\tc->fn_hold_done    = true;\n",
+     "\t\t\tc->fn_hold_done    = false;\n", [],
+     "REPEATED TARGET TOGGLING: stem, master, stem, master, 125 times a "
+     "second, for as long as the button is down."),
+
+    ("FC-32 the release of a committed hold is a tap", CTL,
+     "\t\t\t\tif (c->fn_hold_was ||\n"
+     "\t\t\t\t    (in->fn_tap_resolves_on_release &&\n"
+     "\t\t\t\t     (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n"
+     "\t\t\t\t     ST_CTL_FN_HOLD_MS)) {\n",
+     "\t\t\t\tif (c->fn_hold_was && !c->fn_hold_was) {\n", [],
+     "Letting go of the hold that chose a stem also latches that button's "
+     "effect -- or is the first half of a reverse."),
+
+    ("FC-33 the target cannot be named from the master (st72, st73)", FXC,
+     "\tif (s->open && (in->fn_hold_mask & 0xFu) != 0u) {\n",
+     "\tif (s->open && s->scope == ST_FX_SCOPE_STEM && (in->fn_hold_mask & 0xFu) != 0u) {\n", [],
+     "FX mode opens on the master, and from there the hold does nothing: no "
+     "stem can be chosen without the Volume walk."),
+
+    ("FC-34 a change of target clears what is latched", FXC,
+     "\t\t} else {\n\t\t\ts->scope = ST_FX_SCOPE_STEM;\n\t\t\ts->target_stem = k;\n\t\t}\n",
+     "\t\t} else {\n\t\t\ts->scope = ST_FX_SCOPE_STEM;\n\t\t\ts->target_stem = k;\n"
+     "\t\t\ts->latch = 0u;\n\t\t}\n", [],
+     "CORRUPTED LATCH STATE: sending the rack to another stem silently "
+     "switches off the effects that were latched on it."),
 ]
 
 

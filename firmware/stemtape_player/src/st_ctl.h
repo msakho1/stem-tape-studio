@@ -82,6 +82,9 @@
  * neither a latch nor half of a reverse. Longer than the double-tap window
  * on purpose, so no press can be both -- two taps that make a reverse are
  * each over inside 450 ms of the other, and this is not over for 600.
+ *
+ * st74: the hold is reported WHEN THE PRESS REACHES THIS AGE, with the
+ * button still down, and once per hold; its release is then nothing.
  */
 #define ST_CTL_FN_HOLD_MS 600u
 
@@ -199,9 +202,10 @@ typedef struct {
 	uint8_t  fn_tap_track;     /* 0..3, meaningful only when fn_tap */
 
 	/* ---- st72: FUNCTION + ONE Track HELD, as a one-shot ---------------
-	 * Reported on the release of a FUNCTION-held press of track
-	 * `fn_hold_track` that lasted ST_CTL_FN_HOLD_MS or more, and only in FX
-	 * mode (fn_tap_resolves_on_release). The same detector again, and a
+	 * Reported on the pass a FUNCTION-held press of track `fn_hold_track`
+	 * becomes ST_CTL_FN_HOLD_MS old -- THE BUTTON IS STILL DOWN (st74;
+	 * st72/st73 reported it on the release) -- once per hold, and only in
+	 * FX mode (fn_tap_resolves_on_release). The same detector again, and a
 	 * third outcome the other two exclude: such a press is not a tap, so
 	 * it is never a latch and never half of a reverse. The FX overlay
 	 * makes that stem its target.
@@ -280,6 +284,10 @@ typedef struct {
 	uint32_t rev_tap_ms;
 	bool     rev_fn_held;
 	uint32_t fn_trk_down_ms;   /* st72: when the Track press now down began */
+	bool     fn_hold_done;     /* st74: this hold has been reported; cleared
+				    * only when every Track button is up */
+	bool     fn_hold_was;      /* ...as it stood entering this pass, for the
+				    * release that clears it */
 	uint8_t  fn_trk;           /* st70: Track bits pressed under FUNCTION -- never a solo */
 
 	bool     seeded;

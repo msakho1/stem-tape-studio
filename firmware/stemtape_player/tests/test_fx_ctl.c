@@ -116,7 +116,7 @@ static void case_enter_minus_first(void)
 
 	CHECK(d.opens == 1, "exactly one open");
 	CHECK(d.out.fx_open, "FX mode is open");
-	CHECK(d.out.scope == ST_FX_SCOPE_STEM, "STEM scope (no FUNCTION)");
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "on the MASTER (st74: FX mode opens there)");
 	CHECK(d.vol_minus_fires == 0 && d.vol_plus_fires == 0,
 	      "NEITHER volume action was dispatched -- volume cannot change");
 }
@@ -303,7 +303,7 @@ static void case_function_after_chord_does_not_convert(void)
 {
 	drv_t d; drv_init(&d);
 	g_cases++;
-	printf("\n-- FUNCTION pressed AFTER the chord begins must NOT make it GLOBAL\n");
+	printf("\n-- FUNCTION pressed AFTER the chord begins: still opens on the master\n");
 
 	d.in.vol_minus_down = true;  step(&d, 1);   /* chord begins, FN is up */
 	d.in.function_down = true;   step(&d, 1);   /* FN arrives late */
@@ -311,8 +311,8 @@ static void case_function_after_chord_does_not_convert(void)
 	d.in.vol_minus_down = false; step(&d, 1);
 
 	CHECK(d.opens == 1, "opened");
-	CHECK(d.out.scope == ST_FX_SCOPE_STEM,
-	      "STEM scope: scope is latched at CHORD BEGIN, not at release");
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL,
+	      "on the master (st74): FUNCTION no longer chooses where the overlay opens");
 }
 
 static void case_pairing_and_ambiguous(void)
@@ -340,69 +340,214 @@ static void case_pairing_and_ambiguous(void)
 	CHECK(d.opens == 0, "and never toggles FX");
 }
 
+/* Open the overlay with the two-Volume chord, FUNCTION up. */
+static void open_overlay(drv_t *d)
+{
+	d->in.vol_minus_down = true;
+	d->in.vol_plus_down = true;
+	step(d, 1);
+	d->in.vol_minus_down = false;
+	d->in.vol_plus_down = false;
+	settle(d, 30);
+}
+
+/* One FUNCTION + Volume press. */
+static void walk(drv_t *d, bool up)
+{
+	if (up) d->in.vol_plus_down = true; else d->in.vol_minus_down = true;
+	settle(d, 200);
+	d->in.vol_plus_down = false;
+	d->in.vol_minus_down = false;
+	settle(d, 30);
+}
+
 static void case_target_walking(void)
 {
 	drv_t d; drv_init(&d);
 	g_cases++;
-	printf("\n-- STEM scope: FUNCTION + Volume walks the one rack across stems\n");
+	printf("\n-- FUNCTION + Volume walks the one rack round MASTER, 1, 2, 3, 4 (st74)\n");
 
-	/* open in STEM scope */
-	d.in.vol_minus_down = true;
-	d.in.vol_plus_down = true;
-	step(&d, 1);
-	d.in.vol_minus_down = false;
-	d.in.vol_plus_down = false;
-	settle(&d, 30);
-	CHECK(d.out.fx_open && d.out.scope == ST_FX_SCOPE_STEM, "open, STEM");
-	CHECK(d.out.target_stem == 0, "starts on stem 0 (Vocal)");
+	open_overlay(&d);
+	CHECK(d.out.fx_open && d.out.scope == ST_FX_SCOPE_GLOBAL, "open, on the master");
 
 	d.in.function_down = true;
-	/* forward three times */
-	for (int i = 0; i < 3; i++) {
-		d.in.vol_plus_down = true;
-		settle(&d, 200);
-		d.in.vol_plus_down = false;
-		settle(&d, 30);
-	}
-	CHECK(d.out.target_stem == 3, "three Volume+ presses -> stem 3 (Instrument)");
-	CHECK(d.target_changes == 3, "exactly three target changes");
+	walk(&d, true);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 0,
+	      "one Volume+ from the master -> stem 0 (Vocal)");
+	walk(&d, true);
+	walk(&d, true);
+	walk(&d, true);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 3,
+	      "three more -> stem 3 (Instrument)");
+	CHECK(d.target_changes == 4, "exactly four target changes");
 	CHECK(d.vol_plus_fires == 0,
 	      "and master volume never moved -- the presses were consumed");
 
-	/* wrap forward */
-	d.in.vol_plus_down = true;
-	settle(&d, 200);
-	d.in.vol_plus_down = false;
-	settle(&d, 30);
-	CHECK(d.out.target_stem == 0, "wraps 3 -> 0");
-
-	/* wrap backward */
-	d.in.vol_minus_down = true;
-	settle(&d, 200);
-	d.in.vol_minus_down = false;
-	settle(&d, 30);
-	CHECK(d.out.target_stem == 3, "and 0 -> 3 backwards");
+	walk(&d, true);
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "and one more wraps 3 -> master");
+	walk(&d, false);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 3,
+	      "and master -> 3 backwards");
+	walk(&d, false);
+	walk(&d, false);
+	walk(&d, false);
+	walk(&d, false);
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL && d.target_changes == 10,
+	      "four more back: 2, 1, 0, master");
 }
 
-static void case_no_target_walk_in_global(void)
+static void case_walk_from_the_master(void)
 {
 	drv_t d; drv_init(&d);
+	int acks = 0;
+	uint32_t t;
 	g_cases++;
-	printf("\n-- GLOBAL scope has no target: FUNCTION + Volume is not consumed\n");
+	printf("\n-- the walk starts from the master, and every step is acknowledged (st74)\n");
 
 	d.in.function_down = true;   step(&d, 20);
 	d.in.vol_minus_down = true;  step(&d, 1);
 	d.in.vol_plus_down = true;   step(&d, 1);
 	d.in.vol_minus_down = false;
 	d.in.vol_plus_down = false;  settle(&d, 30);
-	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "open in GLOBAL");
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "FUNCTION + chord opens on the master too");
 
 	d.in.vol_plus_down = true;
-	settle(&d, 200);
-	CHECK(d.target_changes == 0, "no target walking in GLOBAL scope");
-	CHECK(d.vol_plus_fires == 1,
-	      "the press falls through to its ordinary behaviour instead of "
-	      "moving a stem target that does not exist");
+	for (t = 0; t < 200u; t += 10u) {
+		step(&d, 10u);
+		acks += d.out.target_ack ? 1 : 0;
+	}
+	CHECK(d.target_changes == 1 && d.out.scope == ST_FX_SCOPE_STEM &&
+	      d.out.target_stem == 0u, "one press: master -> stem 0");
+	CHECK(acks == 1, "acknowledged, once (%d)", acks);
+	CHECK(d.vol_plus_fires == 0, "and the press was the overlay's, not master volume's");
+}
+
+/* st74: WHERE FX MODE OPENS, AND WHAT OPENING DOES. */
+static void case_entry(void)
+{
+	drv_t d; drv_init(&d);
+	int acks = 0;
+	uint32_t t;
+	g_cases++;
+	printf("\n-- entering FX mode: the master, acknowledged once, nothing engaged (st74)\n");
+
+	/* count the acknowledgement across the whole chord */
+	d.in.vol_minus_down = true;
+	d.in.vol_plus_down = true;
+	step(&d, 1);
+	d.in.vol_minus_down = false;
+	d.in.vol_plus_down = false;
+	for (t = 0; t < 400u; t += 10u) {
+		step(&d, 10u);
+		acks += d.out.target_ack ? 1 : 0;
+	}
+	CHECK(d.opens == 1 && d.out.fx_open, "open");
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "the target is the master");
+	CHECK(acks == 1, "the entry is acknowledged exactly once (%d)", acks);
+	CHECK(d.out.active_mask == 0u && d.out.latch_mask == 0u && d.out.momentary_mask == 0u,
+	      "and opening engaged nothing");
+
+	/* send the rack to a stem, close, reopen: with nothing latched it is
+	 * the master again */
+	d.in.function_down = true;
+	d.in.fn_hold_mask = 0x4u;
+	step(&d, 10);
+	d.in.fn_hold_mask = 0u;
+	d.in.function_down = false;
+	settle(&d, 50);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 2u, "sent to stem 2");
+	open_overlay(&d);               /* the chord again: closes */
+	CHECK(!d.out.fx_open && d.out.scope == ST_FX_SCOPE_STEM,
+	      "closing leaves the target where it is");
+	open_overlay(&d);
+	CHECK(d.out.fx_open && d.out.scope == ST_FX_SCOPE_GLOBAL,
+	      "reopening with nothing latched: the master again, whatever it was on before");
+
+	/* now latch an effect on a stem, close, reopen: it is left on that stem */
+	d.in.function_down = true;
+	d.in.fn_hold_mask = 0x2u;
+	step(&d, 10);
+	d.in.fn_hold_mask = 0u;
+	d.in.track_down = ST_FX_BIT(ST_FX_ECHO);   /* FUNCTION + tap: latch */
+	settle(&d, 60);
+	d.in.track_down = 0u;
+	settle(&d, 60);
+	d.in.function_down = false;
+	settle(&d, 60);
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO) && d.out.scope == ST_FX_SCOPE_STEM &&
+	      d.out.target_stem == 1u, "echo latched on stem 1");
+	open_overlay(&d);
+	CHECK(!d.out.fx_open && d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO),
+	      "closed, still latched");
+	acks = 0;
+	d.in.vol_minus_down = true;
+	d.in.vol_plus_down = true;
+	step(&d, 1);
+	d.in.vol_minus_down = false;
+	d.in.vol_plus_down = false;
+	for (t = 0; t < 200u; t += 10u) {
+		step(&d, 10u);
+		acks += d.out.target_ack ? 1 : 0;
+	}
+	CHECK(d.out.fx_open && d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 1u,
+	      "reopening with an effect LATCHED: the rack stays on the stem it is sounding on");
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_ECHO) && d.out.active_mask == ST_FX_BIT(ST_FX_ECHO),
+	      "the latch is exactly as it was");
+	CHECK(acks == 1, "and the entry is still acknowledged once (%d)", acks);
+}
+
+/* st74: THE HOLD'S THREE OUTCOMES. The verdict itself (one pass, at the
+ * threshold, once per hold) is the dispatcher's and is tested with the real
+ * one in tests/test_ctl.c and tests/test_fx_compose_gate.c. */
+static void case_hold_target(void)
+{
+	drv_t d; drv_init(&d);
+	int acks = 0;
+	g_cases++;
+	printf("\n-- FUNCTION + Track hold: a stem directly; the same stem again -> master (st74)\n");
+
+	/* closed: a verdict is nothing */
+	d.in.function_down = true;
+	d.in.fn_hold_mask = 0x1u;
+	step(&d, 10);
+	d.in.fn_hold_mask = 0u;
+	CHECK(d.target_changes == 0 && !d.out.target_ack && d.out.scope == ST_FX_SCOPE_GLOBAL,
+	      "overlay shut: a hold verdict changes nothing");
+	d.in.function_down = false;
+	settle(&d, 30);
+
+	open_overlay(&d);
+#define HOLD(mask) do { d.in.function_down = true; d.in.fn_hold_mask = (mask); \
+			step(&d, 10); acks += d.out.target_ack ? 1 : 0; \
+			d.in.fn_hold_mask = 0u; step(&d, 10); \
+			acks += d.out.target_ack ? 1 : 0; } while (0)
+	HOLD(0x8u);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 3u && acks == 1,
+	      "from the master: stem 3, acknowledged");
+	HOLD(0x1u);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 0u && acks == 2,
+	      "a DIFFERENT stem: straight there, not via the master");
+	HOLD(0x1u);
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL && acks == 3,
+	      "the SAME stem again: back to the master, acknowledged");
+	HOLD(0x1u);
+	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 0u && acks == 4,
+	      "and again: that stem");
+	CHECK(d.target_changes == 4, "four statements, four changes");
+
+	/* a latch survives every move, and nothing is engaged by one */
+	d.in.track_down = ST_FX_BIT(ST_FX_FILTER);
+	settle(&d, 60);
+	d.in.track_down = 0u;
+	settle(&d, 60);
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_FILTER), "filter latched on stem 0");
+	HOLD(0x4u);
+	HOLD(0x4u);
+	HOLD(0x2u);
+	CHECK(d.out.latch_mask == ST_FX_BIT(ST_FX_FILTER) && d.out.momentary_mask == 0u &&
+	      d.out.active_mask == ST_FX_BIT(ST_FX_FILTER),
+	      "three target changes later the latch is the same one bit and nothing else is on");
+#undef HOLD
 }
 
 static void case_momentary(void)
@@ -550,8 +695,7 @@ static void case_boot_default(void)
 	step(&d, 1);
 	CHECK(!d.out.fx_open, "FX mode is CLOSED after reset");
 	CHECK(d.out.latch_mask == 0u && d.out.momentary_mask == 0u, "nothing active");
-	CHECK(d.out.scope == ST_FX_SCOPE_STEM && d.out.target_stem == 0u,
-	      "STEM scope, stem 0");
+	CHECK(d.out.scope == ST_FX_SCOPE_GLOBAL, "the rack's home is the master (st74)");
 }
 
 
@@ -793,7 +937,9 @@ int main(void)
 	case_function_after_chord_does_not_convert();
 	case_pairing_and_ambiguous();
 	case_target_walking();
-	case_no_target_walk_in_global();
+	case_walk_from_the_master();
+	case_entry();
+	case_hold_target();
 	case_momentary();
 	case_latch();
 	case_close_keeps_latches();
