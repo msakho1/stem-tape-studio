@@ -48,11 +48,11 @@ LOCK_GATE = "firmware/stemtape_player/tests/test_resample_lock_gate.c"
 DIFF_GATE = "firmware/stemtape_player/tests/test_rs_cursor_gate.c"
 DEPS = [f"{SRC}/st_planar.c", f"{SRC}/st_pitch.c", f"{SRC}/st_sector_v11.c"]
 
-PREDICATE = """	if (dirs[0] <= 0) {
+PREDICATE = """	if (dirs[0] == 0) {
 		return false;
 	}
 	for (sp = 1; sp < ST_PL_STEMS; sp++) {
-		if (dirs[sp] <= 0 ||
+		if (dirs[sp] != dirs[0] ||
 		    frame_in_group[sp] != frame_in_group[0] ||
 		    src_avail[sp]      != src_avail[0]      ||
 		    frac[sp]           != frac[0]           ||
@@ -87,7 +87,7 @@ PARAM_OF = {
 def pred_without(*drop: str) -> str:
     """The predicate with one or more conditions removed, still compiling."""
     conds = {
-        "dirs": "dirs[sp] <= 0 ||",
+        "dirs": "dirs[sp] != dirs[0] ||",
         "fig": "frame_in_group[sp] != frame_in_group[0] ||",
         "avail": "src_avail[sp]      != src_avail[0]      ||",
         "frac": "frac[sp]           != frac[0]           ||",
@@ -99,7 +99,7 @@ def pred_without(*drop: str) -> str:
     keep = [c.rstrip().rstrip("|").rstrip() for c in keep]
     body = "\n".join("\t\t    " + c + (" ||" if i < len(keep) - 1 else "")
                      for i, c in enumerate(keep))
-    head = "" if "dirs" in drop else "\tif (dirs[0] <= 0) {\n\t\treturn false;\n\t}\n"
+    head = "" if "dirs" in drop else "\tif (dirs[0] == 0) {\n\t\treturn false;\n\t}\n"
     if not keep:
         return voids + head + "\t(void)sp;\n\treturn true;"
     return (voids + head +

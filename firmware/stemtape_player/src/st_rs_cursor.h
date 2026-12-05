@@ -125,13 +125,22 @@ ST_RS_CURSOR_INLINE bool st_rs_cursor_locked(const uint32_t frame_in_group[ST_PL
 {
 	uint32_t sp;
 
-	/* Lane 0 must itself be forward: every other lane is compared against
-	 * it, so "all equal to a reversed lane 0" must not pass. */
-	if (dirs[0] <= 0) {
+	/* st72: ONE DIRECTION, EITHER DIRECTION. Until master scratch a lane
+	 * read backwards only because its stem was reversed -- an independent
+	 * head somewhere else in the song -- so "forward" stood in for "part of
+	 * the shared transport" and this refused any backward lane outright.
+	 * With a hand on the tape the WHOLE transport travels backwards, and
+	 * four lanes with one direction, one frame, one bound, one fraction and
+	 * one validity are one cursor whichever way it points: the walk below
+	 * forms every index from dirs[0], and the induction in the comment
+	 * above never used the sign. What must still be refused is a lane whose
+	 * direction DIFFERS from lane 0's, and a direction of 0, which no lane
+	 * has. */
+	if (dirs[0] == 0) {
 		return false;
 	}
 	for (sp = 1; sp < ST_PL_STEMS; sp++) {
-		if (dirs[sp] <= 0 ||
+		if (dirs[sp] != dirs[0] ||
 		    frame_in_group[sp] != frame_in_group[0] ||
 		    src_avail[sp]      != src_avail[0]      ||
 		    frac[sp]           != frac[0]           ||
@@ -529,13 +538,18 @@ ST_RS_CURSOR_INLINE uint32_t st_rs_cursor_group(const uint32_t frame_in_group[ST
 	for (lead = 0u; lead + 1u < ST_PL_STEMS; lead++) {
 		uint32_t sp, mask, n;
 
-		if (dirs[lead] <= 0) {
+		/* st72: the group shares a DIRECTION, not "forward" -- see
+		 * st_rs_cursor_locked(). With a hand moving the tape backwards
+		 * the ordinary stems are still one cursor, and a stem the
+		 * player has reversed is still the odd one out (its frame and
+		 * fraction are its own). */
+		if (dirs[lead] == 0) {
 			continue;
 		}
 		mask = 1u << lead;
 		n = 1u;
 		for (sp = lead + 1u; sp < ST_PL_STEMS; sp++) {
-			if (dirs[sp] > 0 &&
+			if (dirs[sp] == dirs[lead] &&
 			    frame_in_group[sp] == frame_in_group[lead] &&
 			    src_avail[sp]      == src_avail[lead]      &&
 			    frac[sp]           == frac[lead]           &&
