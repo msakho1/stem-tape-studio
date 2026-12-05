@@ -102,6 +102,20 @@ static int16_t tape_r(uint32_t stem)
 {
 	return (int16_t)((stem + 1u) * 1000u);
 }
+/*
+ * st74: THE OFFLINE SCRATCH RENDERER'S HOOKS (tests/scratch_render.c). With
+ * TG_RENDER_HOOKS the tape is real audio and every rendered output frame is
+ * handed out, so the SAME machine the gates check -- the production gesture,
+ * control pass, velocity, transport, governor, mailbox, planar decode and
+ * resampler cursor -- can be LISTENED to. The synthetic tape's sample checks
+ * mean nothing against real audio and are compiled out; no gate defines
+ * this, and nothing in the firmware knows it exists.
+ */
+#ifdef TG_RENDER_HOOKS
+static void tg_tape_frame(uint32_t stem, uint32_t frame, int16_t *l, int16_t *r);
+static void tg_out_frame(const int32_t *l, const int32_t *r);
+#endif
+
 static void tape_group(uint8_t *buf, uint32_t stem, uint32_t group, uint32_t frames)
 {
 	uint32_t f;
@@ -114,7 +128,16 @@ static void tape_group(uint8_t *buf, uint32_t stem, uint32_t group, uint32_t fra
 		if (fr >= frames) {
 			break;
 		}
+#ifdef TG_RENDER_HOOKS
+		{
+			int16_t hl = 0, hr = 0;
+
+			tg_tape_frame(stem, fr, &hl, &hr);
+			w = ((uint32_t)(uint16_t)hl) | (((uint32_t)(uint16_t)hr) << 16);
+		}
+#else
 		w = ((uint32_t)(uint16_t)tape_l(fr)) | (((uint32_t)(uint16_t)tape_r(stem)) << 16);
+#endif
 		memcpy(buf + st_pl_frame_off(f), &w, sizeof(w));
 	}
 }
@@ -142,6 +165,8 @@ static uint8_t           TRANSPORT;
 /* st72: master scratch -- main.c's s_scr, s_stem_xdir, s_stem_jump_dir */
 static st_scr_xport_t    SCR;
 static st_xport_gov_t    GOV;
+/* st74: what the streamer reads in -- main.c's g_stem_refill_run */
+static uint32_t          RUN = REFILL;
 static int8_t            XDIR;
 static int8_t            JUMP_DIR;
 static st_xport_policy_t POL;
@@ -275,6 +300,7 @@ static void machine_init(uint32_t frames)
 	TRANSPORT = 0u;
 	st_scr_xport_reset(&SCR);
 	st_xport_gov_reset(&GOV);
+	RUN = REFILL;
 	s_scr_was_on = false;
 	s_scr_engage_pos = 0u;
 	XDIR = 1;
@@ -387,7 +413,7 @@ static bool streamer_start(void)
 		const uint32_t stem = (ST.rr + k) & (NS - 1u);
 		uint32_t first, slot, n, i;
 
-		if (!st_stem_mbox_producer_next_run(&MB[stem], SONG_SECTORS, REFILL, &first, &slot,
+		if (!st_stem_mbox_producer_next_run(&MB[stem], SONG_SECTORS, RUN, &first, &slot,
 						     &n)) {
 			continue;
 		}
@@ -573,6 +599,9 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			}
 		}
 
+#ifdef TG_RENDER_HOOKS
+		tg_out_frame(frame.stem_l, frame.stem_r);
+#else
 		/* ---- THE AUDIO, CHECKED. Every audible stem's R is its own
 		 * marker (the right stem's bytes, not another's, not a buffer
 		 * being rewritten) and its L is the tape at the frame the
@@ -674,6 +703,7 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 				O.cross_bad++;
 			}
 		}
+#endif /* TG_RENDER_HOOKS */
 		/* A FADE STILL GOING DOWN WITH NO WRAP AT THE BOTTOM OF IT is
 		 * an attenuation nobody asked for (the st67 release dip). The
 		 * one frame at the very bottom, just after the jump, is the
@@ -746,7 +776,7 @@ static void audio_block(void)
 					     pin_lookup, g_on, g_lo,
 					     st_xport_loop_end(g_on, &S[TRANSPORT], g_lo, g_hi),
 					     &scr_edge);
-		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, REFILL);
+		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, RUN);
 	} else {
 		st_xport_gov_reset(&GOV);
 	}
@@ -756,7 +786,11 @@ static void audio_block(void)
 #else
 	const uint32_t scr_cap = scr_cap_gov;
 #endif
+#ifdef TG_SCR_MODEL_FN   /* the renderer's comparison models; no gate defines it */
+	const bool scr_on = TG_SCR_MODEL_FN(&SCR, C.scr_cmd, normal_q16, scr_cap);
+#else
 	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16, scr_cap);
+#endif
 	int cmd_dir = 1;
 
 	if (scr_on) {
@@ -979,9 +1013,24 @@ static void audio_block(void)
 		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir, REFILL);
 #endif
 
+		/* st74: under the hand the ring is kept centred, in pairs */
+#ifdef TG_SCR_NO_CENTRED_RING
+		const bool scr_keep = false;
+#else
+		const bool scr_keep = st_xport_scratch_keep(C.scr_cmd);
+#endif
+		RUN = scr_keep ? ST_XPORT_SCR_RUN : REFILL;
+
 		for (sk = 0; sk < NS; sk++) {
 			uint32_t pin_end = 0u;
 
+			if (scr_keep && st_xport_ordinary(&S[sk]) && !from_pin[sk]) {
+				st_stem_mbox_set_requested_sector(
+					&MB[sk], st_xport_want_scratch(&MB[sk], needed[sk], resident[sk],
+						cmd_dir, st_xport_scratch_lean(C.scr_cmd, cmd_dir),
+						SONG_SECTORS));
+				continue;
+			}
 			if (from_pin[sk]) {
 				const uint32_t r = (pin_idx[sk] >= PIN_DEPTH) ? 1u : 0u;
 
@@ -991,10 +1040,10 @@ static void audio_block(void)
 			}
 			st_stem_mbox_set_requested_sector(
 				&MB[sk], st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
-						       pin_end, SONG_SECTORS, REFILL, want_dir,
+						       pin_end, SONG_SECTORS, RUN, want_dir,
 						       (lp_on && from_pin[sk] &&
 							pin_idx[sk] < PIN_DEPTH)
-						       ? st_xport_back_req(lp_hi, REFILL)
+						       ? st_xport_back_req(lp_hi, RUN)
 						       : ST_XPORT_NO_REQ));
 		}
 

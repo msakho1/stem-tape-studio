@@ -300,6 +300,124 @@ ST_XPORT_INLINE int st_xport_want_dir(const st_stream_t *tr, int xdir, int cmd_d
 }
 
 /*
+ * WHAT TO KEEP IN MEMORY UNDER THE HAND (st74).
+ *
+ * Playing, or scrubbing, the tape goes one way and the ring is spent on what
+ * lies ahead: the batch under the head and the next one in the direction of
+ * travel (st_xport_want()), in reads of ST_PL_REFILL_GROUPS = 3 sectors. The
+ * six slots are direct-mapped, so the batch BEHIND shares its slots with the
+ * batch AHEAD: fetching one evicts the other.
+ *
+ * That is exactly wrong for a scratch. A stroke is followed by its return,
+ * over the same tape -- and st72/st73 gave that tape up to fetch what lay
+ * beyond the stroke, then had to fetch it back at the turn. The governor
+ * made that safe (the record eased into the gap instead of stalling in it),
+ * but an eased turn is a different stroke from a free one, and on the device
+ * "repeated strokes do not feel consistent".
+ *
+ * So while a hand is on the record, the ring is read in PAIRS of sectors,
+ * and for a stroke it is kept CENTRED on the head: the pair under the head,
+ * the pair below and the pair above. Three pairs are six sectors -- the
+ * whole ring, no more memory -- and consecutive pairs never share a slot.
+ * Whichever way the hand goes next there is at least one whole pair, 1020
+ * frames, already in memory behind the head and one ahead of it, and the
+ * pair beyond is asked for the moment the head enters the last one. A
+ * stroke and its return are tape that is already there.
+ *
+ * WHAT IT COSTS. A 2-sector read is 1922 us on the bench against 2558 for
+ * three (st_planar.h's fit): 13% more read time per frame of tape moved.
+ * At a stroke's 1.19x that is 43% of the CPU for reads instead of 38%.
+ * It is paid only while the record is being scratched.
+ *
+ * The request is the same whichever way the record is going, so there is
+ * nothing to guess at a turn (st_xport_want_dir() is for the directional
+ * modes). A head being served from the loop pin keeps the pin's own rule.
+ * `*run` is what the streamer is to read in (st_xport_scratch_run()).
+ */
+#define ST_XPORT_SCR_RUN 2u
+
+/* Is the whole pair `pair` in the ring? (Past the end of the song there is
+ * nothing to fetch, which is as good as there.) */
+ST_XPORT_INLINE bool st_xport_pair_in(const st_stem_mbox_t *mb, uint32_t pair,
+				       uint32_t sector_count)
+{
+	uint32_t k;
+
+	for (k = 0u; k < ST_XPORT_SCR_RUN; k++) {
+		const uint32_t sec = pair * ST_XPORT_SCR_RUN + k;
+
+		if (sec < sector_count && !st_stem_mbox_peek(mb, sec)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+ * `dir` is where the hand is taking the record (the sign of the velocity's
+ * target; 0 at rest) and `lean` the scrub's direction, or 0 for a stroke.
+ *
+ * THE ORDER MATTERS AS MUCH AS THE WINDOW. The streamer fills the window
+ * from its low end up (st_stem_mbox_producer_next_fill()), so a window with
+ * two pairs missing gets the LOWER one first. Going forward that is the pair
+ * behind the head, fetched while the head runs out of tape in front. So the
+ * window does not open onto a pair it is not travelling towards until the
+ * pair it IS travelling towards is in: the request starts at the pair the
+ * head will need next, and steps back to its full width once that is there.
+ */
+ST_XPORT_INLINE uint32_t st_xport_want_scratch(const st_stem_mbox_t *mb, uint32_t needed,
+						bool resident, int dir, int lean,
+						uint32_t sector_count)
+{
+	const uint32_t b = needed / ST_XPORT_SCR_RUN;
+	const uint32_t below = (b > 0u) ? (b - 1u) : 0u;
+
+	if (!resident) {
+		return b * ST_XPORT_SCR_RUN;   /* the pair under the head, first */
+	}
+	/* SCRUBBING, THE RING LEANS THE WHOLE WAY: the pair under the head
+	 * and the two beyond it in the direction of travel. A scrub is not
+	 * coming back, and at 1.5x one pair ahead (2.7 blocks of tape) is
+	 * not enough for a read that takes two and a half. Still pairs, so
+	 * going from a stroke into a scrub moves the window by ONE pair --
+	 * changing the read length at that moment was tried and left a gap
+	 * the governor had to crawl across. */
+	if (lean > 0) {
+		return b * ST_XPORT_SCR_RUN;                         /* b, b+1, b+2 */
+	}
+	if (lean < 0) {
+		if (!st_xport_pair_in(mb, below, sector_count)) {
+			return below * ST_XPORT_SCR_RUN;             /* b-1 first */
+		}
+		return (b > 1u) ? (b - 2u) * ST_XPORT_SCR_RUN : 0u;  /* b-2, b-1, b */
+	}
+	/* A STROKE: DEAD CENTRE, WHICHEVER WAY THE RECORD IS GOING. Leaning
+	 * the window towards where the hand is taking it was tried for
+	 * strokes too and measured worse: what it gives up is the pair
+	 * behind, and the turn is where a scratch is made. */
+	if (dir > 0 && !st_xport_pair_in(mb, b + 1u, sector_count)) {
+		return b * ST_XPORT_SCR_RUN;                         /* b+1 first */
+	}
+	return below * ST_XPORT_SCR_RUN;                             /* b-1, b, b+1 */
+}
+
+/* Is the ring the hand's this block? From the block a session is commanded
+ * to the block it is not -- moving, at rest or scrubbing. `cmd` is
+ * st_scratch.h's command word; the two bits are restated so this header
+ * does not include that one (the scratch gate asserts they agree). */
+#define ST_XPORT_CMD_ON    0x1u
+#define ST_XPORT_CMD_SCRUB 0x8u
+ST_XPORT_INLINE bool st_xport_scratch_keep(uint32_t cmd)
+{
+	return (cmd & ST_XPORT_CMD_ON) != 0u;
+}
+/* Which way the ring leans: the scrub's direction, or 0 for a stroke. */
+ST_XPORT_INLINE int st_xport_scratch_lean(uint32_t cmd, int cmd_dir)
+{
+	return ((cmd & ST_XPORT_CMD_SCRUB) != 0u) ? cmd_dir : 0;
+}
+
+/*
  * THE RUNWAY (st73): how much tape is in memory in front of the heads.
  *
  * The contiguous resident frames from each head in its own direction of
@@ -467,6 +585,20 @@ ST_XPORT_INLINE uint32_t st_xport_runway(const st_stream_t *s, const st_stem_mbo
  * first and last frame as well.
  */
 #define ST_XPORT_GOV_FETCH_Q8 896u    /* 3.5 blocks */
+/* st74: ...and what a PAIR for four stems takes, the centred ring's read
+ * (st_xport_want_scratch()): 4 x 1922 us x 1.43 = 11.0 ms = 2.06 blocks,
+ * 2.56 in the gates' storage model. Taken as 2.75. With the 3-sector figure
+ * a record moving steadily at the stroke's own speed was held under it on
+ * the block it entered every pair -- 1020 frames over 3.5 blocks is 1.14x --
+ * for a read that had a block to spare. */
+#define ST_XPORT_GOV_FETCH2_Q8 704u   /* 2.75 blocks */
+/* ...and the least time it assumes is still needed, for pairs: 1.25 blocks,
+ * so the record may use four fifths of what is left in a block (two thirds
+ * with the 3-sector reads). A pair is 1020 frames and a stroke uses 320 a
+ * block: with 1.5 blocks the last block before every pair landed was shaved
+ * by a tenth, on every stroke longer than a pair. It still cannot reach the
+ * edge. */
+#define ST_XPORT_GOV_MIN2_Q8  320u    /* 1.25 blocks */
 #define ST_XPORT_GOV_MIN_Q8   384u    /* 1.5 blocks */
 #define ST_XPORT_GOV_FREE     UINT32_MAX
 
@@ -503,9 +635,12 @@ ST_XPORT_INLINE uint32_t st_xport_gov_cap(st_xport_gov_t *g, uint32_t runway,
 	} else if (runway <= batch && g->age < 255u) {
 		g->age++;
 	}
-	need = ST_XPORT_GOV_FETCH_Q8;
-	if ((uint32_t)g->age * 256u + ST_XPORT_GOV_MIN_Q8 >= need) {
-		need = ST_XPORT_GOV_MIN_Q8;
+	const uint32_t least = (refill == ST_XPORT_SCR_RUN) ? ST_XPORT_GOV_MIN2_Q8
+							     : ST_XPORT_GOV_MIN_Q8;
+
+	need = (refill == ST_XPORT_SCR_RUN) ? ST_XPORT_GOV_FETCH2_Q8 : ST_XPORT_GOV_FETCH_Q8;
+	if ((uint32_t)g->age * 256u + least >= need) {
+		need = least;
 	} else {
 		need -= (uint32_t)g->age * 256u;
 	}

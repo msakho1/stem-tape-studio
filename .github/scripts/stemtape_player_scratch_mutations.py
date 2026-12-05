@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
 """
 stemtape_player_scratch_mutations.py -- prove tests/test_scratch_gate.c goes
-red when master scratch (st72) stops being one tape moved by one hand.
+red when master scratch (st72; st73; st74) stops being one tape moved by one
+hand.
+
+st74 replaced the stroke (a steady speed for as long as a direction is held,
+where st73 had a throw that ran down) and what is kept in memory under the
+hand (pairs centred on the head, where st72/st73 had a directional batch and
+one neighbour). The mutations of the parts that no longer exist were
+REPLACED, under the same numbers, by the st74 form of the same failure --
+each says so -- and five were added for the st74 request's own list: lost
+short gestures, an automatic slowdown, a wrong displacement, hidden
+playback, a wrong release, loop movement limited to a subdivision.
 
 Each mutation edits PRODUCTION SOURCE -- st_scratch.h, st_transport.h,
 st_stem_stream.c, st_ctl_pass.h, st_rs_cursor.h -- or, for the handful of
@@ -20,6 +30,7 @@ leakage, a lost release, a wrong scrub.
 Usage: stemtape_player_scratch_mutations.py [report.md]
 """
 
+import concurrent.futures
 import os
 import shutil
 import subprocess
@@ -32,7 +43,8 @@ GATE = f"{TESTS}/test_scratch_gate.c"
 DEPS = [f"{SRC}/st_stem_stream.c", f"{SRC}/st_stem_bufmbox.c", f"{SRC}/st_pitch.c",
         f"{SRC}/st_planar.c", f"{SRC}/st_sector_v11.c", f"{SRC}/st_crc32.c",
         f"{SRC}/st_checksum32.c", f"{SRC}/st_fx_ctl.c", f"{SRC}/st_ctl.c",
-        f"{SRC}/st_loop.c", f"{SRC}/st_ladder.c", f"{SRC}/st_pwr_hold.c"]
+        f"{SRC}/st_loop.c", f"{SRC}/st_ladder.c", f"{SRC}/st_pwr_hold.c",
+        f"{SRC}/st_beat_phase.c"]
 SCR = f"{SRC}/st_scratch.h"
 XPORT = f"{SRC}/st_transport.h"
 STREAM = f"{SRC}/st_stem_stream.c"
@@ -81,12 +93,12 @@ MUTATIONS = [
 
     # ---- the velocity ------------------------------------------------------
     ("SM-7 forward under the hand is the song's own speed (st72's forward defect)", SCR,
-     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16 : x->stroke_q16;\n",
-     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16\n"
-     "\t\t\t     : ((dir > 0) ? normal_q16 : x->stroke_q16);\n", [],
-     "THE st72 HARDWARE DEFECT: FUNCTION + rocker forward commands the speed the "
-     "tape already has. Nothing changes, sample for sample, and it sounds like "
-     "nothing happened."),
+     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
+     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16\n"
+     "\t\t\t\t\t  : ((dir > 0) ? normal_q16 : speed);\n", [],
+     "THE st72 HARDWARE DEFECT: FUNCTION + rocker forward commands the speed "
+     "the tape already has. Nothing changes, sample for sample, and it sounds "
+     "like nothing happened."),
 
     ("SM-8 with the rocker at rest the tape plays on under the hand", SCR,
      "\t\ttarget = free_target = 0;\n",
@@ -100,22 +112,22 @@ MUTATIONS = [
      "sound laid over a transport that never moved."),
 
     ("SM-10 the velocity steps instead of slewing", SCR,
-     "\tint32_t slew = (int32_t)ST_SCR_SLEW_Q16;\n",
+     "\tint32_t slew = (g > (int32_t)ST_RS_ONE) ? g : (int32_t)ST_RS_ONE;\n",
      "\tint32_t slew = (int32_t)(8u * ST_RS_ONE);\n", [],
      "Every push is an instantaneous change of speed -- and of direction: a "
-     "click, and no time for storage to turn round."),
+     "turn that does not pass through zero is a step in the velocity, and no "
+     "time for storage to turn round."),
 
     ("SM-11 engaging starts the velocity from rest", SCR,
-     "\t\tx->active     = true;\n\t\tx->v_q16      = (int32_t)normal_q16;\n",
-     "\t\tx->active     = true;\n\t\tx->v_q16      = 0;\n", [],
-     "The first block under the hand is a dead stop whatever the tape was "
-     "doing."),
+     "\t\tx->active = true;\n\t\tx->v_q16  = (int32_t)normal_q16;\n",
+     "\t\tx->active = true;\n\t\tx->v_q16  = 0;\n", [],
+     "The first block under the hand is a dead stop whatever the tape was doing."),
 
-    ("SM-12 the scrub runs at a stroke's peak", SCR,
-     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16 : x->stroke_q16;\n",
-     "\t\twant = scrub ? ST_SCR_PEAK_Q16 : x->stroke_q16;\n", [],
-     "CONTINUOUS 2x: the speed the analysis says four stems cannot be read at. "
-     "The peak is a transient out of memory; the scrub is not."),
+    ("SM-12 the scrub is no faster than a stroke", SCR,
+     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
+     "\t\tconst uint32_t want = scrub ? speed : speed;\n", [],
+     "Holding a direction for a second does nothing: the 1.5x scrub the "
+     "device accepted (st73, 8/8) is gone."),
 
     ("SM-13 the hand never lets go of the rate", SCR,
      "\tif (!on && x->v_q16 == target) {\n\t\tx->active = false;\n\t\treturn false;\n\t}\n",
@@ -164,15 +176,15 @@ MUTATIONS = [
      "Nothing is read behind the head: every sector the tape backs into is a "
      "miss and a stall."),
 
-    ("SM-21 the backward request leaves the batch being played out of its window", XPORT,
-     "\t\tif (!st->reverse && from_pin && back_req != ST_XPORT_NO_REQ) {\n"
-     "\t\t\treturn back_req;\n\t\t}\n"
-     "\t\treturn (b > 0u) ? (b - 1u) * refill : 0u;\n",
-     "\t\tif (!st->reverse && from_pin && back_req != ST_XPORT_NO_REQ) {\n"
-     "\t\t\treturn back_req;\n\t\t}\n"
-     "\t\treturn (b > 1u) ? (b - 2u) * refill : 0u;\n", [],
-     "THE RING IS GIVEN AWAY ON A CHANGE OF DIRECTION: the producer overwrites "
-     "the batch under the head with one two batches below it."),
+    ("SM-21 under a hand the ring leans off the pair ahead (st74)", XPORT,
+     "\treturn below * ST_XPORT_SCR_RUN;                             /* b-1, b, b+1 */\n",
+     "\treturn ((b > 1u) ? (b - 2u) : 0u) * ST_XPORT_SCR_RUN;\n", [],
+     "THE RING IS GIVEN AWAY: the window under the hand is the pair being "
+     "played and the two BEHIND it, so every stroke forward runs out of tape "
+     "at the end of its pair. (st72/st73's form of this -- the directional "
+     "request for an ordinary stem leaving out the batch under the head -- "
+     "mutated st_xport_want(), which an ordinary stem under a hand no longer "
+     "goes through.)"),
 
     ("SM-22 the far side of a backward wrap is not fetched ahead of it", XPORT,
      "\t\tif (!st->reverse && from_pin && back_req != ST_XPORT_NO_REQ) {\n",
@@ -180,17 +192,23 @@ MUTATIONS = [
      "Every backward lap of a loop stalls three to six blocks while the top of "
      "the window is read."),
 
-    ("SM-23 storage is asked only once the velocity has changed sign", None,
-     "", "", ["-DTG_SCR_WANT_FOLLOWS_VELOCITY"],
-     "The two blocks the tape spends slowing down are not used: the read for "
-     "the far side of a turn starts late, and (modelled) stalled blocks go up "
-     "roughly tenfold."),
+    ("SM-23 a scrub's ring leans the way the record is NOT going (st74)", XPORT,
+     "\treturn ((cmd & ST_XPORT_CMD_SCRUB) != 0u) ? cmd_dir : 0;\n",
+     "\treturn ((cmd & ST_XPORT_CMD_SCRUB) != 0u) ? -cmd_dir : 0;\n", [],
+     "The scrub is fed from behind: the two pairs it keeps are the ones it "
+     "has just left, and 1.5x is held to what one pair ahead can supply. "
+     "(st72/st73's form -- storage asked by the velocity's sign instead of "
+     "the command's -- was a flag on the directional request, which the hand "
+     "no longer uses for ordinary stems.)"),
 
-    ("SM-24 a stopping tape keeps asking in the direction it was going", XPORT,
-     "\tif (cmd_dir == 0) {\n\t\t/* THE HAND IS STOPPING THE TAPE, OR HOLDING IT STILL.",
-     "\tif (cmd_dir == 0 && batch == 0u) {\n\t\t/* THE HAND IS STOPPING THE TAPE, OR HOLDING IT STILL.", [],
-     "A push the other way from rest finds the neighbouring batch absent "
-     "however near it the head was resting."),
+    ("SM-24 a backward scrub's window opens two pairs down before the pair below is in (st74)", XPORT,
+     "\t\tif (!st_xport_pair_in(mb, below, sector_count)) {\n",
+     "\t\tif (below == 0xFFFFFFFFu) {\n", [],
+     "THE FILL ORDER: the streamer fills a window from its low end, so a "
+     "scrub backward with two pairs missing is handed the FAR one first "
+     "while the head runs out of tape at the near one. (st72/st73's form -- "
+     "a stopping tape asking in the direction it was going -- mutated the "
+     "directional request, which the hand no longer uses for ordinary stems.)"),
 
     ("SM-25 four stems going backward are walked as four cursors", CUR,
      "\tif (dirs[0] == 0) {\n\t\treturn false;\n\t}\n\tfor (sp = 1; sp < ST_PL_STEMS; sp++) {\n"
@@ -263,17 +281,22 @@ MUTATIONS = [
      "reaches the start, parks, and no longer plays when the hand turns away."),
 
     # ---- st73: the stroke ---------------------------------------------------
-    ("SM-36 a press has no peak: every stroke is the drag", SCR,
-     "\t\t\tx->stroke_q16 = ST_SCR_PEAK_Q16;\n\t\t\tx->struck = true;\n",
-     "\t\t\tx->stroke_q16 = ST_SCR_DRAG_Q16;\n\t\t\tx->struck = true;\n", [],
-     "NOT VINYL (st72 on the device): every gesture is forward or reverse "
-     "playback at one speed."),
+    ("SM-36 a held direction does not hold its speed: the firmware bends it", SCR,
+     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
+     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16\n"
+     "\t\t\t: (((uint32_t)(x->v_q16 < 0 ? -x->v_q16 : x->v_q16) >= speed)\n"
+     "\t\t\t   ? (speed * 3u) / 4u : speed);\n", [],
+     "THE st73 HARDWARE DEFECT, under another name: a press reaches its speed "
+     "and the firmware then runs it down, by itself, with the rocker simply "
+     "held -- an automatic pitch contour on every stroke (\"a horn\"), and a "
+     "forward hold that goes slower than it started."),
 
-    ("SM-37 a stroke never runs down", SCR,
-     "\t\tx->stroke_q16 -= (x->stroke_q16 - ST_SCR_DRAG_Q16) >> ST_SCR_DECAY_SHIFT;\n",
-     "\t\tx->stroke_q16 -= 0u;\n", [],
-     "A UNIFORM RESPONSE: a long press is the peak held, a short one the same "
-     "speed for less time."),
+    ("SM-37 the stroke's speed is a fixed number, not the record's own times a ratio", SCR,
+     "\tconst uint32_t speed = st_scr_speed_q16(normal_q16);\n",
+     "\tconst uint32_t speed = ST_SCR_SPEED_Q16;\n", [],
+     "At the top of the pitch range the song is already at 1.155x and a "
+     "forward stroke at a fixed 1.19x is 3% faster: st72's inaudible forward "
+     "scratch again, for a pitched-up song."),
 
     ("SM-38 the same direction pressed again is not a new stroke", SCR,
      "\t\tif (dir != (int)x->dir || seq != x->seq) {\n",
@@ -287,10 +310,10 @@ MUTATIONS = [
      "The two directions are no longer the same gesture."),
 
     ("SM-40 the storage cap is ignored", SCR,
-     "\t\tmag = (want > cap) ? cap : want;\n",
-     "\t\tmag = (want > cap) ? want : want;\n", [],
+     "\t\tconst uint32_t mag = (want > cap) ? cap : want;\n",
+     "\t\tconst uint32_t mag = (want > cap) ? want : want;\n", [],
      "A stroke runs off the edge of memory at full speed and stalls: st72's "
-     "hard gap at a turn, at twice the speed."),
+     "hard gap at a turn."),
 
     ("SM-41 the governor can hold a pushed tape at a dead stop", SCR,
      "\t\tconst uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16\n"
@@ -306,23 +329,23 @@ MUTATIONS = [
 
     ("SM-43 the scrub steps in", SCR,
      "\t\t\tslew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;\n",
-     "\t\t\tslew = (int32_t)ST_SCR_SLEW_Q16;\n", [],
+     "\t\t\tslew = g;\n", [],
      "The transition into the scrub is a jump in speed, not an acceleration."),
 
-    ("SM-44 a stroke runs down before the tape has reached it", SCR,
-     "\tif (on && dir != 0 && !scrub && x->v_q16 == target) {\n",
-     "\tif (on && dir != 0 && !scrub) {\n", [],
-     "The peak is never the peak: by the time the slew has brought the tape up, "
-     "the throw has already lost a quarter of itself."),
+    ("SM-44 under a hand the ring is still st73's directional triples", None,
+     "", "", ["-DTG_SCR_NO_CENTRED_RING"],
+     "A stroke and its return are no longer tape that is already there: the "
+     "ring holds the batch being played and ONE neighbour, on the side the "
+     "hand was last going, and every turn is a read per stem."),
 
     ("SM-45 the scrub hold is four seconds again", SCR,
      "#define ST_SCR_SCRUB_HOLD_MS 750u\n",
      "#define ST_SCR_SCRUB_HOLD_MS 4000u\n", [],
      "st72 on the device: much too long."),
 
-    ("SM-46 the gesture reads the rail before the debounce", SCR,
-     "\tconst int8_t deb = st_scr_rocker_dir(in->vdeb);\n",
-     "\tconst int8_t deb = st_scr_rocker_dir(in->vraw);\n", [],
+    ("SM-46 one raw reading of the rail is a direction", SCR,
+     "#define ST_SCR_SETTLE 2u\n",
+     "#define ST_SCR_SETTLE 1u\n", [],
      "A FORWARD PRESS BEGINS WITH A BACKWARD STROKE: the rocker-up plateau is "
      "above the rocker-down band, and one sample caught on the sweep is a "
      "direction."),
@@ -377,6 +400,47 @@ MUTATIONS = [
      "THE FIRST FORWARD STROKE IS SLOWER THAN THE SONG: the fetch that has "
      "nearly finished is taken to be starting on the block the rocker goes "
      "down."),
+
+    # ---- st74 ---------------------------------------------------------------
+    ("SM-58 the gesture waits for the rail's shared three-pass debounce (st73)", None,
+     "", "", ["-DST_SCR_USE_SHARED_DEBOUNCE"],
+     "LOST AND LATE SHORT GESTURES: a third control pass before the record "
+     "moves, on a stroke that is five to fifteen passes long -- and a press "
+     "shorter than three passes is never a stroke at all."),
+
+    ("SM-59 in a loop the record is held at every beat line", XPORT,
+     "\t\t\tconst uint32_t dist = (d < 0) ? (pos - lp_lo + 1u) : (lp_end - pos);\n",
+     "\t\t\tconst uint32_t q = ((lp_end - lp_lo) / 4u) ? ((lp_end - lp_lo) / 4u) : 1u;\n"
+     "\t\t\tconst uint32_t dist = (d < 0) ? (pos - lp_lo + 1u) : (lp_end - pos);\n"
+     "\t\t\tif (run > ((d < 0) ? ((pos - lp_lo) % q) + 1u : q - ((pos - lp_lo) % q))) {\n"
+     "\t\t\t\trun = (d < 0) ? ((pos - lp_lo) % q) + 1u : q - ((pos - lp_lo) % q);\n"
+     "\t\t\t\te = (d < 0) ? (pos - run) : (pos + run);\n"
+     "\t\t\t}\n", [],
+     "SUBDIVISION-LIMITED LOOP MOVEMENT (the st73 hardware report, made true): "
+     "the hand's runway ends at the next quarter of the window, so the "
+     "governor brings the record to a crawl at every one of them and a held "
+     "direction barely leaves the beat it started in."),
+
+    ("SM-60 a stroke backward is slower than a stroke forward", SCR,
+     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)mag;\n",
+     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)((mag * 7u) / 8u);\n", [],
+     "INCORRECT DISPLACEMENT: equal presses are unequal distances, so a baby "
+     "scratch walks forward along the record an eighth of a stroke at a time."),
+
+    ("SM-61 the hand's speed at rest is not zero", SCR,
+     "\t\ttarget = free_target = 0;\n",
+     "\t\ttarget = free_target = (int32_t)(normal_q16 / 32u);\n", [],
+     "HIDDEN PLAYBACK: with FUNCTION held and the rocker at rest the record "
+     "creeps on, and where it is let go is not where it was stopped."),
+
+    ("SM-62 letting go is a run-up: the song comes back to speed over a dozen blocks", SCR,
+     "\td = st_scr_step(x->v_q16, target, scrub, speed);\n",
+     "\td = on ? st_scr_step(x->v_q16, target, scrub, speed)\n"
+     "\t       : ((target > x->v_q16) ? ((target - x->v_q16 > 4096) ? 4096 : target - x->v_q16)\n"
+     "\t\t\t\t      : ((x->v_q16 - target > 4096) ? -4096 : target - x->v_q16));\n", [],
+     "INCORRECT RELEASE: with the hand off the record it winds back up to "
+     "speed like a tape machine, a pitch sweep nobody played, instead of "
+     "being the song again at once."),
 ]
 
 
@@ -435,8 +499,17 @@ def main():
               f"Baseline (unmutated): `{detail}`", "",
               "| # | Mutation | Result | What it re-introduces |", "|---|---|---|---|"]
     holes = 0
-    for name, path, old, new, cflags, why in MUTATIONS:
-        status, detail = build_and_run_in_copy(root, path, old, new, cflags)
+    # ST_MUT_ONLY=SM-5,SM-21 runs a subset while a gate is being worked on.
+    # The count line below then says so, and CI's grep for it fails -- which
+    # is the point: a subset proves nothing about the rest.
+    only = [t for t in os.environ.get("ST_MUT_ONLY", "").split(",") if t]
+    muts = [m for m in MUTATIONS if not only or m[0].split(" ", 1)[0] in only]
+    # Each mutant is built and run in its own copy of the tree, so they are
+    # independent: run them side by side, report them in list order.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+        results = list(pool.map(
+            lambda m: build_and_run_in_copy(root, m[1], m[2], m[3], m[4]), muts))
+    for (name, path, old, new, cflags, why), (status, detail) in zip(muts, results):
         if status == "red":
             verdict = f"red -- {detail}"
         elif status == "nobuild":
@@ -452,8 +525,11 @@ def main():
         tag, rest = name.split(" ", 1)
         report.append(f"| {tag} | {rest} | {verdict.replace('|', '/')} | {why} |")
     report.append("")
-    report.append(f"All {len(MUTATIONS)} mutations compile and turn the gate red."
-                  if holes == 0 else f"**{holes} HOLE(S).**")
+    if only:
+        report.append(f"SUBSET ({len(muts)} of {len(MUTATIONS)}): {holes} hole(s). Not a result.")
+    else:
+        report.append(f"All {len(MUTATIONS)} mutations compile and turn the gate red."
+                      if holes == 0 else f"**{holes} HOLE(S).**")
     report.append("")
     report.append("What this does not prove: that a scratch sounds or feels right on "
                   "the device, or that the real eMMC keeps up. It proves the gate can "
