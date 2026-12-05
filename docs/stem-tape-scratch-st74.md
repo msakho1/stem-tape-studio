@@ -1058,7 +1058,7 @@ rather pull them on your word than on my arithmetic.
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
 | st72 | `ec50d57` | master scratch — partial, 61/64 |
 | st73 | `7db38e3` | master scratch corrected — partial, 36/54, scratch 2/10 |
-| st74 | see §20 | awaiting hardware |
+| st74 | `f950cd4` | awaiting hardware |
 
 None of the earlier binaries or tags was touched.
 
@@ -1066,6 +1066,72 @@ None of the earlier binaries or tags was touched.
 
 ## 20. Build identity
 
-Recorded by the commit after this one, from CI's build of this tree: the
-image is built from the commit that adds this document, and a document
-cannot contain its own commit's hash.
+| | |
+|---|---|
+| Build tag | `st74` (boot banner `STEMTAPE BUILD st74`) |
+| Commit | `f950cd40f32d579848f576ea1dad6205bfb98888` |
+| Binary | 137,676 B |
+| SHA-256 | `d8a4bbeb104c1a722190190afffdcc08ab4fc8512f1345b2455c0c59212c1059` |
+| RAM | 224,734 B used, 37,410 B free — 4,642 B above the 32,768 B floor |
+| CI | run 47556611643 — four jobs green; 86 steps in the firmware job |
+
+**It took three runs, and both failures were mine.**
+
+| Run | Tip | |
+|---|---|---|
+| 47554431826 | `57fd6d1` | failed: I had retitled an FX-composition case and left the step that checks it still runs looking for the old words. The gate had passed. |
+| 47555292959 | `4873bcf` | failed: the new render tool used `exp()`, `sin()` and three more without `<math.h>`. It built here under `-w`; CI's compiler makes that an error. Everything before that step passed, including the image and the scratch gate with its 60 mutations. |
+| 47556611643 | `f950cd4` | green |
+
+Neither fix touched firmware source: the image's SHA-256 is the same in all
+three runs. After the first failure I checked every case list in the
+workflow — eight lists, 96 phrases — against the output of the gate it
+names; after the second the render tool is built with `-Wall -Wextra
+-Werror`, and its 24 WAVs and table are byte-identical to the ones in the
+package I had already sent you.
+
+The commits, in order:
+
+| Commit | |
+|---|---|
+| `ef20691` | the hand's speed, the centred ring, the scratch gate, the renderer, the scratch mutations |
+| `65761d6` | the lights |
+| `d0a00bd` | the FX target |
+| `19d1679` | `main.c`'s side, the diagnostics, the wiring check, the CI steps — **the firmware sources do not change after this** |
+| `57fd6d1` | this document |
+| `4873bcf` | ci: the FX-composition case list |
+| `f950cd4` | ci: the renderer's includes — **the st74 image as built and reported** |
+
+CI runs on the branch tip; the first three are not green on their own
+(`main.c` and the wiring check that describe them arrive in `19d1679`).
+
+### Measured on the image **[CI]**
+
+| | st73 | st74 |
+|---|---|---|
+| Binary | 135,836 B | 137,676 B (+1,840) |
+| RAM used / free | 224,734 / 37,410 | 224,734 / 37,410 |
+| `g_stem_*` state (the `stemtape` category, cap 4,096) | 1,219 B | 1,298 B (+79) |
+| `stem_audio_block` frame | 380 B | 396 B |
+| `stem_render_run` frame | 228 B | 228 B |
+| `st_fx_process_block` frame | 100 B | 100 B |
+| FX rack, all four, cycles per frame (of 1,333) | 242.2 | 242.2 |
+| FX rack, worst block | 541.8 | 541.8 |
+| `st_fx_visual()`, worst, per frame | 1.72 | 2.02 |
+
+The linker's total did not move although 79 bytes of state were added: it is
+absorbed by alignment. The rack's kernels cost what they did; the telemetry
+read costs 0.3 cycles a frame more for the filter's running average.
+
+CI's own gate output: scratch 20 cases / 5,201 checks; LED matrix 14 / 406;
+LED composition 9 / 648; FX composition 19 / 540; FX control 24 / 120;
+transport 20 / 13,425. All 60 scratch, 38 LED, 34 FX-composition, 29 FX-rack
+and 25 transport mutations compile and turn their gate red, as do the other
+nine suites. The render step's table for the build's own model is the one
+in §4.
+
+### The renders
+
+CI artifact `stemtape-player-audit`, `audit/scratch-render/`: 24 WAVs, 24
+traces, 24 gesture files, `report.md`, `baby.svg`, `README.txt`. The same
+files were sent as `stemtape-st74-scratch-renders.zip`.
