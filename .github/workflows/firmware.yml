@@ -3132,17 +3132,17 @@ jobs:
           ./audit/test_scratch_gate | tee audit/scratch-gate.txt
           grep -q 'SCRATCH GATE PASSED' audit/scratch-gate.txt
           for Q in 'the gesture: FUNCTION alone is nothing' \
-                   "the hand's speed (st74): a direction held is ONE steady speed" \
+                   'the programmed stroke (st75): a press is one flick' \
                    'the governor: the tape may not reach the end of what is in memory' \
                    'FUNCTION held alone for three seconds' \
                    'engage, turn, rest, release through the real control pass' \
-                   'FUNCTION + rocker FORWARD, from the rail (st73)' \
-                   'the response, through the real control pass' \
+                   'FUNCTION + rocker FORWARD, from the rail (st73; st75)' \
+                   'the response, through the real control pass (st75)' \
                    'the scrub: not before 750 ms' \
                    'tape in hand and tape to be fetched' \
                    'a stroke back then the same stroke forward' \
                    'a thousand changes of direction' \
-                   'storage: sustained backward costs what forward costs' \
+                   'storage: sustained backward fetches what forward fetches' \
                    'starvation under the hand' \
                    'loops: backward the tape wraps at loop start' \
                    'the whole loop under the hand (st74)' \
@@ -3156,17 +3156,17 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_scratch_mutations.py \
             audit/scratch-mutations.md | tee audit/scratch-mut.txt
-          grep -q 'All 60 mutations compile and turn the gate red' audit/scratch-mutations.md
+          grep -q 'All 70 mutations compile and turn the gate red' audit/scratch-mutations.md
           {
-            echo '### Stem Tape master scratch (st72, reworked st73, st74)'
+            echo '### Stem Tape master scratch (st72, reworked st73, st74, st75)'
             echo '```text'
             grep -E '^case|^    |PASSED|FAILED' audit/scratch-gate.txt
             echo '```'
             cat audit/scratch-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Stem Tape SCRATCH RENDERS -- the gestures as audio, every model, for the ear (st74)
-        # THREE HARDWARE ROUNDS WERE JUDGED BY EAR AND FAILED BY EAR, after
+      - name: Stem Tape SCRATCH RENDERS -- the gestures as audio, for the ear (st74; st75)
+        # FOUR HARDWARE ROUNDS WERE JUDGED BY EAR AND FAILED BY EAR, after
         # passing every gate above -- a gate can hold a position and cannot
         # hear. This step makes the thing that can be listened to BEFORE a
         # build is flashed: one fixed set of rocker gestures (single short
@@ -3174,17 +3174,15 @@ jobs:
         # strokes, short-short-long, a stationary hold, both scrubs, the
         # release) rendered through the production gesture, control pass,
         # transport, stream, ring and resampler cursor -- the same rig the
-        # scratch gate runs, with real PCM for tape and every output frame
-        # written to a WAV.
+        # scratch gate runs, with real PCM for tape, the fader applied, and
+        # every output frame written to a WAV.
         #
-        # Seven responses over the same audio and the same gestures:
-        # ordinary playback, st73 (re-created from its source, with st73's
-        # debounce and ring), st74, a fixed 1.00x / 1.25x / 1.50x, a
-        # directional-force model and a cadence model. For the four-stem mix,
-        # for the vocal-like stem alone and for the drums alone. Each with a
-        # per-block trace (commanded and effective velocity, position,
-        # runway, governor, stalls, reads) and the gesture timestamps, and
-        # one table of what the traces say.
+        # Four responses over the same audio and the same gestures: ordinary
+        # playback, st73 and st74 (re-created from their sources) and st75,
+        # this build's own. For the four-stem mix, for the vocal-like stem
+        # alone and for the drums alone. Each with a per-block trace
+        # (commanded and effective velocity, position, runway, governor,
+        # stalls, reads, stroke mode, fader) and the gesture timestamps.
         #
         # THE SOURCE AUDIO IS SYNTHESISED BY THE TOOL -- the repository
         # holds no recordings -- and is original. NOTHING HERE IS A VERDICT:
@@ -3210,35 +3208,42 @@ jobs:
             -o audit/scratch_render_st73
           mkdir -p audit/scratch-render
           cp $T/scratch_render.README.txt audit/scratch-render/README.txt
+          : > audit/scratch-render/renders.txt
           for SRC in mix vocal drums; do
             case $SRC in
+              # (st75 scratches the 42 ms of tape under the hand when
+              # the rocker goes down, so each solo take starts where that
+              # stem is sounding at that moment -- the same for every model)
               mix) SOLO="" ;;
-              vocal) SOLO="--solo 0" ;;
-              drums) SOLO="--solo 1" ;;
+              vocal) SOLO="--solo 0 --start-ms 4000" ;;
+              drums) SOLO="--solo 1 --start-ms 4800" ;;
             esac
-            for M in playback st74 a100 a125 a150 b c; do
-              ./audit/scratch_render --model $M --out audit/scratch-render/${SRC}_$M $SOLO > /dev/null
+            for M in playback st74 st75; do
+              ./audit/scratch_render --model $M --out audit/scratch-render/${SRC}_$M $SOLO \
+                >> audit/scratch-render/renders.txt
             done
-            ./audit/scratch_render_st73 --model st73 --out audit/scratch-render/${SRC}_st73 $SOLO > /dev/null
+            ./audit/scratch_render_st73 --model st73 --out audit/scratch-render/${SRC}_st73 $SOLO \
+              >> audit/scratch-render/renders.txt
           done
+          cat audit/scratch-render/renders.txt
           ( cd audit/scratch-render
             python3 ../../$T/scratch_render_report.py report.md baby.svg \
-              playback=mix_playback st73=mix_st73 st74=mix_st74 a100=mix_a100 \
-              a125=mix_a125 a150=mix_a150 b=mix_b c=mix_c > /dev/null )
-          test "$(ls audit/scratch-render/*.wav | wc -l)" = 24
-          # What the traces must say about the build's own model, or the
-          # render is not of the thing the gate checked: a held forward
-          # stroke never under its own speed before the scrub, no stalled
-          # block anywhere in the gestures.
-          grep -E '^\| st74 \|' audit/scratch-render/report.md | tee audit/scratch-render/st74-row.txt
-          awk -F'|' '/^\| st74 \|/ { v = $11; gsub(/[^0-9.]/, "", v); gsub(/ /, "", $15);
-                 if (v + 0 < 1.18 || $15 != "0") {
-                   print "::error::st74 row: forward hold slowest " v "x, stalled " $15; exit 1 } }' \
-            audit/scratch-render/report.md
+              playback=mix_playback st73=mix_st73 st74=mix_st74 st75=mix_st75 > /dev/null )
+          test "$(ls audit/scratch-render/*.wav | wc -l)" = 12
+          # What the render must say about the build's own model, or it is
+          # not of the thing the gate checked: every one of the take's 74
+          # presses thrown as a flick, every flick with its whole fragment
+          # in memory, and no stalled block anywhere in the gestures.
+          grep -E '^st75 .*mix_st75\.wav .* stalled 0, strokes 74, .* flicks 74, without-tape 0, ' \
+            audit/scratch-render/renders.txt || {
+              echo "::error::the st75 render is not 74 whole flicks with no stall"; exit 1; }
           rm -f audit/scratch_render audit/scratch_render_st73
           {
-            echo '### Stem Tape scratch renders (st74) -- for listening; nothing here is a verdict'
+            echo '### Stem Tape scratch renders (st75) -- for listening; nothing here is a verdict'
             echo
+            echo '```text'
+            cat audit/scratch-render/renders.txt
+            echo '```'
             cat audit/scratch-render/report.md
             echo
             echo 'WAV, trace and gesture files: artifact `stemtape-player-audit`, `audit/scratch-render/`.'

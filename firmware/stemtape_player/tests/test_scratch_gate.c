@@ -39,12 +39,14 @@
 #include "st_pwr_hold.h"
 #include "st_beat_phase.h"
 
-/* The stroke's speed, and one block's slew, for a record playing at `n`
- * (st_scratch.h: the slew is the stroke's own speed, never under nominal).
- * The bare names are those at pitch 0, which most cases here run at. */
-#define SPEED_AT(n)      st_scr_speed_q16((uint32_t)(n))
-#define SLEW_AT(n)       ((SPEED_AT(n) > ST_RS_ONE) ? SPEED_AT(n) : ST_RS_ONE)
-#define ST_SCR_SLEW_Q16  SLEW_AT(ST_RS_ONE)
+/* The flick's fastest block, Q16: 512 frames, the resampler's limit. */
+#define FLICK_PEAK_Q16   (512u * 256u)
+/* A flick is ST_SCR_FLICK_FRAMES of tape -- less, above 1x, the one frame
+ * the resampler's cursor is forced past at a sector join (st_rs_cursor.h,
+ * since st57, and not the hand's doing): a fragment crosses four. `d` is
+ * signed Q16 travel in the stroke's own direction. */
+#define FLICK_Q16        ((int64_t)ST_SCR_FLICK_FRAMES << 16)
+#define FLICK_IS(d)      ((d) <= FLICK_Q16 && (d) >= FLICK_Q16 - (4 << 16))
 
 #define A_VDOWN 737
 #define A_VUP   1825
@@ -412,7 +414,7 @@ static void case_engage_and_release(void)
 		CHECK(SCR.active && R.scr_engages == 1,
 		      "half %+d: the session never reached the audio thread", half);
 		printf("    half %+d: rocker down -> first block under the hand: %u blocks "
-		       "(%u ms); -> full reverse: 3 blocks more\n", half,
+		       "(%u ms)\n", half,
 		       (unsigned)blocks_to_active,
 		       (unsigned)(blocks_to_active * BLOCK_US / 1000u));
 		/* three 8 ms passes of debounce, one pass of quantisation, one block */
@@ -429,7 +431,8 @@ static void case_engage_and_release(void)
 		/* now watch every block for a seek */
 		{
 			uint32_t i;
-			const int64_t lim = ((int64_t)ST_SCR_SUSTAIN_Q16 * BLK_FRAMES) + (3 << 16);
+			/* st75: a flick's fastest block is the resampler's limit */
+			const int64_t lim = ((int64_t)ST_RS_RATE_MAX * BLK_FRAMES) + (3 << 16);
 
 			for (i = 0; i < 700u; i++) {
 				const int64_t x0 = xq16();
@@ -452,31 +455,31 @@ static void case_engage_and_release(void)
 					g_jumps++;
 				}
 				if (i == 100u) {
-					/* (at the top of the pitch range a stroke is
-					 * 1.37x and storage may be shaping this very
-					 * block: then it is slower, and says so) */
-					CHECK((SCR.v_q16 <= -(int32_t)SPEED_AT(rate) &&
-					       SCR.v_q16 > -(int32_t)SPEED_AT(rate) - 64) ||
-					      (SCR.governed && SCR.v_q16 < 0 &&
-					       SCR.v_q16 > -(int32_t)SPEED_AT(rate)),
+					/* st75: 100 blocks into a held press the
+					 * flick is long over and the record drags --
+					 * at the drag's speed, whatever the pitch */
+					CHECK(SCR.mode == (uint8_t)ST_SCR_MODE_DRAG &&
+					      (SCR.v_q16 == -(int32_t)ST_SCR_DRAG_Q16 ||
+					       (SCR.governed && SCR.v_q16 < 0)) &&
+					      FADER == ST_SCR_GAIN_OPEN,
 					      "half %+d: a held backward press is %d, want the "
-					      "stroke's speed -%u at this pitch", half,
-					      (int)SCR.v_q16, (unsigned)SPEED_AT(rate));
+					      "drag's -%u at any pitch, fader open", half,
+					      (int)SCR.v_q16, (unsigned)ST_SCR_DRAG_Q16);
 					CHECK(master() < pos_eng,
 					      "half %+d: the tape did not go backwards", half);
 				}
 				if (i == 250u) {
-					CHECK(SCR.active && SCR.v_q16 == 0,
-					      "half %+d: rocker at rest, velocity %d", half,
-					      (int)SCR.v_q16);
+					CHECK(SCR.active && SCR.v_q16 == 0 && FADER == 0u,
+					      "half %+d: rocker at rest, velocity %d, fader %u",
+					      half, (int)SCR.v_q16, (unsigned)FADER);
 				}
 				if (i == 370u) {
-					CHECK((SCR.v_q16 == (int32_t)SPEED_AT(rate) ||
-					       (SCR.governed && SCR.v_q16 > 0)) &&
-					      SCR.target_q16 > (int32_t)rate,
+					CHECK(SCR.mode == (uint8_t)ST_SCR_MODE_DRAG &&
+					      (SCR.v_q16 == (int32_t)ST_SCR_DRAG_Q16 ||
+					       (SCR.governed && SCR.v_q16 > 0)),
 					      "half %+d: a held forward press is %d, want the "
-					      "stroke's speed %u -- and not the song's own %u", half,
-					      (int)SCR.v_q16, (unsigned)SPEED_AT(rate),
+					      "drag's %u (the song is at %u)", half,
+					      (int)SCR.v_q16, (unsigned)ST_SCR_DRAG_Q16,
 					      (unsigned)rate);
 				}
 				if (i == 519u) {
@@ -492,6 +495,8 @@ static void case_engage_and_release(void)
 		      "half %+d: the hand is off (active=%d releases=%d)", half,
 		      (int)SCR.active, R.scr_releases);
 		CHECK(XDIR == 1, "half %+d: the cursors are back in the forward spelling", half);
+		CHECK(FADER == ST_SCR_GAIN_OPEN, "half %+d: the fader is open again (%u)", half,
+		      (unsigned)FADER);
 		CHECK(R.pitch_clicks == 0 && R.half == half && C.rate_q16 == rate,
 		      "half %+d: the pitch was touched (clicks=%d half=%d)", half,
 		      R.pitch_clicks, R.half);
@@ -582,10 +587,10 @@ static void case_forward(void)
 	static const int plateaus[] = { 1220, 951, 1499 };   /* centre and both band edges */
 	unsigned h, pl;
 
-	CASE("FUNCTION + rocker FORWARD, from the rail (st73): the sweep through the "
-	     "bands below is not a stroke; a positive command, a positive velocity "
-	     "that is not the song's, the tape further on than playing would take "
-	     "it; after rest, straight after backward, alternating; no pitch, no FX");
+	CASE("FUNCTION + rocker FORWARD, from the rail (st73; st75): the sweep through the "
+	     "bands below is not a stroke; a positive command, one forward flick of "
+	     "exactly its fragment, then stillness, then the drag; after rest, straight "
+	     "after backward, alternating; no pitch, no FX");
 	for (h = 0; h < 3u; h++) {
 		for (pl = 0; pl < 3u; pl++) {
 			const int half = halves[h];
@@ -631,55 +636,79 @@ static void case_forward(void)
 			      (C.scr_cmd & ST_SCR_CMD_BACK) == 0u,
 			      "half %+d rail %d: the command is 0x%x, want ON|FWD", half,
 			      plateaus[pl], (unsigned)C.scr_cmd);
-			/* ---- VELOCITY: positive, and not the song's */
-			CHECK(SCR.v_q16 > (int32_t)rate && SCR.target_q16 > (int32_t)rate,
-			      "half %+d rail %d: the first block under a forward press is "
-			      "%d (target %d); the song was already at %u", half,
-			      plateaus[pl], (int)SCR.v_q16, (int)SCR.target_q16, (unsigned)rate);
+			/* ---- VELOCITY: one flick, forward, as soon as its tape is
+			 * in hand. From ordinary playback that is not always at
+			 * once (st_scratch.h, ST_SCR_FLICK_WAIT_BLOCKS). */
+			(void)plain_travel;
 			x0 = xq16() - (((int64_t)SCR.v_q16 * BLK_FRAMES));
-			for (i = 0; i < 5u; i++) {
+			{
+				uint32_t waited = 0u;
+
+				while (SCR.mode == (uint8_t)ST_SCR_MODE_WAIT && waited < 20u) {
+					CHECK(SCR.v_q16 == 0 && FADER == 0u,
+					      "half %+d rail %d: waiting for the fragment, the "
+					      "record moved (%d) or was heard (%u)", half,
+					      plateaus[pl], (int)SCR.v_q16, (unsigned)FADER);
+					run_block();
+					waited++;
+				}
+				CHECK(waited <= ST_SCR_FLICK_WAIT_BLOCKS &&
+				      SCR.v_q16 == (int32_t)st_scr_flick_frames[0] * 256 &&
+				      SCR.covered,
+				      "half %+d rail %d: the first forward flick waited %u blocks "
+				      "(at most %u) and opened at %d with its tape in hand=%d",
+				      half, plateaus[pl], (unsigned)waited,
+				      (unsigned)ST_SCR_FLICK_WAIT_BLOCKS, (int)SCR.v_q16,
+				      (int)SCR.covered);
+				if (h == 0u && pl == 0u) {
+					printf("    the first forward stroke from playback waited "
+					       "%u blocks (%u ms) for its fragment\n",
+					       (unsigned)waited, (unsigned)(waited * 16u / 3u));
+				}
+			}
+			for (i = 0; i < ST_SCR_FLICK_BLOCKS + 1u; i++) {
+				if (i >= ST_SCR_FLICK_BLOCKS - 3u && i < ST_SCR_FLICK_BLOCKS && FADER != 0u) {
+					slow++;       /* the cut */
+				}
 				run_block();
-				if (SCR.v_q16 <= 0) {
+				if (SCR.v_q16 < 0) {
 					slow++;
 				}
 			}
-			CHECK(slow == 0u, "half %+d rail %d: %u of the first blocks were not "
-			      "forward", half, plateaus[pl], (unsigned)slow);
-			CHECK(O.scr_vpeak[0] == SPEED_AT(rate) && O.scr_vpeak[1] == 0u &&
+			CHECK(slow == 0u, "half %+d rail %d: %u blocks of the flick went backward "
+			      "or were not cut", half, plateaus[pl], (unsigned)slow);
+			CHECK(O.scr_vpeak[0] == FLICK_PEAK_Q16 && O.scr_vpeak[1] == 0u &&
 			      O.scr_vblocks[1] == 0u && O.scr_travel[1] == 0,
-			      "half %+d rail %d: forward ran at %u (want the stroke's %u), "
+			      "half %+d rail %d: forward peaked at %u (want the flick's %u), "
 			      "and %u blocks went backward", half, plateaus[pl],
-			      (unsigned)O.scr_vpeak[0], (unsigned)SPEED_AT(rate),
+			      (unsigned)O.scr_vpeak[0], FLICK_PEAK_Q16,
 			      (unsigned)O.scr_vblocks[1]);
-			/* ---- RENDERING: the tape is further on than playing takes it */
-			/* (by a quarter at pitch 0; by 8% at the top of the pitch
-			 * range, where the song is already at 1.155x -- the hand's
-			 * speed is the hand's, not a multiple of the song's) */
-			CHECK((uint32_t)((xq16() - x0) >> 16) > plain_travel + plain_travel / 16u,
-			      "half %+d rail %d: six blocks of forward scratch covered %u "
-			      "frames; six blocks of playback cover %u -- no discernible "
-			      "difference", half, plateaus[pl],
-			      (unsigned)((xq16() - x0) >> 16), (unsigned)plain_travel);
-			CHECK(O.scr_travel[0] > 0 && O.scr_stalled == 0u,
+			/* ---- RENDERING: exactly the fragment, and then nothing */
+			CHECK(FLICK_IS(xq16() - x0) && SCR.v_q16 == 0 && FADER == 0u,
+			      "half %+d rail %d: the flick covered %lld Q16 of tape, want "
+			      "%u frames (less a frame a sector join), and left v=%d fader=%u",
+			      half, plateaus[pl],
+			      (long long)(xq16() - x0), (unsigned)ST_SCR_FLICK_FRAMES,
+			      (int)SCR.v_q16, (unsigned)FADER);
+			CHECK(O.scr_travel[0] > 0 && O.scr_stalled == 0u && O.scr_uncovered == 0u,
 			      "half %+d rail %d: nothing travelled, or %u blocks stalled", half,
 			      plateaus[pl], (unsigned)O.scr_stalled);
 
-			/* ---- held: the stroke's speed, which is not the song's */
+			/* ---- held: the drag, which is not the song's speed either */
 			for (i = 0; i < 70u; i++) {
 				run_block();
 			}
-			CHECK(SCR.v_q16 >= (int32_t)SPEED_AT(rate) &&
-			      SCR.v_q16 < (int32_t)SPEED_AT(rate) + 64 &&
-			      SCR.v_q16 != (int32_t)rate,
-			      "half %+d rail %d: held forward is %d, want the stroke's speed %u", half,
-			      plateaus[pl], (int)SCR.v_q16, (unsigned)SPEED_AT(rate));
+			CHECK(SCR.mode == (uint8_t)ST_SCR_MODE_DRAG &&
+			      SCR.v_q16 == (int32_t)ST_SCR_DRAG_Q16 && FADER == ST_SCR_GAIN_OPEN,
+			      "half %+d rail %d: held forward is %d, want the drag's %u, heard",
+			      half, plateaus[pl], (int)SCR.v_q16, (unsigned)ST_SCR_DRAG_Q16);
 
 			/* ---- to rest: the sweep down is not a backward stroke */
 			rocker_off();
 			for (i = 0; i < 30u; i++) {
 				run_block();
 			}
-			CHECK(SCR.active && SCR.v_q16 == 0 && R.scr_strokes[1] == 0 &&
+			CHECK(SCR.active && SCR.v_q16 == 0 && FADER == 0u && R.scr_strokes[1] == 0 &&
 			      R.scr_deb[1] == 0 && O.scr_vblocks[1] == 0u,
 			      "half %+d rail %d: releasing the rocker left v=%d and %d "
 			      "backward strokes, %u backward blocks", half, plateaus[pl],
@@ -697,14 +726,13 @@ static void case_forward(void)
 			/* ---- forward AFTER STATIONARY */
 			O.scr_vpeak[0] = 0u;
 			rocker_to(plateaus[pl]);
-			for (i = 0; i < 12u; i++) {
+			for (i = 0; i < 24u; i++) {
 				run_block();
 			}
-			/* (how high this one goes is storage's to say: the ring kept
-			 * the neighbour the head stood nearer) */
-			CHECK(R.scr_strokes[0] == 2 && O.scr_vpeak[0] > rate &&
-			      O.scr_vpeak[0] >= ST_RS_ONE &&
-			      xq16() > x_rest + ((int64_t)BLK_FRAMES << 16),
+			/* (a second stroke the SAME way is the one that has to wait
+			 * for tape: the ring was keeping the first one's return) */
+			CHECK(R.scr_strokes[0] == 2 && O.scr_vpeak[0] == FLICK_PEAK_Q16 &&
+			      FLICK_IS(xq16() - x_rest),
 			      "half %+d rail %d: forward from rest: %d strokes, peak %u, "
 			      "moved %lld frames", half, plateaus[pl], R.scr_strokes[0],
 			      (unsigned)O.scr_vpeak[0], (long long)((xq16() - x_rest) >> 16));
@@ -718,9 +746,12 @@ static void case_forward(void)
 			for (i = 0; i < 30u; i++) {
 				run_block();
 			}
-			CHECK(SCR.v_q16 < 0 && R.scr_strokes[1] == 1,
-			      "half %+d rail %d: backward is %d after %d strokes", half,
-			      plateaus[pl], (int)SCR.v_q16, R.scr_strokes[1]);
+			CHECK(O.scr_vblocks[1] == ST_SCR_FLICK_BLOCKS && R.scr_strokes[1] == 1 &&
+			      xq16() - x_rest <= (4 << 16) && x_rest - xq16() <= (4 << 16),
+			      "half %+d rail %d: backward was %u blocks after %d strokes, and "
+			      "left the tape %lld Q16 from where the forward flick began", half,
+			      plateaus[pl], (unsigned)O.scr_vblocks[1], R.scr_strokes[1],
+			      (long long)(xq16() - x_rest));
 			{
 				const int64_t xb = xq16();
 				const int s0 = R.scr_strokes[0];
@@ -742,7 +773,7 @@ static void case_forward(void)
 				      "new forward strokes", half, plateaus[pl],
 				      R.scr_strokes[0] - s0);
 				CHECK(fwd_at != 0u && fwd_at <= 6u &&
-				      O.scr_vpeak[0] == SPEED_AT(rate),
+				      O.scr_vpeak[0] == FLICK_PEAK_Q16,
 				      "half %+d rail %d: forward straight after backward: "
 				      "moving forward %u blocks after the rocker, peak %u",
 				      half, plateaus[pl], (unsigned)fwd_at,
@@ -757,6 +788,7 @@ static void case_forward(void)
 				const uint32_t vb0 = O.scr_vblocks[0], vb1 = O.scr_vblocks[1];
 				const int64_t t0 = O.scr_travel[0], t1 = O.scr_travel[1];
 				int64_t xprev = xq16();
+				const int64_t xalt = xq16();
 
 				O.scr_vpeak[0] = O.scr_vpeak[1] = 0u;
 				for (i = 0; i < 40u; i++) {
@@ -801,11 +833,17 @@ static void case_forward(void)
 				      "half %+d rail %d: forty alternating presses were %d "
 				      "forward and %d backward strokes", half, plateaus[pl],
 				      R.scr_strokes[0] - sf, R.scr_strokes[1] - sb);
-				CHECK(O.scr_vpeak[0] == SPEED_AT(rate) &&
-				      O.scr_vpeak[1] == SPEED_AT(rate),
+				CHECK(O.scr_vpeak[0] == FLICK_PEAK_Q16 &&
+				      O.scr_vpeak[1] == FLICK_PEAK_Q16,
 				      "half %+d rail %d: alternating peaked at %u forward and "
 				      "%u backward", half, plateaus[pl], (unsigned)O.scr_vpeak[0],
 				      (unsigned)O.scr_vpeak[1]);
+				CHECK(xq16() - xalt <= (4 << 16) && xalt - xq16() <= (4 << 16) &&
+				      O.scr_uncovered == 0u,
+				      "half %+d rail %d: forty alternating flicks left the tape "
+				      "%lld Q16 from where they began, %u of them without their "
+				      "tape in hand", half, plateaus[pl],
+				      (long long)(xq16() - xalt), (unsigned)O.scr_uncovered);
 				{
 					const int64_t tf = O.scr_travel[0] - t0;
 					const int64_t tb = O.scr_travel[1] - t1;
@@ -866,10 +904,10 @@ static void case_musical(void)
 	int64_t dist[2][3];
 	uint32_t peak[2][3];
 
-	CASE("the response, through the real control pass: a 40 ms tap is a short "
-	     "piece of tape at the stroke's speed; longer presses travel further, in "
-	     "proportion; the two directions answer alike; at rest nothing plays, "
-	     "and release resumes from exactly there");
+	CASE("the response, through the real control pass (st75): a 40 ms tap and a "
+	     "150 ms press are the SAME flick -- one fragment, one shape; a 400 ms press "
+	     "is that flick and then the drag; the two directions answer alike; at rest "
+	     "nothing plays, and release resumes from exactly there");
 	for (dir = 0; dir < 2u; dir++) {
 		for (q = 0; q < 3u; q++) {
 			uint32_t trial;
@@ -918,39 +956,35 @@ static void case_musical(void)
 				check_invariants("press durations");
 			}
 		}
-		CHECK(peak[dir][0] == ST_SCR_SPEED_Q16 && peak[dir][2] == ST_SCR_SPEED_Q16,
-		      "%s: a 40 ms tap ran at %u and a 400 ms press at %u; both are the "
-		      "stroke's one speed %u", dir ? "backward" : "forward",
-		      (unsigned)peak[dir][0], (unsigned)peak[dir][2],
-		      (unsigned)ST_SCR_SPEED_Q16);
+		CHECK(peak[dir][0] == FLICK_PEAK_Q16 && peak[dir][1] == FLICK_PEAK_Q16 &&
+		      peak[dir][2] == FLICK_PEAK_Q16,
+		      "%s: a 40 ms tap peaked at %u, a 150 ms press at %u and a 400 ms press "
+		      "at %u; every press opens with the one flick (%u)",
+		      dir ? "backward" : "forward", (unsigned)peak[dir][0],
+		      (unsigned)peak[dir][1], (unsigned)peak[dir][2], FLICK_PEAK_Q16);
 		{
 			const int64_t a = dir ? -dist[dir][0] : dist[dir][0];
 			const int64_t b = dir ? -dist[dir][1] : dist[dir][1];
 			const int64_t c = dir ? -dist[dir][2] : dist[dir][2];
+			/* what a 400 ms press drags: from ST_SCR_DRAG_AFTER_BLOCKS
+			 * after the press to its end, give or take the control
+			 * pass and the block each end falls on */
+			const int64_t drag = (int64_t)ST_SCR_DRAG_Q16 *
+				((int64_t)400 * 48 - (int64_t)ST_SCR_DRAG_AFTER_BLOCKS * BLK_FRAMES);
+			const int64_t slack = (int64_t)ST_SCR_DRAG_Q16 * BLK_FRAMES * 4;
 
-			CHECK(a > ((int64_t)BLK_FRAMES << 16) && a < b && b < c,
-			      "%s: 40 / 150 / 400 ms presses travelled %lld / %lld / %lld "
-			      "frames", dir ? "backward" : "forward", (long long)(a >> 16),
-			      (long long)(b >> 16), (long long)(c >> 16));
-			/* THE DISTANCE IS THE PRESS: each press travels (its length
-			 * x the stroke's speed), give or take the pass and the
-			 * block its two ends fall on. st73's tap ran at 2x and
-			 * its long press at 0.75x -- the firmware's contour, not
-			 * the hand's. */
-			{
-				const int64_t per40 = (int64_t)ST_SCR_SPEED_Q16 * 48 * 40;
-				const int64_t slack = (int64_t)ST_SCR_SPEED_Q16 * 48 * 14;
-
-				CHECK(a > per40 - slack && a < per40 + slack &&
-				      b > per40 * 150 / 40 - slack && b < per40 * 150 / 40 + slack &&
-				      c > per40 * 10 - slack && c < per40 * 10 + slack,
-				      "%s: 40 / 150 / 400 ms presses travelled %lld / %lld / "
-				      "%lld frames; (length x speed) is %lld / %lld / %lld",
-				      dir ? "backward" : "forward", (long long)(a >> 16),
-				      (long long)(b >> 16), (long long)(c >> 16),
-				      (long long)(per40 >> 16), (long long)((per40 * 150 / 40) >> 16),
-				      (long long)((per40 * 10) >> 16));
-			}
+			/* THE SHORT PRESSES ARE THE SAME STROKE. st74's travelled
+			 * (length x speed) -- the rocker as a speed control, and
+			 * "the track moving faster" was what it sounded like. */
+			CHECK(FLICK_IS(a) && FLICK_IS(b),
+			      "%s: 40 and 150 ms presses travelled %lld and %lld frames; "
+			      "each is one fragment of %u", dir ? "backward" : "forward",
+			      (long long)(a >> 16), (long long)(b >> 16),
+			      (unsigned)ST_SCR_FLICK_FRAMES);
+			CHECK(c > FLICK_Q16 + drag - slack && c < FLICK_Q16 + drag + slack,
+			      "%s: a 400 ms press travelled %lld frames; the flick and then "
+			      "the drag is %lld", dir ? "backward" : "forward",
+			      (long long)(c >> 16), (long long)((FLICK_Q16 + drag) >> 16));
 			printf("    %s: 40 ms tap %lld frames (peak %u.%02ux), 150 ms %lld, "
 			       "400 ms %lld\n", dir ? "backward" : "forward ",
 			       (long long)(a >> 16), (unsigned)(peak[dir][0] >> 16),
@@ -1017,9 +1051,9 @@ static void case_scrub_transition(void)
 {
 	unsigned dir;
 
-	CASE("the scrub: not before 750 ms, then a climb with no step and no seek to "
-	     "the sustained limit; a change of direction or a rest starts the count "
-	     "again; FUNCTION up leaves it");
+	CASE("the scrub: not before 750 ms; forward it steps in from the drag as st73's "
+	     "did, backward it climbs with no step; no seek either way; a change of "
+	     "direction or a rest starts the count again; FUNCTION up leaves it");
 	for (dir = 0; dir < 2u; dir++) {
 		uint32_t i, early = 0u, jump = 0u, steps = 0u, climb_blocks = 0u;
 		int32_t vprev;
@@ -1030,7 +1064,7 @@ static void case_scrub_transition(void)
 		R.fn = true;
 		run_ms(240u);
 		rocker_to(plateau);
-		/* up to just short of the hold: a stroke running down, no scrub */
+		/* up to just short of the hold: the flick, then the drag, no scrub */
 		for (i = 0; i < (ST_SCR_SCRUB_HOLD_MS - 40u) * 1000u / BLOCK_US; i++) {
 			run_block();
 			if ((C.scr_cmd & ST_SCR_CMD_SCRUB) != 0u || R.scr_scrubs != 0) {
@@ -1039,8 +1073,9 @@ static void case_scrub_transition(void)
 		}
 		CHECK(early == 0u, "%s: the scrub began %u blocks early",
 		      dir ? "backward" : "forward", (unsigned)early);
-		CHECK((uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) < ST_SCR_SPEED_Q16 + 64u,
-		      "%s: just before the scrub the tape is at the stroke's speed (%d)",
+		CHECK(SCR.mode == (uint8_t)ST_SCR_MODE_DRAG &&
+		      SCR.v_q16 == (dir ? -1 : 1) * (int32_t)ST_SCR_DRAG_Q16,
+		      "%s: just before the scrub the tape is dragging (%d)",
 		      dir ? "backward" : "forward", (int)SCR.v_q16);
 		/* across the transition */
 		vprev = SCR.v_q16;
@@ -1055,7 +1090,7 @@ static void case_scrub_transition(void)
 			/* (a block the governor had lowered is given back at
 			 * once: that is not the climb) */
 			if (mag - mag_prev > (int32_t)ST_SCR_SCRUB_SLEW_Q16 &&
-			    mag_prev >= (int32_t)ST_SCR_SPEED_Q16) {
+			    mag_prev >= (int32_t)ST_SCR_DRAG_Q16) {
 				steps++;
 			}
 			if (mag > mag_prev) {
@@ -1074,13 +1109,18 @@ static void case_scrub_transition(void)
 		CHECK(R.scr_scrubs == 1 && (C.scr_cmd & ST_SCR_CMD_SCRUB) != 0u,
 		      "%s: one direction held past %u ms is %d scrub transitions",
 		      dir ? "backward" : "forward", ST_SCR_SCRUB_HOLD_MS, R.scr_scrubs);
-		CHECK(steps == 0u && jump == 0u,
-		      "%s: into the scrub the velocity stepped %u times and the position "
-		      "jumped %u", dir ? "backward" : "forward", (unsigned)steps,
-		      (unsigned)jump);
-		CHECK(climb_blocks >= 8u,
-		      "%s: the climb into the scrub took %u blocks -- a step, not an "
-		      "acceleration", dir ? "backward" : "forward", (unsigned)climb_blocks);
+		/* st75: FORWARD IS ONE STEP, as st73's was -- the scrub that was
+		 * preferred on the device; backward keeps st74's climb */
+		/* (forward: the step itself, and at most two blocks the governor
+		 * trims and gives back while the ring goes from centred on the
+		 * head to leaning ahead of it -- 2..3% in this storage model) */
+		CHECK((dir ? (steps == 0u) : (steps >= 1u && steps <= 3u)) && jump == 0u,
+		      "%s: into the scrub the velocity stepped %u times (want %s) and the "
+		      "position jumped %u", dir ? "backward" : "forward", (unsigned)steps,
+		      dir ? "0" : "1..3", (unsigned)jump);
+		CHECK(dir ? (climb_blocks >= 8u) : (climb_blocks >= 1u),
+		      "%s: the climb into the scrub took %u blocks", dir ? "backward" : "forward",
+		      (unsigned)climb_blocks);
 		CHECK((uint32_t)(dir ? -SCR.v_q16 : SCR.v_q16) <= ST_SCR_SUSTAIN_Q16 &&
 		      (uint32_t)(dir ? -SCR.v_q16 : SCR.v_q16) >= ST_SCR_SUSTAIN_Q16 * 9u / 10u,
 		      "%s: the scrub runs at %d, want %u", dir ? "backward" : "forward",
@@ -1096,9 +1136,9 @@ static void case_scrub_transition(void)
 			one_pass_at(800);
 			R.ain1 = A_RDOWN;
 		}
-		run_ms(200u);
+		run_ms(260u);       /* its flick, its stillness, and into its drag */
 		CHECK((C.scr_cmd & ST_SCR_CMD_SCRUB) == 0u && R.scr_scrubs == 1 &&
-		      ((SCR.v_q16 < 0) != (dir != 0u)),
+		      SCR.v_q16 != 0 && ((SCR.v_q16 < 0) != (dir != 0u)),
 		      "%s: turning out of a scrub left the scrub on, or did not turn (v=%d)",
 		      dir ? "backward" : "forward", (int)SCR.v_q16);
 		run_ms(ST_SCR_SCRUB_HOLD_MS - 300u);
@@ -1160,7 +1200,7 @@ static void case_scrub_transition(void)
 			}
 			run_ms(ST_SCR_SCRUB_HOLD_MS - 120u);
 		}
-		CHECK(R.scr_scrubs == 0 && O.scr_vpeak[0] <= ST_SCR_SUSTAIN_Q16,
+		CHECK(R.scr_scrubs == 0 && O.scr_struck == 40u,
 		      "alternating for %u s scrubbed %d times",
 		      (unsigned)(40u * (ST_SCR_SCRUB_HOLD_MS - 120u) / 1000u), R.scr_scrubs);
 		check_invariants("alternating short of the hold");
@@ -1175,70 +1215,95 @@ static void case_transient_and_sustained(void)
 {
 	unsigned dir;
 
-	CASE("tape in hand and tape to be fetched: a stroke runs at its speed out of "
-	     "what is already in memory; near the edge of memory the whole tape eases "
-	     "instead of stalling; a late stem slows all four alike; slow storage "
-	     "slows the scrub, it does not break it");
+	CASE("tape in hand and tape to be fetched: a flick with its fragment in memory "
+	     "is played as written with no read; one without it waits, briefly; near "
+	     "the edge of memory the whole tape eases instead of stalling; a late stem "
+	     "slows all four alike; slow storage slows the scrub, it does not break it");
 
-	/* ---- TAPE IN HAND. From ordinary playback with a batch and more in
-	 * front of the head, a forward stroke's first block is the full peak,
-	 * storage did not lower it, and not one read was needed for it. */
+	/* ---- TAPE IN HAND. From ordinary playback with a fragment and more
+	 * in front of the head, a forward flick is the table from its first
+	 * block, storage has no say in it, and not one read is needed for any
+	 * of it. */
 	{
 		uint32_t t, tries = 0u, full = 0u;
 
 		for (t = 0; t < 60u; t++) {
 			uint32_t edge = 0u, rw, reads0;
+			int64_t x0;
 
 			machine(0, 6000u + t);
 			rw = st_xport_runway(S, MB, 1, SONG_SECTORS, pin_lookup, false, 0u, 0u,
 					     &edge);
-			if (rw < 2u * BLK_FRAMES) {
+			if (rw < ST_SCR_FLICK_FRAMES + 4u) {
 				continue;
 			}
 			tries++;
 			reads0 = ST.reads;
 			O.scr_governed = 0u;
 			ST.avail_us = 0u;               /* storage does nothing at all */
+			x0 = xq16();
 			cmd_blocks(CMD_FWD, 1u);
-			if (SCR.v_q16 == (int32_t)ST_SCR_SPEED_Q16 && O.scr_governed == 0u &&
-			    ST.reads == reads0) {
-				full++;
+			if (SCR.v_q16 == (int32_t)st_scr_flick_frames[0] * 256) {
+				cmd_blocks(CMD_FWD, ST_SCR_FLICK_BLOCKS);
+				if (O.scr_governed == 0u && O.scr_uncovered == 0u &&
+				    O.scr_stalled == 0u && ST.reads == reads0 &&
+				    FLICK_IS(xq16() - x0)) {
+					full++;
+				}
 			}
 			check_invariants("a stroke out of memory alone");
 		}
-		CHECK(tries >= 30u && full == tries,
-		      "with two blocks of tape in memory ahead, %u of %u forward strokes "
-		      "opened at the stroke's speed with no read", (unsigned)full,
-		      (unsigned)tries);
+		CHECK(tries >= 10u && full == tries,
+		      "with its fragment in memory ahead, %u of %u forward flicks were "
+		      "played as written with no read", (unsigned)full, (unsigned)tries);
 	}
 
-	/* ---- AND FROM ORDINARY PLAYBACK EVERY FORWARD PRESS OPENS FAST. The
-	 * batch ahead has been on request since the head entered this one; the
-	 * governor has watched that edge all along and knows how little of the
-	 * wait is left. One that started counting on the block the rocker went
-	 * down would take the fetch to be starting only now, and on the blocks
-	 * where the runway is shortest would hold the first stroke at exactly
-	 * the speed the tape already had -- st72's forward defect again, for a
-	 * block or three, a third of the time. */
-	{
-		uint32_t t, slow = 0u, lowest = UINT32_MAX;
+	/* ---- AND FROM ORDINARY PLAYBACK A FIRST PRESS WAITS ONLY AS LONG AS
+	 * ITS TAPE TAKES. Playback keeps the batch ahead; a flick needs two
+	 * pairs on ONE side of the head, and the ring is moved under it. The
+	 * stroke is thrown the block the tape is there, at most
+	 * ST_SCR_FLICK_WAIT_BLOCKS later, and when it is thrown it is whole.
+	 * THE WAIT IS THIS STORAGE MODEL'S; the device's read time decides it
+	 * (STSCR3 wait=). */
+	for (dir = 0; dir < 2u; dir++) {
+		uint32_t t, wsum = 0u, wmax = 0u, unc = 0u, none = 0u, short_n = 0u;
 
 		for (t = 0; t < 120u; t++) {
-			machine(0, 6000u + t);
-			cmd_blocks(CMD_FWD, 1u);
-			if ((uint32_t)SCR.v_q16 < lowest) {
-				lowest = (uint32_t)SCR.v_q16;
+			const int64_t x0 = (machine(0, 6000u + t), xq16());
+			int64_t d;
+
+			cmd_blocks(dir ? CMD_BACK : CMD_FWD, 2u);
+			cmd_blocks(CMD_REST, ST_SCR_FLICK_WAIT_BLOCKS + ST_SCR_FLICK_BLOCKS + 2u);
+			d = dir ? x0 - xq16() : xq16() - x0;
+			wsum += O.scr_wait_blocks;
+			if (O.scr_wait_max > wmax) {
+				wmax = O.scr_wait_max;
 			}
-			if (SCR.v_q16 < (int32_t)ST_SCR_SPEED_Q16) {
-				slow++;
+			if (O.scr_wait_blocks == 0u) {
+				none++;
 			}
+			unc += O.scr_uncovered;
+			if (O.scr_flicks != 1u || SCR.v_q16 != 0 ||
+			    (O.scr_uncovered == 0u && !FLICK_IS(d))) {
+				short_n++;
+			}
+			check_invariants("a first press from playback");
 		}
-		printf("    120 forward presses from ordinary playback: the slowest first "
-		       "block was %u.%02ux\n", (unsigned)(lowest >> 16),
-		       (unsigned)(((lowest & 0xFFFFu) * 100u) >> 16));
-		CHECK(slow == 0u, "%u of 120 forward presses from ordinary playback opened "
-		      "under the stroke's speed (lowest %u; the song is at %u)",
-		      (unsigned)slow, (unsigned)lowest, (unsigned)C.rate_q16);
+		printf("    120 first %s presses from ordinary playback: %u thrown at once, "
+		       "mean wait %u.%u blocks, longest %u (%u ms), %u thrown without "
+		       "their whole fragment\n", dir ? "backward" : "forward ",
+		       (unsigned)none, (unsigned)(wsum / 120u),
+		       (unsigned)((wsum * 10u / 120u) % 10u), (unsigned)wmax,
+		       (unsigned)(wmax * 16u / 3u), (unsigned)unc);
+		CHECK(short_n == 0u && wmax <= ST_SCR_FLICK_WAIT_BLOCKS,
+		      "%s: %u of 120 first presses were not one whole flick; the longest "
+		      "waited %u blocks", dir ? "backward" : "forward", (unsigned)short_n,
+		      (unsigned)wmax);
+		/* forward, the tape is mostly there already; backward it has
+		 * to be fetched, and on healthy storage it arrives in time */
+		CHECK(unc * 10u <= 120u,
+		      "%s: %u of 120 first presses were thrown without their tape",
+		      dir ? "backward" : "forward", (unsigned)unc);
 	}
 
 	/* ---- THE EDGE OF MEMORY. Storage frozen, the hand pushes on: the tape
@@ -1263,28 +1328,30 @@ static void case_transient_and_sustained(void)
 			const int64_t x0 = xq16();
 			uint32_t rw, used;
 
-			cmd_blocks(dir ? CMD_BACK : CMD_FWD, 1u);
+			/* (a scrub command: after the flick the hand keeps
+			 * pushing, at the scrub's speed, into the edge) */
+			cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 1u);
 			used = (uint32_t)(((dir ? x0 - xq16() : xq16() - x0)) >> 16);
 			rw = st_xport_runway(S, MB, dir ? -1 : 1, SONG_SECTORS, pin_lookup, false,
 					     0u, 0u, &edge);
 			/* the crawl (16 frames a block) is allowed to finish the
 			 * job; above it, two thirds of what was left at most */
 			{
-				/* ... unless the tape was simply going too fast to get
-				 * down to that in one block: a brake is a slew too */
-				const int32_t mp = vprev < 0 ? -vprev : vprev;
-				const uint32_t braking = (mp > (int32_t)ST_SCR_SLEW_Q16)
-					? (uint32_t)((((int64_t)(mp - (int32_t)ST_SCR_SLEW_Q16)) *
-						      BLK_FRAMES) >> 16) + 2u
-					: 0u;
+				/* (st75: the governor's cap is this block's speed at
+				 * once; there is no brake to allow for) */
+				const uint32_t braking = 0u;
 
 				/* st74: pairs under the hand -- four fifths
 				 * (ST_XPORT_GOV_MIN2_Q8) */
-				if (used > 17u && used * 5u > rwp * 4u + 5u && used > braking) {
+				/* st75: a flick thrown with its whole fragment in
+				 * memory is not the governor's -- it ends inside
+				 * what it was measured against */
+				if (used > 17u && used * 5u > rwp * 4u + 5u && used > braking &&
+				    !(SCR.covered && !SCR.governed && used <= 512u)) {
 					over++;
 				}
 			}
-			if (i > 3u && (SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) >
+			if (rwp < 500u && (SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) >
 				       (vprev < 0 ? -vprev : vprev) + 64) {
 				rising++;
 			}
@@ -1305,8 +1372,10 @@ static void case_transient_and_sustained(void)
 		      dir ? "backward" : "forward", (unsigned)O.scr_governed, (unsigned)rwp);
 		/* storage comes back: the tape is thrown on, nothing was lost */
 		ST.avail_us = 4300u;
-		cmd_blocks(dir ? CMD_BACK : CMD_FWD, 40u);
-		CHECK((uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) >= ST_SCR_SPEED_Q16,
+		/* (backward climbs back at st74's 1/32 a block: 48 blocks from
+		 * a crawl) */
+		cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 70u);
+		CHECK((uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) == ST_SCR_SUSTAIN_Q16,
 		      "%s: storage came back and the tape is at %d", dir ? "backward" : "forward",
 		      (int)SCR.v_q16);
 		check_invariants("the edge of memory");
@@ -1331,7 +1400,9 @@ static void case_transient_and_sustained(void)
 		O.scr_blocks = 0u;
 		x0 = xq16();
 		cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 600u);
-		CHECK(O.scr_governed > 50u,
+		/* (backward, a block still climbing back under its cap is not
+		 * counted as governed -- st_scratch.h -- and most of them are) */
+		CHECK(O.scr_governed > (dir ? 20u : 50u),
 		      "%s: one slow stem governed the tape on only %u of 600 blocks",
 		      dir ? "backward" : "forward", (unsigned)O.scr_governed);
 		CHECK(O.scr_stalled * 20u <= 600u,
@@ -1420,8 +1491,8 @@ static void case_transient_and_sustained(void)
 		for (i = 0; i < 40u; i++) {
 			cmd_blocks((i & 1u) ? CMD_FWD : CMD_BACK, 6u);
 		}
-		CHECK(O.scr_vpeak[0] == ST_SCR_SPEED_Q16 && O.scr_vpeak[1] == ST_SCR_SPEED_Q16,
-		      "forty strokes did not run at the stroke's speed both ways (%u / %u)",
+		CHECK(O.scr_vpeak[0] == FLICK_PEAK_Q16 && O.scr_vpeak[1] == FLICK_PEAK_Q16,
+		      "forty strokes did not reach the flick's peak both ways (%u / %u)",
 		      (unsigned)O.scr_vpeak[0], (unsigned)O.scr_vpeak[1]);
 		CHECK(O.scr_runs_max <= 8u, "a stroke at the peak took %u runs in one block",
 		      (unsigned)O.scr_runs_max);
@@ -1504,11 +1575,9 @@ static void case_retrace(void)
 		}
 	}
 
-	/* AND EXACTLY, where nothing but the hand sets the speed: a press of one
-	 * block is a throw at nominal speed and a brake -- under 1x throughout,
-	 * so not even the forced frame applies -- from a place with tape in
-	 * memory both ways. Back, then forward: the same frame and the same
-	 * fraction. */
+	/* A PRESS OF ONE BLOCK IS THE WHOLE FLICK (st75), and the press the
+	 * other way is the same tape back. Above 1x a sector join may leave a
+	 * run one frame short (st_rs_cursor.h); a fragment crosses four. */
 	for (h = 0; h < 4u; h++) {
 		uint32_t t;
 
@@ -1522,100 +1591,74 @@ static void case_retrace(void)
 			x0 = xq16();
 			gov0 = O.scr_governed;
 			cmd_blocks(CMD_BACK, 1u);
-			cmd_blocks(CMD_REST, 4u);
-			/* (the stroke is above 1x, so a sector join inside the
-			 * block may leave it one frame short: st_rs_cursor.h) */
-			{
-				const int64_t want = ((int64_t)SPEED_AT(rate_for_half(halves[h])) * BLK_FRAMES);
-				const int64_t got = x0 - xq16();
-
-				CHECK((got <= want && got >= want - (2 << 16)) ||
-				      O.scr_governed != gov0,
-				      "half %+d: a one-block press back moved %lld Q16, want "
-				      "one block at the stroke's speed (%lld)", halves[h],
-				      (long long)got, (long long)want);
-			}
+			cmd_blocks(CMD_REST, ST_SCR_FLICK_BLOCKS + 1u);
+			CHECK(FLICK_IS(x0 - xq16()) || O.scr_governed != gov0,
+			      "half %+d: a one-block press back moved %lld Q16, want one "
+			      "fragment (%lld)", halves[h], (long long)(x0 - xq16()),
+			      (long long)FLICK_Q16);
 			cmd_blocks(CMD_FWD, 1u);
-			cmd_blocks(CMD_REST, 4u);
+			cmd_blocks(CMD_REST, ST_SCR_FLICK_BLOCKS + 1u);
 			if (O.scr_governed == gov0) {
 				g_retraced++;
-				CHECK(xq16() - x0 <= (2 << 16) && x0 - xq16() <= (2 << 16),
+				CHECK(xq16() - x0 <= (4 << 16) && x0 - xq16() <= (4 << 16),
 				      "half %+d: back and forth landed %lld Q16 from where it "
 				      "began", halves[h], (long long)(xq16() - x0));
 			}
 		}
 	}
-	CHECK(g_retraced >= 12u, "only %u of 24 exact retraces ran free of the governor",
+	CHECK(g_retraced >= 12u, "only %u of 24 retraces ran free of the governor",
 	      (unsigned)g_retraced);
 
-	/* st74: AND TO THE FRAME AND THE FRACTION, WHERE NOTHING STANDS IN THE
-	 * WAY. The two-frame allowance above is st_rs_cursor.h's forced frame:
-	 * above 1x a run that ends at a sector join can drop one whole source
-	 * frame of travel. That allowance is a hole a wrong TURN fits through
-	 * -- a turn that re-spells the cursor one frame out is exactly a frame
-	 * per stroke -- so the same back-and-forth is also done from a place a
-	 * stroke clear of the start of its sector, where there is no join to
-	 * cross, and there it must be exact. (Until st74 a one-block stroke was
-	 * at nominal speed, no frame was ever forced, and the general case was
-	 * the exact one.) */
+	/* AND IT DOES NOT ADD UP. The frames a join costs are a hole a wrong
+	 * TURN fits through -- a turn that re-spells the cursor one frame out
+	 * is a frame a stroke -- so the same back-and-forth is done thirty
+	 * times over, and the record must still be within one fragment's
+	 * joins of where it began: sixty strokes, sixty turns, four frames. */
 	for (h = 0; h < 4u; h++) {
-		const uint32_t speed = SPEED_AT(rate_for_half(halves[h]));
-		const uint32_t trav = (uint32_t)(((uint64_t)speed * BLK_FRAMES) >> 16) + 1u;
 		uint32_t t;
 
 		for (t = 0; t < 4u; t++) {
-			int64_t x0;
+			int64_t x0, worst = 0;
 			uint32_t g, gov0;
 
 			machine(halves[h], 700u + t * 11u);
 			instant_storage();
-			for (g = 0; g < 4000u; g++) {
-				const uint32_t fis = master() % FPS;
-
-				if (fis >= trav + 8u && fis < FPS - 8u) {
-					break;
-				}
-				step(1u);
-			}
 			cmd_blocks(CMD_REST, 8u);
-			CHECK(master() % FPS >= trav + 8u, "half %+d: setup -- %u frames into "
-			      "its sector, a stroke is %u", halves[h], (unsigned)(master() % FPS),
-			      (unsigned)trav);
 			x0 = xq16();
 			gov0 = O.scr_governed;
-			cmd_blocks(CMD_BACK, 1u);
-			cmd_blocks(CMD_REST, 4u);
+			for (g = 0; g < 30u; g++) {
+				int64_t e;
+
+				cmd_blocks(CMD_BACK, 1u);
+				cmd_blocks(CMD_REST, ST_SCR_FLICK_BLOCKS);
+				cmd_blocks(CMD_FWD, 1u);
+				cmd_blocks(CMD_REST, ST_SCR_FLICK_BLOCKS);
+				e = xq16() - x0;
+				if (e < 0) {
+					e = -e;
+				}
+				if (e > worst) {
+					worst = e;
+				}
+			}
 			if (O.scr_governed != gov0) {
 				continue;       /* storage shaped it: not this check's */
 			}
-			CHECK(x0 - xq16() == (int64_t)speed * BLK_FRAMES,
-			      "half %+d: inside one sector a one-block press back moved %lld "
-			      "Q16, one block at the stroke's speed is %lld", halves[h],
-			      (long long)(x0 - xq16()), (long long)((int64_t)speed * BLK_FRAMES));
-			cmd_blocks(CMD_FWD, 1u);
-			cmd_blocks(CMD_REST, 4u);
-			if (O.scr_governed != gov0) {
-				continue;
-			}
 			exact_n++;
-			CHECK(xq16() == x0, "half %+d: inside one sector, back and forth landed "
-			      "%lld Q16 from where it began -- the same frame and the same "
-			      "fraction is the requirement", halves[h], (long long)(xq16() - x0));
-			/* and again, and again: an error of a frame a turn adds up */
-			for (g = 0; g < 6u; g++) {
-				cmd_blocks(CMD_BACK, 1u);
-				cmd_blocks(CMD_REST, 3u);
-				cmd_blocks(CMD_FWD, 1u);
-				cmd_blocks(CMD_REST, 3u);
-			}
-			if (O.scr_governed == gov0) {
-				CHECK(xq16() == x0, "half %+d: inside one sector, six more strokes "
-				      "each way landed %lld Q16 out", halves[h],
-				      (long long)(xq16() - x0));
-			}
+			CHECK(worst <= (4 << 16) && FRAC[TRANSPORT] == (uint32_t)(x0 & 0xFFFF),
+			      "half %+d: thirty flicks each way strayed %lld Q16 from where "
+			      "they began (four frames is one fragment's joins) -- an error a "
+			      "turn adds up; the fraction is 0x%x, was 0x%x", halves[h],
+			      (long long)worst, (unsigned)FRAC[TRANSPORT],
+			      (unsigned)(x0 & 0xFFFF));
+			CHECK(O.scr_uncovered == 0u && O.scr_wait_blocks <= ST_SCR_FLICK_WAIT_BLOCKS,
+			      "half %+d: %u of sixty alternating flicks did not have their "
+			      "tape, and they waited %u blocks in all -- the ring is not "
+			      "keeping the stroke's return", halves[h], (unsigned)O.scr_uncovered,
+			      (unsigned)O.scr_wait_blocks);
 		}
 	}
-	CHECK(exact_n >= 8u, "only %u of 16 in-sector retraces ran free of the governor",
+	CHECK(exact_n >= 8u, "only %u of 16 repeated retraces ran free of the governor",
 	      (unsigned)exact_n);
 
 	/* at rest */
@@ -1682,7 +1725,10 @@ static void case_a_thousand_turns(void)
 				cmd_blocks(CMD_REST, 1u + (r >> 12) % 6u);
 			}
 		}
-		CHECK(D.turns - turns0 > 600u, "half %+d: only %u turns happened", halves[h],
+		/* (st75: a press the other way in the middle of a flick waits a
+		 * block or two for its own fragment, so not every one of the
+		 * thousand commands gets to turn the record) */
+		CHECK(D.turns - turns0 > 400u, "half %+d: only %u turns happened", halves[h],
 		      (unsigned)(D.turns - turns0));
 		{
 			/* see case_retrace: one frame SHORT per run above 1x at
@@ -1715,8 +1761,8 @@ static void case_storage(void)
 	uint32_t reads_fwd, reads_back, stall_fwd, stall_back;
 	uint32_t period;
 
-	CASE("storage: sustained backward costs what forward costs; a turn costs at "
-	     "most one read a stem and never empties the ring");
+	CASE("storage: sustained backward fetches what forward fetches; an alternating "
+	     "scratch costs no reads at all, and nothing ever empties the ring");
 
 	/* sustained, 12 s each way, from the same stretch of tape */
 	machine(0, 20000u);
@@ -1733,7 +1779,7 @@ static void case_storage(void)
 	cmd_blocks(CMD_BACK, 2250u);
 	reads_back = ST.reads;
 	stall_back = O.scr_stalled;
-	printf("    12 s held at the stroke's speed: forward %u reads (%u stalled blocks), backward %u reads "
+	printf("    12 s held (flick, then the drag): forward %u reads (%u stalled blocks), backward %u reads "
 	       "(%u stalled blocks)\n", (unsigned)reads_fwd, (unsigned)stall_fwd,
 	       (unsigned)reads_back, (unsigned)stall_back);
 	CHECK(reads_back <= reads_fwd + reads_fwd / 20u + 2u * NS,
@@ -1756,9 +1802,9 @@ static void case_storage(void)
 	ST.reads = 0u;
 	O.scr_stalled = 0u;
 	cmd_blocks(CMD_BAKS, 2250u);
-	CHECK((uint64_t)ST.reads * ST_SCR_SPEED_Q16 <=
-	      (uint64_t)reads_back * ST_SCR_SUSTAIN_Q16 * 21u / 20u + 2u * NS * ST_SCR_SPEED_Q16,
-	      "backward at the sustained limit took %u reads; at the stroke's speed it took %u",
+	CHECK((uint64_t)ST.reads * ST_SCR_DRAG_Q16 <=
+	      (uint64_t)reads_back * ST_SCR_SUSTAIN_Q16 * 21u / 20u + 2u * NS * ST_SCR_DRAG_Q16,
+	      "backward at the sustained limit took %u reads; at the drag's speed it took %u",
 	      (unsigned)ST.reads, (unsigned)reads_back);
 	CHECK((uint32_t)(-SCR.v_q16) <= ST_SCR_SUSTAIN_Q16 &&
 	      (uint32_t)(-SCR.v_q16) >= ST_SCR_SUSTAIN_Q16 * 9u / 10u,
@@ -1792,8 +1838,9 @@ static void case_storage(void)
 		       (unsigned)O.scr_stalled, (unsigned)total);
 		/* what the travel costs (one read a stem per batch walked, at most
 		 * 1x for the whole time) plus one read a stem per turn */
-		/* (st74: in pairs, at the stroke's speed) */
-		CHECK(reads <= ((uint32_t)(((uint64_t)total * BLK_FRAMES * ST_SCR_SPEED_Q16) >> 16) /
+		/* (st75: a flick costs nothing once the ring is under it; what
+		 * is left is the drag of the longer presses, in pairs) */
+		CHECK(reads <= ((uint32_t)(((uint64_t)total * BLK_FRAMES * ST_SCR_DRAG_Q16) >> 16) /
 				(FPS * ST_XPORT_SCR_RUN) + 2u) * NS * 51u / 50u + 2u * turns * NS,
 		      "alternating every %u blocks: %u reads for %u turns -- more than the "
 		      "travel plus a pair either side of a turn", (unsigned)period, (unsigned)reads,
@@ -1809,49 +1856,46 @@ static void case_storage(void)
 	 * stays inside the pair under the head reads NOTHING -- a turn is not
 	 * a reason to go to storage. (st72/st73 swapped the ring's neighbour at
 	 * every turn: four reads a turn, 400 for the hundred turns here.) */
+	/* st75: the strokes are flicks, two pairs long, and the ring is anchored
+	 * over the fragment: once the first stroke each way has placed it, a
+	 * hundred more cost nothing -- no read, no wait, no governed block. */
 	{
-		uint32_t i, pos0, lo, hi;
-		const uint32_t pair = FPS * ST_XPORT_SCR_RUN;
+		uint32_t i;
+		int64_t x0;
 
 		machine(0, 20000u);
 		cmd_blocks(CMD_REST, 4u);
-		/* walk to the middle of a pair, a block at a time */
-		for (i = 0; i < 12u && (master() % pair < 300u || master() % pair >= 400u); i++) {
-			cmd_blocks(CMD_FWD, 1u);
-			cmd_blocks(CMD_REST, 1u);
-			if (master() % pair >= 400u) {
-				/* overshot: a pair is three blocks and a bit */
-				continue;
-			}
-		}
-		cmd_blocks(CMD_REST, 40u);               /* the ring settles round the head */
-		pos0 = master();
-		lo = hi = pos0 % pair;
+		cmd_blocks(CMD_FWD, 1u);
+		cmd_blocks(CMD_REST, 40u);
+		cmd_blocks(CMD_BACK, 1u);
+		cmd_blocks(CMD_REST, 40u);
+		x0 = xq16();
 		ST.reads = 0u;
 		ST.stale = 0u;
 		O.scr_stalled = 0u;
 		O.scr_governed = 0u;
+		O.scr_wait_blocks = 0u;
+		O.scr_uncovered = 0u;
+		O.scr_flicks = 0u;
 		for (i = 0; i < 100u; i++) {
-			cmd_blocks((i & 1u) ? CMD_BACK : CMD_FWD, 1u);
-			cmd_blocks(CMD_REST, 2u);
-			if (master() / pair != pos0 / pair) {
-				lo = pair;                       /* left the pair: void */
-				break;
-			}
-			if (master() % pair < lo) lo = master() % pair;
-			if (master() % pair > hi) hi = master() % pair;
+			cmd_blocks((i & 1u) ? CMD_BACK : CMD_FWD, 1u + i % 3u);
+			cmd_blocks(CMD_REST, ST_SCR_FLICK_BLOCKS + i % 5u);
 		}
-		printf("    100 one-block strokes inside one pair (%u..%u of %u frames): %u "
-		       "reads, %u governed, %u stalled\n", (unsigned)lo, (unsigned)hi,
-		       (unsigned)pair, (unsigned)ST.reads, (unsigned)O.scr_governed,
-		       (unsigned)O.scr_stalled);
-		CHECK(lo < pair && hi > lo + 200u,
-		      "setup: the strokes did not stay inside one pair, or did not move");
-		CHECK(ST.reads == 0u && O.scr_governed == 0u && O.scr_stalled == 0u,
-		      "a hundred turns inside the pair under the head cost %u reads, %u "
-		      "governed blocks and %u stalls; all three should be nothing",
-		      (unsigned)ST.reads, (unsigned)O.scr_governed, (unsigned)O.scr_stalled);
-		check_invariants("strokes inside one pair");
+		printf("    100 alternating flicks over one fragment: %u reads, %u blocks "
+		       "waited, %u governed, %u stalled, %u without their tape\n",
+		       (unsigned)ST.reads, (unsigned)O.scr_wait_blocks,
+		       (unsigned)O.scr_governed, (unsigned)O.scr_stalled,
+		       (unsigned)O.scr_uncovered);
+		CHECK(O.scr_flicks == 100u && xq16() - x0 <= (4 << 16) && x0 - xq16() <= (4 << 16),
+		      "setup: %u flicks, and the record ended %lld Q16 from where it began",
+		      (unsigned)O.scr_flicks, (long long)(xq16() - x0));
+		CHECK(ST.reads == 0u && O.scr_governed == 0u && O.scr_stalled == 0u &&
+		      O.scr_wait_blocks == 0u && O.scr_uncovered == 0u,
+		      "a hundred alternating flicks cost %u reads, %u waited blocks, %u "
+		      "governed blocks and %u stalls; all should be nothing",
+		      (unsigned)ST.reads, (unsigned)O.scr_wait_blocks, (unsigned)O.scr_governed,
+		      (unsigned)O.scr_stalled);
+		check_invariants("alternating flicks over one fragment");
 	}
 
 	/* AND A COMMAND THAT CHANGES FASTER THAN THE TAPE CAN TURN -- every two
@@ -1918,7 +1962,7 @@ static void case_storage(void)
 			check_invariants("human-shaped scratching");
 		}
 		printf("    human-shaped: %u commands over %u s under the hand: %u blocks "
-		       "stalled (%u.%02u%%), %u reads/s (ordinary 1x playback: %u)\n",
+		       "stalled (%u.%02u%%), %u reads/s (the 12 s forward hold above: %u)\n",
 		       (unsigned)cmds, (unsigned)(blocks * BLOCK_US / 1000000u), (unsigned)stalled,
 		       (unsigned)(stalled * 100u / blocks),
 		       (unsigned)((stalled * 10000u / blocks) % 100u),
@@ -2337,6 +2381,7 @@ static void case_loop_traversal(void)
 {
 	unsigned li, d;
 	uint32_t loop_gov[ST_LOOP_LEN_COUNT] = { 0u }, loop_laps[ST_LOOP_LEN_COUNT] = { 0u };
+	uint32_t loop_gov_d[ST_LOOP_LEN_COUNT][2] = { { 0u } };
 
 	CASE("the whole loop under the hand (st74): a held direction crosses every "
 	     "beat of the window in order, lap after lap, both ways, at every loop "
@@ -2413,8 +2458,9 @@ static void case_loop_traversal(void)
 				{
 					const uint32_t dlt = (pos > prev_pos) ? (pos - prev_pos)
 									       : (prev_pos - pos);
+					/* (st75: a flick's fastest block is 2x) */
 					const uint32_t most =
-						(uint32_t)(((uint64_t)BLK_FRAMES * ST_SCR_SUSTAIN_Q16) >> 16) + 3u;
+						(uint32_t)(((uint64_t)BLK_FRAMES * ST_RS_RATE_MAX) >> 16) + 3u;
 
 					if (dlt > most && dlt + most < (hi - lo)) {
 						big_steps++;
@@ -2441,6 +2487,7 @@ static void case_loop_traversal(void)
 			CHECK(O.scr_stalled - st0 <= laps + 4u, "%s: %u blocks stalled over %u laps",
 			      what, (unsigned)(O.scr_stalled - st0), (unsigned)laps);
 			loop_gov[li] += O.scr_governed - gov0;
+			loop_gov_d[li][fwd ? 0 : 1] += O.scr_governed - gov0;
 			loop_laps[li] += laps;
 			CHECK(C.lp_lo == lo && C.lp_hi == hi && R.loop_exits == 0,
 			      "%s: the window moved or was released", what);
@@ -2465,9 +2512,10 @@ static void case_loop_traversal(void)
 
 	for (li = 0; li < ST_LOOP_LEN_COUNT; li++) {
 		printf("    %u/%u-beat loop, 8 s each way: %u laps, the governor lowered %u of "
-		       "3000 blocks\n", (unsigned)st_loop_lengths[li].num,
+		       "3000 blocks (%u forward, %u backward)\n", (unsigned)st_loop_lengths[li].num,
 		       (unsigned)st_loop_lengths[li].den, (unsigned)loop_laps[li],
-		       (unsigned)loop_gov[li]);
+		       (unsigned)loop_gov[li], (unsigned)loop_gov_d[li][0],
+		       (unsigned)loop_gov_d[li][1]);
 		/* A LOOP IS A RING, AND THE GOVERNOR KNOWS IT. A wrap is not the
 		 * edge of memory: what the head lands on is the other end of the
 		 * same window. A governor that does not know that slows the hand
@@ -2475,6 +2523,16 @@ static void case_loop_traversal(void)
 		 * lap. Two blocks a lap is what a wrap is allowed to cost (the
 		 * two longer loops; in the short ones a lap is shorter than the
 		 * ring and the count is the ring's, not the wrap's). */
+		/* st75: ...and in the SHORTEST loop, where a lap is shorter than
+		 * the ring and the governed count says nothing, the laps
+		 * themselves do: sixteen seconds at 1.5x is 96 of them less
+		 * the flick, the drag and the climb at each end. A hand slowed
+		 * into every wrap loses a lap in seven. */
+		if (li == 0u) {
+			CHECK(loop_laps[li] >= 86u,
+			      "half-beat loop: only %u laps in sixteen seconds -- the hand is "
+			      "being slowed into the wraps", (unsigned)loop_laps[li]);
+		}
 		if (li >= 2u) {
 			CHECK(loop_gov[li] <= 2u * loop_laps[li] + 8u,
 			      "%u-beat loop: the governor lowered %u blocks over %u laps -- "
@@ -2484,13 +2542,12 @@ static void case_loop_traversal(void)
 		}
 	}
 
-	/* A STROKE IS ITS OWN LENGTH -- NOT A BEAT, NOT A LED. In a one-bar loop
-	 * presses of different lengths move the tape by different amounts, each
-	 * the press times the hand's speed; none of them is rounded to the
-	 * chase's grid, and a long enough press crosses from one LED into the
-	 * next while a short one stays where it is. */
+	/* A STROKE IS ITS OWN SIZE -- NOT A BEAT, NOT A LED. In a one-bar loop
+	 * the short presses are one fragment each, the longer ones that and
+	 * their drag; none of them is rounded to the chase's grid. */
 	{
 		static const uint32_t ms[] = { 40u, 100u, 240u, 480u, 700u };
+		const uint32_t drag_ms = ST_SCR_DRAG_AFTER_BLOCKS * 16u / 3u;
 		uint32_t k, last = 0u;
 
 		for (k = 0; k < 5u; k++) {
@@ -2512,18 +2569,23 @@ static void case_loop_traversal(void)
 			R.ain1 = A_RUP;
 			run_ms(ms[k]);
 			R.ain1 = A_IDLE;
-			run_ms(80u);
+			run_ms(160u);
 			x1 = xq16();
 			got = (uint32_t)((x1 - x0) >> 16);
-			want = (uint32_t)(((uint64_t)ms[k] * 48u * ST_SCR_SPEED_Q16) >> 16);
+			want = ST_SCR_FLICK_FRAMES +
+			       ((ms[k] > drag_ms)
+				? (uint32_t)(((uint64_t)(ms[k] - drag_ms) * 48u * ST_SCR_DRAG_Q16) >> 16)
+				: 0u);
 			/* the press as the rail saw it: within two control passes and
 			 * the block either end */
+			/* (...and the two blocks the song plays on before the debounce
+			 * hands the rocker to the hand are in `got` too) */
 			CHECK(got + 1300u >= want && got <= want + 1300u,
-			      "a %u ms press in a one-bar loop moved the tape %u frames, the "
-			      "press times the hand's speed is %u", (unsigned)ms[k], (unsigned)got,
-			      (unsigned)want);
-			CHECK(got > last + 1500u, "a %u ms press moved the tape %u frames -- no "
-			      "further than the shorter press before it (%u)", (unsigned)ms[k],
+			      "a %u ms press in a one-bar loop moved the tape %u frames; the "
+			      "flick and what it then dragged is %u", (unsigned)ms[k],
+			      (unsigned)got, (unsigned)want);
+			CHECK(got + 4u >= last, "a %u ms press moved the tape %u frames -- less "
+			      "than the shorter press before it (%u)", (unsigned)ms[k],
 			      (unsigned)got, (unsigned)last);
 			CHECK((got % FPB) > 600u && (FPB - (got % FPB)) > 600u,
 			      "a %u ms press moved the tape a whole number of beats (%u frames)",
@@ -2535,12 +2597,9 @@ static void case_loop_traversal(void)
 			run_ms(200u);
 			check_invariants("a stroke inside a loop");
 		}
-		/* 700 ms at 1.25x is 42,000 frames: more than a beat and a half.
-		 * (st73's stroke, by its own constants, was 0.75x after a burst:
-		 * about one beat for the same press, less going forward.) */
-		CHECK(last > FPB + FPB / 2u, "the longest stroke before the scrub covers %u "
-		      "frames -- not a beat and a half (%u)", (unsigned)last,
-		      (unsigned)(FPB + FPB / 2u));
+		CHECK(last > 8u * ST_SCR_FLICK_FRAMES, "the longest press before the scrub "
+		      "covers %u frames -- its drag did not carry it on (%u is one fragment)",
+		      (unsigned)last, (unsigned)ST_SCR_FLICK_FRAMES);
 	}
 }
 
@@ -3022,7 +3081,7 @@ static void env_run(st_scr_xport_t *x, uint32_t cmd, uint32_t n, uint32_t normal
 	uint32_t i;
 
 	for (i = 0; i < n; i++) {
-		(void)st_scr_xport_block(x, cmd, normal, ST_SCR_CAP_FREE);
+		(void)st_scr_xport_block(x, cmd, normal, ST_SCR_CAP_FREE, ST_SCR_RUNWAY_FREE);
 	}
 }
 static uint32_t with_seq(uint32_t cmd, uint32_t seq)
@@ -3030,302 +3089,420 @@ static uint32_t with_seq(uint32_t cmd, uint32_t seq)
 	return (cmd & 0xFFu) | ((seq & 0xFFu) << ST_SCR_CMD_SEQ_SHIFT);
 }
 
+/* One block of the engine, free of storage; returns the signed velocity. */
+static int32_t env_blk(st_scr_xport_t *x, uint32_t cmd, uint32_t normal)
+{
+	return st_scr_xport_block(x, cmd, normal, ST_SCR_CAP_FREE, ST_SCR_RUNWAY_FREE)
+	       ? x->v_q16 : (int32_t)normal;
+}
+
 static void case_envelope(void)
 {
 	st_scr_xport_t x, y;
-	uint32_t i, vmax = 0u, normal = ST_RS_ONE, bad = 0u;
-	int32_t prev;
+	uint32_t i, b, bad = 0u, seq = 0u;
+	int64_t pos;
 	static const uint32_t cmds[] = { CMD_BACK, CMD_FWD, CMD_REST, CMD_BAKS, CMD_FWDS, 0u };
 
-	CASE("the hand's speed (st74): a direction held is ONE steady speed -- no peak, "
-	     "no decay, no contour the hand did not make; equal presses are equal "
-	     "distances; start and stop take one block, a turn two; forward is never "
-	     "slower than the song");
+	CASE("the programmed stroke (st75): a press is one flick -- a fixed piece of tape, "
+	     "a fixed shape, a cut -- whatever the pitch and however long the press; its "
+	     "return is the same tape back; at rest the fader is shut; held on it drags, "
+	     "then scrubs; release is the song again");
 
 	st_scr_xport_reset(&x);
-	CHECK(!st_scr_xport_block(&x, 0u, ST_RS_ONE, ST_SCR_CAP_FREE) && !x.active,
-	      "no command, no hand");
+	CHECK(!st_scr_xport_block(&x, 0u, ST_RS_ONE, ST_SCR_CAP_FREE, ST_SCR_RUNWAY_FREE) &&
+	      !x.active && x.gain_q8 == ST_SCR_GAIN_OPEN,
+	      "no command, no hand, and the fader open");
 
-	/* ---- FORWARD, FROM A PLAYING SONG, AT EVERY PITCH. st72: the song's
-	 * own speed (inaudible). st73: thrown to 2x, then run down to 0.75x --
-	 * a horn, and a song that slowed before it scrubbed. Now: the stroke's
-	 * speed from the first block, and that speed only. */
+	/* ---- THE FLICK IS THE TABLE: both ways, at every pitch, whether the
+	 * rocker is held for one block or for all of it. */
 	{
 		static const int halves[] = { -12, -7, 0, 3, 5 };
-		uint32_t h;
+		static const uint32_t held[] = { 1u, 3u, 8u, 20u };
+		uint32_t h, d, k;
 
 		for (h = 0; h < 5u; h++) {
 			const uint32_t nrm = rate_for_half(halves[h]);
-			uint32_t off = 0u, slower = 0u;
 
-			st_scr_xport_reset(&x);
-			for (i = 0; i < 400u; i++) {
-				(void)st_scr_xport_block(&x, CMD_FWD, nrm, ST_SCR_CAP_FREE);
-				if (x.v_q16 != (int32_t)SPEED_AT(nrm)) {
-					off++;
-				}
-				if (x.v_q16 <= (int32_t)nrm) {
-					slower++;
+			for (d = 0; d < 2u; d++) {
+				for (k = 0; k < 4u; k++) {
+					const uint32_t cmd = with_seq(d ? CMD_BACK : CMD_FWD, 1u);
+					uint32_t off = 0u, cut = 0u;
+
+					st_scr_xport_reset(&x);
+					pos = 0;
+					for (b = 0; b < 24u; b++) {
+						const int32_t v = env_blk(&x, (b < held[k]) ? cmd
+									  : with_seq(CMD_REST, 1u), nrm);
+						const int32_t want = (b < ST_SCR_FLICK_BLOCKS)
+							? (int32_t)st_scr_flick_frames[b] * 256 : 0;
+						const uint32_t gain = (b < ST_SCR_FLICK_BLOCKS)
+							? st_scr_flick_gain[b] : 0u;
+
+						pos += v;
+						if (v != (d ? -want : want)) {
+							off++;
+						}
+						if (x.gain_q8 != gain) {
+							cut++;
+						}
+					}
+					if (off || cut ||
+					    pos != (d ? -1 : 1) * (int64_t)ST_SCR_FLICK_FRAMES * 256) {
+						bad++;
+						if (bad <= 3u) {
+							printf("    pitch %+d dir %u held %u: %u blocks "
+							       "off the table, %u gains off, moved "
+							       "%lld\n", halves[h], (unsigned)d,
+							       (unsigned)held[k], (unsigned)off,
+							       (unsigned)cut, (long long)(pos / 256));
+						}
+					}
 				}
 			}
-			CHECK(off == 0u, "pitch %+d: a held forward press was not the stroke's "
-			      "speed on %u of 400 blocks -- the firmware played a contour",
-			      halves[h], (unsigned)off);
-			CHECK(slower == 0u && SPEED_AT(nrm) > nrm,
-			      "pitch %+d: forward under the hand was no faster than the song "
-			      "(%u) on %u of 400 blocks", halves[h], (unsigned)nrm,
-			      (unsigned)slower);
-			/* and on into the scrub: still never under the song */
-			slower = 0u;
-			for (i = 0; i < 100u; i++) {
-				(void)st_scr_xport_block(&x, CMD_FWDS, nrm, ST_SCR_CAP_FREE);
-				if (x.v_q16 < (int32_t)SPEED_AT(nrm)) {
-					slower++;
-				}
+		}
+		CHECK(bad == 0u, "%u of 40 presses (5 pitches, 2 directions, 4 lengths) were not "
+		      "the flick as written: %u frames, the table's shape, the table's cut",
+		      (unsigned)bad, (unsigned)ST_SCR_FLICK_FRAMES);
+	}
+	/* the shape itself: up to the resampler's limit and down to nothing,
+	 * and the fader shuts WHILE the record is still moving */
+	{
+		uint32_t peak = 0u, peak_at = 0u, shut_at = ST_SCR_FLICK_BLOCKS;
+
+		for (b = 0; b < ST_SCR_FLICK_BLOCKS; b++) {
+			if (st_scr_flick_frames[b] > peak) {
+				peak = st_scr_flick_frames[b];
+				peak_at = b;
 			}
-			CHECK(slower == 0u && x.v_q16 == (int32_t)ST_SCR_SUSTAIN_Q16,
-			      "pitch %+d: going into the forward scrub the record slowed on "
-			      "%u blocks (ends at %d)", halves[h], (unsigned)slower,
-			      (int)x.v_q16);
+			if (st_scr_flick_gain[b] == 0u && shut_at == ST_SCR_FLICK_BLOCKS) {
+				shut_at = b;
+			}
 		}
+		CHECK(peak * 256u > ST_SCR_SUSTAIN_Q16 && peak * 256u <= ST_RS_RATE_MAX && peak_at <= 2u,
+		      "the flick peaks at %u frames a block in block %u: faster than the scrub, "
+		      "inside the resampler, and early", (unsigned)peak, (unsigned)peak_at);
+		CHECK(st_scr_flick_frames[ST_SCR_FLICK_BLOCKS - 1u] * 8u < peak,
+		      "it runs down to under an eighth of its peak");
+		CHECK(shut_at >= 3u && shut_at < ST_SCR_FLICK_BLOCKS - 1u &&
+		      st_scr_flick_frames[shut_at] >= 64u && st_scr_flick_gain[0] == ST_SCR_GAIN_OPEN,
+		      "the fader opens with the stroke and shuts in block %u, the record still "
+		      "doing %u frames a block: a cut, not a fade to a standstill",
+		      (unsigned)shut_at, (unsigned)st_scr_flick_frames[shut_at]);
 	}
 
-	/* ---- from rest: one block to move, one to stop, two to turn */
-	st_scr_xport_reset(&x);
-	env_run(&x, CMD_REST, 4u, ST_RS_ONE);
-	CHECK(x.active && x.v_q16 == 0, "at rest the velocity is exactly 0 (%d)", (int)x.v_q16);
-	(void)st_scr_xport_block(&x, CMD_BACK, ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(x.struck && x.v_q16 == -(int32_t)ST_SCR_SPEED_Q16,
-	      "from rest the record is at the stroke's speed in ONE block (%d)", (int)x.v_q16);
-	(void)st_scr_xport_block(&x, CMD_FWD, ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(x.v_q16 == 0, "a turn passes through exactly zero (%d)", (int)x.v_q16);
-	(void)st_scr_xport_block(&x, CMD_FWD, ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(x.v_q16 == (int32_t)ST_SCR_SPEED_Q16, "and is complete in two blocks (%d)",
-	      (int)x.v_q16);
-	(void)st_scr_xport_block(&x, CMD_REST, ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(x.v_q16 == 0, "letting go of the rocker stops the record in one block (%d)",
-	      (int)x.v_q16);
-	env_run(&x, CMD_REST, 500u, ST_RS_ONE);
-	CHECK(x.v_q16 == 0 && x.active, "and rest stays exactly 0 (%d)", (int)x.v_q16);
-
-	/* ---- NO CONTOUR: held, the speed does not move at all */
-	{
-		int32_t lo = INT32_MAX, hi = INT32_MIN;
-
-		(void)st_scr_xport_block(&x, CMD_BACK, ST_RS_ONE, ST_SCR_CAP_FREE);
-		for (i = 0; i < 130u; i++) {        /* 690 ms: up to the scrub */
-			(void)st_scr_xport_block(&x, CMD_BACK, ST_RS_ONE, ST_SCR_CAP_FREE);
-			if (x.v_q16 < lo) lo = x.v_q16;
-			if (x.v_q16 > hi) hi = x.v_q16;
-		}
-		CHECK(lo == hi && hi == -(int32_t)ST_SCR_SPEED_Q16,
-		      "a direction held 690 ms ranged from %d to %d -- it must not move",
-		      (int)lo, (int)hi);
-	}
-
-	/* ---- A PRESS IS A DISTANCE: n blocks held is n blocks of tape at the
-	 * stroke's speed, exactly; and the same press the other way takes it
-	 * all back. */
+	/* ---- THE RETURN IS THE SAME TAPE. Forty alternating taps of every
+	 * length from one block up, with and without a rest between. */
 	bad = 0u;
-	for (i = 1u; i <= 60u; i++) {
-		int64_t d = 0, ret = 0;
-		uint32_t b;
-
+	for (i = 1u; i <= 30u; i++) {
 		st_scr_xport_reset(&x);
-		env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-		for (b = 0; b < i + 2u; b++) {
-			(void)st_scr_xport_block(&x, (b < i) ? CMD_FWD : CMD_REST, ST_RS_ONE,
-						 ST_SCR_CAP_FREE);
-			d += x.v_q16;
-		}
-		for (b = 0; b < i + 2u; b++) {
-			(void)st_scr_xport_block(&x, (b < i) ? CMD_BACK : CMD_REST, ST_RS_ONE,
-						 ST_SCR_CAP_FREE);
-			ret += x.v_q16;
-		}
-		if (d != (int64_t)i * ST_SCR_SPEED_Q16 || d + ret != 0 || x.v_q16 != 0) {
-			bad++;
-		}
-	}
-	CHECK(bad == 0u, "%u of 60 press lengths did not travel (length x speed) and come "
-	      "back to where they began", (unsigned)bad);
-	/* straight from one direction to the other, with no rest: also exact */
-	{
-		int64_t d = 0;
+		pos = 0;
+		seq = 0u;
+		for (b = 0; b < 40u; b++) {
+			const uint32_t cmd = with_seq((b & 1u) ? CMD_BACK : CMD_FWD, ++seq);
+			uint32_t k;
+			int64_t before = pos;
 
-		st_scr_xport_reset(&x);
-		env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-		for (i = 0; i < 16u * 17u; i++) {
-			(void)st_scr_xport_block(&x, ((i / 17u) & 1u) ? CMD_BACK : CMD_FWD,
-						 ST_RS_ONE, ST_SCR_CAP_FREE);
-			d += x.v_q16;
-		}
-		env_run(&x, CMD_REST, 1u, ST_RS_ONE);
-		d += x.v_q16;
-		/* the first stroke starts from rest and the others from a turn:
-		 * one block of difference, once, and nothing accumulating */
-		CHECK(d >= 0 && d <= (int64_t)ST_SCR_SPEED_Q16,
-		      "sixteen equal alternating strokes left the record %lld Q16 blocks "
-		      "from where it began", (long long)d);
-	}
-
-	/* ---- forward and backward are the same code with the sign changed,
-	 * and THE TARGET IS A FUNCTION OF THE COMMAND ALONE: nothing remembered
-	 * about a press can bend the speed. */
-	st_scr_xport_reset(&x);
-	st_scr_xport_reset(&y);
-	env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-	env_run(&y, CMD_REST, 3u, ST_RS_ONE);
-	g_seed = 5u;
-	bad = 0u;
-	{
-		uint32_t hist = 0u;
-
-		for (i = 0; i < 20000u; i++) {
-			const uint32_t r = rnd();
-			const uint32_t c = cmds[r % 5u];
-			const uint32_t m = (c & ST_SCR_CMD_FWD) ? ((c & ~ST_SCR_CMD_FWD) | ST_SCR_CMD_BACK)
-					 : (c & ST_SCR_CMD_BACK) ? ((c & ~ST_SCR_CMD_BACK) | ST_SCR_CMD_FWD)
-					 : c;
-			const uint32_t seq = r >> 12;
-			const uint32_t cap = ((r >> 3) & 3u) ? ST_SCR_CAP_FREE : (r >> 5) % 200000u;
-			const uint32_t lim = (cap < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16 : cap;
-			uint32_t want = (c & ST_SCR_CMD_SCRUB) ? ST_SCR_SUSTAIN_Q16 : ST_SCR_SPEED_Q16;
-			int32_t expect;
-
-			(void)st_scr_xport_block(&x, with_seq(c, seq), ST_RS_ONE, cap);
-			(void)st_scr_xport_block(&y, with_seq(m, seq), ST_RS_ONE, cap);
-			if (x.v_q16 != -y.v_q16 || x.target_q16 != -y.target_q16 ||
-			    x.governed != y.governed) {
+			for (k = 0; k < ST_SCR_FLICK_BLOCKS + i; k++) {
+				pos += env_blk(&x, (k < i) ? cmd : with_seq(CMD_REST, seq), ST_RS_ONE);
+			}
+			if (pos - before != ((b & 1u) ? -1 : 1) * (int64_t)ST_SCR_FLICK_FRAMES * 256 ||
+			    x.v_q16 != 0 || x.gain_q8 != 0u) {
 				bad++;
 			}
-			if (want > lim) {
-				want = lim;
-			}
-			expect = (c & ST_SCR_CMD_FWD) ? (int32_t)want
-			       : (c & ST_SCR_CMD_BACK) ? -(int32_t)want : 0;
-			if (x.target_q16 != expect) {
-				hist++;
-			}
 		}
-		CHECK(bad == 0u, "the mirrored command gave a different speed on %u of 20000 "
-		      "blocks", (unsigned)bad);
-		CHECK(hist == 0u, "on %u of 20000 blocks the target was not what this block's "
-		      "command alone says -- something about an earlier press is bending it",
-		      (unsigned)hist);
-	}
-
-	/* ---- a new stroke is counted (for the diagnostic), and changes nothing */
-	st_scr_xport_reset(&x);
-	env_run(&x, with_seq(CMD_FWD, 1u), 40u, ST_RS_ONE);
-	(void)st_scr_xport_block(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(!x.struck, "holding a direction is one stroke, not one a block");
-	(void)st_scr_xport_block(&x, with_seq(CMD_FWD, 2u), ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(x.struck && x.v_q16 == (int32_t)ST_SCR_SPEED_Q16,
-	      "the same direction pressed again is counted as a new stroke, and the speed "
-	      "does not flinch (%d)", (int)x.v_q16);
-
-	/* ---- bounded, and never more than the slew in a block */
-	st_scr_xport_reset(&x);
-	g_seed = 77u;
-	prev = (int32_t)ST_RS_ONE;
-	for (i = 0; i < 20000u; i++) {
-		const uint32_t r = rnd();
-		const uint32_t cmd = with_seq(cmds[r % 6u], r >> 16);
-		const uint32_t cap = ((r >> 3) & 3u) ? ST_SCR_CAP_FREE : (r >> 5) % 200000u;
-		bool on;
-
-		if (!x.active) {
-			normal = rate_for_half((int)((r >> 4) % 18u) - 12);
-			prev = (int32_t)normal;
-		}
-		on = st_scr_xport_block(&x, cmd, normal, cap);
-		const int32_t v = on ? x.v_q16 : (int32_t)normal;
-		const uint32_t mag = (uint32_t)(v < 0 ? -v : v);
-		int32_t d = v - prev;
-
-		if (mag > vmax) {
-			vmax = mag;
-		}
-		if (d < 0) {
-			d = -d;
-		}
-		if (on && (uint32_t)d > SLEW_AT(normal)) {
-			CHECK(false, "block %u: the velocity stepped by %d", (unsigned)i, (int)d);
-			break;
-		}
-		prev = v;
-	}
-	CHECK(vmax == ST_SCR_SUSTAIN_Q16 && vmax <= ST_RS_RATE_MAX,
-	      "the largest velocity was %u, the scrub is %u", (unsigned)vmax,
-	      (unsigned)ST_SCR_SUSTAIN_Q16);
-
-	/* ---- the governor lowers the speed, and gives it straight back */
-	st_scr_xport_reset(&x);
-	env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-	for (i = 0; i < 12u; i++) {
-		(void)st_scr_xport_block(&x, CMD_FWD, ST_RS_ONE, ST_RS_ONE / 2u);
-		CHECK(x.governed && x.v_q16 == (int32_t)(ST_RS_ONE / 2u),
-		      "block %u under a cap of 0.5: governed=%d v=%d", (unsigned)i,
-		      (int)x.governed, (int)x.v_q16);
-	}
-	(void)st_scr_xport_block(&x, CMD_FWD, ST_RS_ONE, ST_SCR_CAP_FREE);
-	CHECK(!x.governed && x.v_q16 == (int32_t)ST_SCR_SPEED_Q16,
-	      "the cap lifted: the stroke's speed, at once (%d)", (int)x.v_q16);
-	st_scr_xport_reset(&x);
-	env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-	(void)st_scr_xport_block(&x, CMD_FWD, ST_RS_ONE, 0u);
-	CHECK(x.v_q16 == (int32_t)ST_SCR_CRAWL_Q16,
-	      "a cap of nothing still lets the record crawl (%d): the transport's own "
-	      "starvation policy has to be reachable", (int)x.v_q16);
-
-	/* ---- the turn guard covers the longest coast: from the scrub to rest */
-	{
-		int32_t v = (int32_t)ST_SCR_SUSTAIN_Q16;
-		uint64_t coast = 0u;
-
-		while (v > 0) {
-			v -= (int32_t)ST_SCR_SLEW_Q16;
-			if (v > 0) {
-				coast += (uint64_t)v * BLK_FRAMES;
-			}
-		}
-		CHECK((coast >> 16) + 2u <= ST_XPORT_TURN_GUARD,
-		      "decelerating from the scrub covers %u frames, the turn guard is %u",
-		      (unsigned)(coast >> 16), (unsigned)ST_XPORT_TURN_GUARD);
-	}
-
-	/* ---- the scrub climbs, it does not step, and settles at the limit */
-	st_scr_xport_reset(&x);
-	env_run(&x, CMD_REST, 3u, ST_RS_ONE);
-	env_run(&x, CMD_BACK, 60u, ST_RS_ONE);
-	prev = x.v_q16;
-	bad = 0u;
-	for (i = 0; i < 60u; i++) {
-		(void)st_scr_xport_block(&x, CMD_BAKS, ST_RS_ONE, ST_SCR_CAP_FREE);
-		if (prev - x.v_q16 > (int32_t)ST_SCR_SCRUB_SLEW_Q16 || x.v_q16 > prev) {
+		if (pos != 0) {
 			bad++;
 		}
-		prev = x.v_q16;
-		if (i == 2u) {
-			CHECK(x.v_q16 < -(int32_t)ST_SCR_SPEED_Q16 &&
-			      x.v_q16 > -(int32_t)ST_SCR_SUSTAIN_Q16,
-			      "three blocks into a scrub the velocity is %d", (int)x.v_q16);
+	}
+	CHECK(bad == 0u, "%u alternating taps did not each move one fragment and bring the "
+	      "record back to the frame it started on, at rest, fader shut", (unsigned)bad);
+
+	/* ---- AT REST: exactly still, and silent. */
+	st_scr_xport_reset(&x);
+	(void)env_blk(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE);
+	bad = 0u;
+	for (b = 0; b < 2000u; b++) {
+		const int32_t v = env_blk(&x, with_seq(CMD_REST, 1u), ST_RS_ONE);
+
+		if (b >= ST_SCR_FLICK_BLOCKS && (v != 0 || x.gain_q8 != 0u || !x.active)) {
+			bad++;
 		}
 	}
-	CHECK(bad == 0u, "the climb into the scrub stepped on %u blocks", (unsigned)bad);
-	CHECK(x.v_q16 == -(int32_t)ST_SCR_SUSTAIN_Q16, "a scrub settles at %d, want -%u",
-	      (int)x.v_q16, (unsigned)ST_SCR_SUSTAIN_Q16);
-	CHECK(ST_SCR_SPEED_Q16 > st_pitch_ceiling_q16() && ST_SCR_SPEED_Q16 <= ST_SCR_SUSTAIN_Q16,
-	      "a stroke (%u) is faster than the top of the pitch range (%u) -- forward can "
-	      "never slow a playing song -- and no faster than the scrub",
-	      (unsigned)ST_SCR_SPEED_Q16, (unsigned)st_pitch_ceiling_q16());
-	/* release */
-	for (i = 0; i < 8u && x.active; i++) {
-		(void)st_scr_xport_block(&x, 0u, ST_RS_ONE, ST_SCR_CAP_FREE);
+	CHECK(bad == 0u, "at rest for ten seconds the record moved or the fader opened on %u "
+	      "blocks", (unsigned)bad);
+
+	/* ---- THE SAME DIRECTION AGAIN IS A NEW FLICK. */
+	st_scr_xport_reset(&x);
+	pos = 0;
+	for (b = 0; b < 12u; b++) {
+		pos += env_blk(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE);
 	}
-	CHECK(!x.active && i <= 3u, "release from a backward scrub took %u blocks",
-	      (unsigned)i);
+	pos += env_blk(&x, with_seq(CMD_FWD, 2u), ST_RS_ONE);
+	CHECK(x.struck && x.v_q16 == (int32_t)st_scr_flick_frames[0] * 256 &&
+	      x.gain_q8 == ST_SCR_GAIN_OPEN,
+	      "the same direction pressed again is a new stroke: thrown again from its first "
+	      "block (%d)", (int)x.v_q16);
+	for (b = 0; b < 12u; b++) {
+		pos += env_blk(&x, with_seq(CMD_FWD, 2u), ST_RS_ONE);
+	}
+	CHECK(pos == 2 * (int64_t)ST_SCR_FLICK_FRAMES * 256,
+	      "two flicks the same way are two fragments (%lld frames)", (long long)(pos / 256));
+
+	/* ---- A PRESS THE OTHER WAY IN THE MIDDLE OF ONE: the new stroke, at
+	 * once, never above the resampler's limit. */
+	st_scr_xport_reset(&x);
+	(void)env_blk(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE);
+	(void)env_blk(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE);
+	(void)env_blk(&x, with_seq(CMD_BACK, 2u), ST_RS_ONE);
+	CHECK(x.struck && x.v_q16 == -(int32_t)st_scr_flick_frames[0] * 256,
+	      "a press the other way mid-flick throws the new stroke (%d)", (int)x.v_q16);
+
+	/* ---- HELD ON: nothing, then the drag, then the scrub. */
+	{
+		uint32_t d;
+
+		for (d = 0; d < 2u; d++) {
+			const int sg = d ? -1 : 1;
+			uint32_t moved_early = 0u, drag_from = 0u, steps = 0u, climb = 0u;
+			int32_t prev = 0;
+			bool prep = false, prep_early = false;
+
+			st_scr_xport_reset(&x);
+			for (b = 0; b < 141u; b++) {
+				const int32_t v = env_blk(&x, with_seq(d ? CMD_BACK : CMD_FWD, 1u),
+							  ST_RS_ONE);
+
+				if (b >= ST_SCR_FLICK_BLOCKS && v != 0 && drag_from == 0u) {
+					drag_from = b;
+				}
+				if (b >= ST_SCR_FLICK_BLOCKS && b < ST_SCR_DRAG_AFTER_BLOCKS && v != 0) {
+					moved_early++;
+				}
+				if (drag_from != 0u && (v != sg * (int32_t)ST_SCR_DRAG_Q16 ||
+							x.gain_q8 != ST_SCR_GAIN_OPEN)) {
+					steps++;
+				}
+				if (st_scr_follows(&x) && drag_from == 0u) {
+					prep = true;
+					if (b + ST_SCR_DRAG_PREP_BLOCKS + 1u < ST_SCR_DRAG_AFTER_BLOCKS) {
+						prep_early = true;
+					}
+				}
+			}
+			CHECK(moved_early == 0u && drag_from == ST_SCR_DRAG_AFTER_BLOCKS && steps == 0u,
+			      "%s held: the drag began at block %u (want %u, %u ms after the "
+			      "press), the record moved on %u blocks before it, and %u blocks of "
+			      "it were not the drag's speed with the fader open",
+			      d ? "backward" : "forward", (unsigned)drag_from,
+			      (unsigned)ST_SCR_DRAG_AFTER_BLOCKS,
+			      (unsigned)(ST_SCR_DRAG_AFTER_BLOCKS * 16u / 3u),
+			      (unsigned)moved_early, (unsigned)steps);
+			CHECK(prep && !prep_early && st_scr_want_dir(&x) == sg,
+			      "%s held: storage is told the drag is coming %u blocks before it "
+			      "and no sooner", d ? "backward" : "forward",
+			      (unsigned)ST_SCR_DRAG_PREP_BLOCKS);
+			/* the scrub */
+			prev = x.v_q16;
+			steps = 0u;
+			for (b = 0; b < 40u; b++) {
+				const int32_t v = env_blk(&x, with_seq(d ? CMD_BAKS : CMD_FWDS, 1u),
+							  ST_RS_ONE);
+				const int32_t dv = (v > prev) ? (v - prev) : (prev - v);
+
+				if (v * sg < prev * sg || x.gain_q8 != ST_SCR_GAIN_OPEN) {
+					steps++;      /* it never slows on the way, or cuts */
+				}
+				if (d && dv > (int32_t)ST_SCR_SCRUB_SLEW_Q16) {
+					steps++;      /* backward: a climb, no step */
+				}
+				if (v != sg * (int32_t)ST_SCR_SUSTAIN_Q16) {
+					climb++;
+				}
+				prev = v;
+			}
+			CHECK(steps == 0u && prev == sg * (int32_t)ST_SCR_SUSTAIN_Q16 &&
+			      (d ? (climb >= 16u && climb <= 32u) : (climb == 0u)),
+			      "%s scrub: %u blocks to the sustained speed (%s), %u bad steps, "
+			      "ending at %d", d ? "backward" : "forward", (unsigned)climb,
+			      d ? "a climb of 16..32" : "forward steps in at once, as st73's did",
+			      (unsigned)steps, (int)prev);
+			/* the rocker comes up: still, and shut, in one block */
+			(void)env_blk(&x, with_seq(CMD_REST, 1u), ST_RS_ONE);
+			CHECK(x.v_q16 == 0 && x.gain_q8 == 0u && !st_scr_follows(&x),
+			      "%s scrub, rocker up: the record stops and the fader shuts in one "
+			      "block (%d)", d ? "backward" : "forward", (int)x.v_q16);
+			/* FUNCTION comes up: the song, fader open, within three blocks */
+			for (b = 0; b < 8u && x.active; b++) {
+				(void)env_blk(&x, 0u, ST_RS_ONE);
+				if (x.gain_q8 != ST_SCR_GAIN_OPEN) {
+					steps++;
+				}
+			}
+			CHECK(!x.active && b <= 3u && steps == 0u,
+			      "release took %u blocks with the fader open from the first",
+			      (unsigned)b);
+		}
+	}
+	/* release straight out of a flick at full speed backward */
+	st_scr_xport_reset(&x);
+	(void)env_blk(&x, with_seq(CMD_BACK, 1u), ST_RS_ONE);
+	(void)env_blk(&x, with_seq(CMD_BACK, 1u), ST_RS_ONE);
+	for (b = 0; b < 8u && x.active; b++) {
+		(void)env_blk(&x, 0u, rate_for_half(5));
+	}
+	CHECK(!x.active && b <= 3u, "release from the fastest backward block took %u blocks",
+	      (unsigned)b);
+
+	/* ---- ALTERNATING NEVER BECOMES A DRAG OR A SCRUB. */
+	st_scr_xport_reset(&x);
+	bad = 0u;
+	seq = 0u;
+	for (i = 0; i < 400u; i++) {
+		const uint32_t cmd = with_seq((i & 1u) ? CMD_BACK : CMD_FWD, ++seq);
+
+		for (b = 0; b < 20u; b++) {
+			(void)env_blk(&x, cmd, ST_RS_ONE);
+			if (x.mode == (uint8_t)ST_SCR_MODE_DRAG || x.mode == (uint8_t)ST_SCR_MODE_SCRUB) {
+				bad++;
+			}
+		}
+	}
+	CHECK(bad == 0u, "alternating 107 ms presses for 43 s dragged or scrubbed on %u blocks",
+	      (unsigned)bad);
+
+	/* ---- FORWARD AND BACKWARD ARE THE SAME CODE WITH THE SIGN CHANGED,
+	 * and no command sequence takes the velocity past the resampler. */
+	st_scr_xport_reset(&x);
+	st_scr_xport_reset(&y);
+	bad = 0u;
+	seq = 0u;
+	{
+		uint32_t r = 12345u, vmax = 0u, c = 0u, m = 0u, hold = 0u;
+
+		for (i = 0; i < 20000u; i++) {
+			if (hold == 0u) {
+				r = r * 1664525u + 1013904223u;
+				c = cmds[(r >> 16) % 6u];
+				hold = 1u + ((r >> 8) % 60u);
+				seq++;
+				m = c;
+				if (c & ST_SCR_CMD_FWD) {
+					m = (c & ~ST_SCR_CMD_FWD) | ST_SCR_CMD_BACK;
+				} else if (c & ST_SCR_CMD_BACK) {
+					m = (c & ~ST_SCR_CMD_BACK) | ST_SCR_CMD_FWD;
+				}
+			}
+			hold--;
+			{
+				const bool ax = st_scr_xport_block(&x, c ? with_seq(c, seq) : 0u,
+						ST_RS_ONE, ST_SCR_CAP_FREE, ST_SCR_RUNWAY_FREE);
+				const bool ay = st_scr_xport_block(&y, m ? with_seq(m, seq) : 0u,
+						ST_RS_ONE, ST_SCR_CAP_FREE, ST_SCR_RUNWAY_FREE);
+				const uint32_t mag = (uint32_t)(x.v_q16 < 0 ? -x.v_q16 : x.v_q16);
+
+				/* (letting go is the song's own forward rate for
+				 * both, and takes longer from a backward speed:
+				 * that part is not a mirror and is not compared) */
+				if (c != 0u && ax && ay &&
+				    (x.gain_q8 != y.gain_q8 || x.mode != y.mode)) {
+					bad++;
+				}
+				if (c != 0u && (!ax || !ay)) {
+					bad++;
+				}
+				/* the hand's part mirrors; the song's own rate, on
+				 * the way out, is forward for both */
+				/* ...and the scrub is the one place they differ by
+				 * design: forward steps in, backward climbs */
+				if (ax && c != 0u && x.mode != (uint8_t)ST_SCR_MODE_SCRUB &&
+				    x.v_q16 != -y.v_q16) {
+					bad++;
+				}
+				if (ax && mag > vmax) {
+					vmax = mag;
+				}
+				if (x.gain_q8 > ST_SCR_GAIN_OPEN) {
+					bad++;
+				}
+			}
+		}
+		CHECK(bad == 0u, "on %u of 20000 random blocks forward and backward were not "
+		      "mirror images", (unsigned)bad);
+		CHECK(vmax <= ST_RS_RATE_MAX && vmax == FLICK_PEAK_Q16,
+		      "the largest velocity was %u; the flick's peak is %u and the resampler's "
+		      "limit %u", (unsigned)vmax, FLICK_PEAK_Q16, (unsigned)ST_RS_RATE_MAX);
+	}
+
+	/* ---- A FLICK WAITS FOR ITS TAPE, AND NOT FOR EVER. */
+	st_scr_xport_reset(&x);
+	for (b = 0; b < 5u; b++) {
+		(void)st_scr_xport_block(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE, ST_SCR_CAP_FREE,
+					 ST_SCR_FLICK_FRAMES - 1u);
+		CHECK(x.v_q16 == 0 && x.gain_q8 == 0u && x.mode == (uint8_t)ST_SCR_MODE_WAIT,
+		      "block %u without the fragment in hand: waiting, still and shut (v=%d)",
+		      (unsigned)b, (int)x.v_q16);
+	}
+	(void)st_scr_xport_block(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE, ST_RS_ONE / 4u,
+				 ST_SCR_FLICK_FRAMES);
+	CHECK(x.v_q16 == (int32_t)st_scr_flick_frames[0] * 256 && x.covered && !x.governed,
+	      "the fragment arrives: thrown on that block, as written, and storage has no "
+	      "say in it (v=%d governed=%d)", (int)x.v_q16, (int)x.governed);
+	st_scr_xport_reset(&x);
+	for (b = 0; b < 40u; b++) {
+		(void)st_scr_xport_block(&x, with_seq(CMD_BACK, 1u), ST_RS_ONE, ST_RS_ONE / 2u, 100u);
+		if (x.v_q16 != 0) {
+			break;
+		}
+	}
+	CHECK(b == ST_SCR_FLICK_WAIT_BLOCKS && !x.covered && x.governed &&
+	      x.v_q16 == -(int32_t)(ST_RS_ONE / 2u),
+	      "tape that never arrives: thrown anyway after %u blocks (want %u), and then the "
+	      "governor's cap is the speed (v=%d)", (unsigned)b,
+	      (unsigned)ST_SCR_FLICK_WAIT_BLOCKS, (int)x.v_q16);
+	/* the cap: on a drag and a scrub always; never below the crawl */
+	st_scr_xport_reset(&x);
+	env_run(&x, with_seq(CMD_FWD, 1u), ST_SCR_DRAG_AFTER_BLOCKS + 2u, ST_RS_ONE);
+	(void)st_scr_xport_block(&x, with_seq(CMD_FWD, 1u), ST_RS_ONE, ST_RS_ONE / 2u,
+				 ST_SCR_RUNWAY_FREE);
+	CHECK(x.governed && x.v_q16 == (int32_t)(ST_RS_ONE / 2u),
+	      "a drag under a cap of 0.5: governed, at the cap, at once (%d)", (int)x.v_q16);
+	(void)st_scr_xport_block(&x, with_seq(CMD_FWDS, 1u), ST_RS_ONE, 0u, ST_SCR_RUNWAY_FREE);
+	CHECK(x.governed && x.v_q16 == (int32_t)ST_SCR_CRAWL_Q16,
+	      "a cap of nothing still lets the record crawl (%d): the transport's own "
+	      "starvation policy has to be reachable", (int)x.v_q16);
+	(void)st_scr_xport_block(&x, with_seq(CMD_FWDS, 1u), ST_RS_ONE, ST_SCR_CAP_FREE,
+				 ST_SCR_RUNWAY_FREE);
+	CHECK(!x.governed && x.v_q16 == (int32_t)ST_SCR_SUSTAIN_Q16,
+	      "the cap lifted: the scrub's speed, at once (%d)", (int)x.v_q16);
+
+	/* ---- THE GOVERNOR'S DIRECTION outlives the rocker for a flick. */
+	st_scr_xport_reset(&x);
+	(void)env_blk(&x, with_seq(CMD_BACK, 1u), ST_RS_ONE);
+	CHECK(st_scr_gov_dir(&x, with_seq(CMD_REST, 1u)) == -1 &&
+	      st_scr_gov_dir(&x, with_seq(CMD_FWD, 2u)) == 1 && st_scr_gov_dir(&x, 0u) == 0,
+	      "a flick still running with the rocker up is measured in its own direction");
+	env_run(&x, with_seq(CMD_REST, 1u), ST_SCR_FLICK_BLOCKS, ST_RS_ONE);
+	CHECK(st_scr_gov_dir(&x, with_seq(CMD_REST, 1u)) == 0, "and at rest in none");
+
+	/* ---- THE FADER'S FOLD. */
+	{
+		int32_t m0 = 77, md = 0, mv = 200;
+
+		st_scr_fader_fold(&m0, &md, &mv, ST_SCR_GAIN_OPEN, ST_SCR_GAIN_OPEN);
+		CHECK(m0 == 77 && md == 0 && mv == 200, "fader open at both ends: nothing touched");
+		st_scr_fader_fold(&m0, &md, &mv, ST_SCR_GAIN_OPEN, 0u);
+		CHECK(m0 == 200 && md == -200 && mv == 0,
+		      "the cut: from the master's level to nothing across the block (%d %d %d)",
+		      (int)m0, (int)md, (int)mv);
+		m0 = 0; md = 0; mv = 200;
+		st_scr_fader_fold(&m0, &md, &mv, 0u, 0u);
+		CHECK(md == 0 && mv == 0, "shut at both ends: silence");
+		m0 = 100; md = 50; mv = 150;      /* the master itself ramping 100 -> 150 */
+		st_scr_fader_fold(&m0, &md, &mv, 0u, ST_SCR_GAIN_OPEN);
+		CHECK(m0 == 0 && md == 150 && mv == 150,
+		      "opening over a master that is itself moving ends on the master's level "
+		      "(%d %d %d)", (int)m0, (int)md, (int)mv);
+	}
 	/* the two bits st_transport.h restates are the ones it means */
 	CHECK(ST_XPORT_CMD_ON == ST_SCR_CMD_ON && ST_XPORT_CMD_SCRUB == ST_SCR_CMD_SCRUB,
 	      "st_transport.h's copy of the command bits");
@@ -3364,9 +3541,9 @@ static void case_governor(void)
 	st_xport_gov_reset(&g);
 	cap = st_xport_gov_cap(&g, ST11_FRAMES_PER_SECTOR * ST_XPORT_SCR_RUN, 9000u, 1,
 			       ST_XPORT_SCR_RUN);
-	CHECK(cap >= ST_SCR_SPEED_Q16, "one PAIR in hand, the next just asked for: a "
-	      "stroke is not slowed (%u, a stroke is %u)", (unsigned)cap,
-	      (unsigned)ST_SCR_SPEED_Q16);
+	CHECK(cap >= ST_SCR_DRAG_Q16, "one PAIR in hand, the next just asked for: a "
+	      "drag is not slowed (%u, a drag is %u)", (unsigned)cap,
+	      (unsigned)ST_SCR_DRAG_Q16);
 	for (r = 1u; r <= 2u * batch; r += 7u) {
 		st_xport_gov_reset(&g);
 		for (age = 0u; age < 12u; age++) {

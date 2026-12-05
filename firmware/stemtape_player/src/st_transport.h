@@ -365,9 +365,59 @@ ST_XPORT_INLINE bool st_xport_pair_in(const st_stem_mbox_t *mb, uint32_t pair,
  * pair it IS travelling towards is in: the request starts at the pair the
  * head will need next, and steps back to its full width once that is there.
  */
+/*
+ * st75: UNDER A PROGRAMMED STROKE THE WINDOW IS ANCHORED, NOT CENTRED.
+ *
+ * A flick (st_scratch.h) throws the record ST_SCR_FLICK_FRAMES = two pairs
+ * of sectors, and its return brings it back over the same two. From a head
+ * part-way into pair b that is pairs b, b+1 and b+2 going forward, or b-2,
+ * b-1 and b going back: all three pairs of the ring, on ONE side of the
+ * head. A centred window holds half of it and has to fetch the rest while
+ * the record is doing 2x, which four stems cannot (st73).
+ *
+ * So for a flick, and for the rest that follows it, the window does not
+ * follow the head. `anchor` is the pair it starts at, and it is kept for as
+ * long as it still holds what the next stroke needs:
+ *
+ *   a stroke BEGINS going `dir`   kept if it is already the window that
+ *                                 stroke runs through (the return of the
+ *                                 last one always is); otherwise moved to
+ *                                 it, and the flick waits for the tape
+ *   no stroke begins              kept while the head is inside it
+ *   the head has left it          (a loop wrap, a drag) moved: behind the
+ *                                 way the record last went, so its return
+ *                                 is what is in memory
+ *
+ * st_xport_want_scratch() then asks for exactly that window, the pair the
+ * head is on first and the stroke's direction next.
+ */
+#define ST_XPORT_ANCHOR_NONE UINT32_MAX
+ST_XPORT_INLINE uint32_t st_xport_scratch_anchor(uint32_t anchor, uint32_t needed,
+						  int dir, bool begin)
+{
+	const uint32_t b = needed / ST_XPORT_SCR_RUN;
+	const uint32_t fwd = b;                              /* b, b+1, b+2 */
+	const uint32_t back = (b > 2u) ? (b - 2u) : 0u;      /* b-2, b-1, b */
+
+	if (anchor != ST_XPORT_ANCHOR_NONE && b >= anchor && b <= anchor + 2u) {
+		if (!begin || dir == 0) {
+			return anchor;
+		}
+		if ((dir > 0 && anchor == fwd) || (dir < 0 && anchor == back)) {
+			return anchor;
+		}
+	}
+	if (begin && dir != 0) {
+		return (dir > 0) ? fwd : back;
+	}
+	/* no stroke to place it for: keep what lies behind the way the record
+	 * last went, or -- never moved -- one pair either side */
+	return (dir > 0) ? back : (dir < 0) ? fwd : ((b > 0u) ? (b - 1u) : 0u);
+}
+
 ST_XPORT_INLINE uint32_t st_xport_want_scratch(const st_stem_mbox_t *mb, uint32_t needed,
 						bool resident, int dir, int lean,
-						uint32_t sector_count)
+						uint32_t anchor, uint32_t sector_count)
 {
 	const uint32_t b = needed / ST_XPORT_SCR_RUN;
 	const uint32_t below = (b > 0u) ? (b - 1u) : 0u;
@@ -375,6 +425,41 @@ ST_XPORT_INLINE uint32_t st_xport_want_scratch(const st_stem_mbox_t *mb, uint32_
 	if (!resident) {
 		return b * ST_XPORT_SCR_RUN;   /* the pair under the head, first */
 	}
+#ifndef ST_XPORT_SCR_NO_PAIR_COMPLETION
+	/* st75: AND THE OTHER HALF OF IT. Playback reads in threes, so a hand
+	 * can come down on the UPPER sector of a pair whose lower one is not
+	 * in memory. The streamer will not fetch that sector as read-ahead --
+	 * a one-sector run that does not end a pair is exactly the dribble it
+	 * defers (st_stem_mbox_producer_next_run()) -- and until st75 that
+	 * never mattered, because the record moved into it and then it was
+	 * the sector under the head. A stroke that WAITS for its tape stands
+	 * still. So it is asked for by name: the requested sector is always
+	 * fetched at once. Only where it can be wanted -- a record standing
+	 * or about to go back; going forward, or scrubbing either way, it is
+	 * behind the head or about to be under it, and st74's requests stand. */
+	if (lean == 0 && dir <= 0 && needed != b * ST_XPORT_SCR_RUN &&
+	    !st_stem_mbox_peek(mb, b * ST_XPORT_SCR_RUN)) {
+		return b * ST_XPORT_SCR_RUN;
+	}
+#endif
+#ifndef ST_XPORT_SCR_NO_ANCHOR
+	if (anchor != ST_XPORT_ANCHOR_NONE) {
+		/* The streamer fills a window from its low end up. Going
+		 * forward that is the order the stroke needs. Going back it
+		 * is the reverse of it, so the window opens downwards one
+		 * pair at a time: b-1 before b-2. */
+		if (dir < 0 && b > anchor && !st_xport_pair_in(mb, b - 1u, sector_count)) {
+			return (b - 1u) * ST_XPORT_SCR_RUN;
+		}
+		if (dir > 0 && b > anchor && !st_xport_pair_in(mb, b + 1u, sector_count) &&
+		    b + 1u <= anchor + 2u) {
+			return b * ST_XPORT_SCR_RUN;
+		}
+		return anchor * ST_XPORT_SCR_RUN;
+	}
+#else
+	(void)anchor;
+#endif
 	/* SCRUBBING, THE RING LEANS THE WHOLE WAY: the pair under the head
 	 * and the two beyond it in the direction of travel. A scrub is not
 	 * coming back, and at 1.5x one pair ahead (2.7 blocks of tape) is

@@ -1,5 +1,5 @@
 /*
- * st_scratch.h -- MASTER SCRATCH: a hand on the record (st72; st73; st74).
+ * st_scratch.h -- MASTER SCRATCH: a hand on the record (st72; st73; st74; st75).
  *
  * PURE: no Zephyr, no ADC, no clock of its own, no allocation. main.c and the
  * host gates include this same file.
@@ -68,33 +68,24 @@
  * a DURATION and a RHYTHM.
  *
  * ======================================================================
- * st74: WHAT st72 AND st73 GOT WRONG ON HARDWARE
+ * st75: WHAT THREE VELOCITY MODELS GOT WRONG ON HARDWARE
  * ======================================================================
  *   st72  forward under the hand was the song's own speed: inaudible.
  *   st73  every press THREW the tape to 2x and let it run down to a 0.75x
- *         drag. Both directions moved, and it was scored 2/10: "a horn, a
- *         turbo engine". It could not have been anything else. A speed that
- *         falls by a factor of 2.7 over a sixth of a second IS a pitch glide
- *         of an octave and a half, played by the firmware on every press
- *         whatever the hand then did -- and pressing forward on a playing
- *         song first sped it up and then SLOWED IT BELOW ITS OWN SPEED,
- *         which is the "slows down before it scrubs" that was reported.
+ *         drag: 2/10, "a horn, a turbo engine" -- a pitch glide of an
+ *         octave and a half with the fader open all the way down.
+ *   st74  a held direction was one steady speed, 19/16 of the song's:
+ *         0/10. "It simply sounds like the track moving backward and
+ *         forward faster." Which is what it was.
  *
- * The lesson is the one the request states: the firmware may not play a
- * contour. On a record the pitch moves because the HAND's speed moves, and
- * here the hand has exactly two things to say -- which way, and for how
- * long. So:
+ * Each made the rocker a SPEED CONTROL and differed only in the speed. A
+ * switch with three states cannot say what a hand on a record says, and a
+ * record under a hand is half of a scratch: the other half is the fader.
  *
- *   A DIRECTION HELD IS THE RECORD MOVING THAT WAY AT ONE STEADY SPEED.
- *   The only changes of speed are the ones the hand makes: the start, the
- *   stop, the turn. Each takes one audio block per stroke speed and the
- *   velocity passes through zero, so the record is never anywhere it did
- *   not travel to.
- *
- * Equal presses are equal distances, forward and back: the same piece of
- * audio is traversed and retraced, which is what a baby scratch is. The
- * articulation -- how long each stroke, how sharp the rhythm, how unequal
- * the pair -- is entirely the player's.
+ * So the stroke is now WRITTEN DOWN -- a movement of the record and a cut,
+ * the same every time -- and the rocker says only when, and which way.
+ * See "THE STROKE IS PROGRAMMED" below. The hold that follows a stroke
+ * (drag, then scrub) is the part that is still the player's to shape.
  *
  * The speeds are ABSOLUTE -- fractions of the record's nominal speed, not
  * of the song's pitch -- because a hand does not move a record faster for
@@ -124,8 +115,8 @@
  *
  * 750 ms (st72: 4000, which hardware testing found far too long). It has to
  * be longer than the longest press that is still a scratch stroke -- by
- * 750 ms a stroke has long since run down to its drag speed
- * (ST_SCR_DECAY_SHIFT) -- and short enough that holding the rocker to travel
+ * 750 ms a held press has been dragging for over half a second
+ * (ST_SCR_DRAG_AFTER_BLOCKS) -- and short enough that holding the rocker to travel
  * feels like one continuous gesture.
  */
 #define ST_SCR_SCRUB_HOLD_MS 750u
@@ -431,122 +422,118 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
 /* ====================================================================== */
 
 /*
- * THE HAND'S SPEEDS (st74). All Q16, 65536 = the record's nominal speed.
- * Every figure is a TUNING CONSTANT, absolute, and the same in both
- * directions -- forward and backward run the same code with the sign
- * changed, which the gate holds by comparing them.
+ * ---- st75: THE STROKE IS PROGRAMMED ----------------------------------------
  *
- *   A DIRECTION HELD   the stroke's speed (st_scr_speed_q16()), steadily,
- *                      for as long as it is held. No peak, no decay, no
- *                      drag: nothing about the speed changes that the hand
- *                      did not change.
- *   AT REST            0. Exactly 0: the record does not creep, and where
- *                      it stands is where it resumes from.
- *   SCRUB              one direction held ST_SCR_SCRUB_HOLD_MS: a short
- *                      climb (ST_SCR_SCRUB_SLEW_Q16, 8 blocks, 43 ms) from
- *                      the stroke's speed to ST_SCR_SUSTAIN_Q16.
+ * st72, st73 and st74 each made the rocker a speed control -- the song's
+ * speed, a thrown-and-decaying speed, one steady speed -- and each came back
+ * from the device as not a scratch (st74: 0/10, "the track moving backward
+ * and forward faster"). The rocker has three states; a DJ's hand has a
+ * continuous one, and a fader. So the firmware now plays the hand:
  *
- * THE STROKE'S SPEED IS THE RECORD'S OWN, TIMES 19/16. `normal` is the rate
- * the transport is playing at -- the pitch -- so at pitch 0 a stroke is
- * 1.1875x, and at any pitch it is the same musical interval, just under a
- * minor third, above the song it is scratching.
+ *   A PRESS IS A FLICK. A fixed movement of the record, the same every time:
+ *   ST_SCR_FLICK_FRAMES of tape in ST_SCR_FLICK_BLOCKS blocks, up to 2x and
+ *   back down to nothing (st_scr_flick_frames[]), with the fader open for the
+ *   fast part and CUT while the record is still moving (st_scr_flick_gain[])
+ *   -- the "k" of "wick". It runs to its end whether the rocker is still down
+ *   or not, so every flick is the same piece of tape: a press the other way
+ *   brings the record back over exactly that piece. Forward, back, forward,
+ *   back is the same fragment of the song thrown under the needle each way.
  *
- * It has to be (a) fast enough that a 60..150 ms stroke covers a recognisable
- * piece of audio -- 70..180 ms of it; (b) near enough the record's own speed
- * that what is scratched is still recognisably the vocal or the drum it is,
- * which is what a baby scratch sounds like: the sample, forward, then the
- * sample, backward; (c) ABOVE THE SONG'S SPEED AT EVERY PITCH, and audibly --
- * st72's forward stroke was the song's own speed and could not be heard, and
- * st73's slowed the song down before it sped it up, and both were reported;
- * a fixed speed can only be clear of the top of the pitch range (1.155x) by
- * being further from the bottom of it, which is why it is a ratio; and
+ *   HELD ON, IT WAITS, THEN DRAGS. After the flick the record stands still,
+ *   silent. A direction still held ST_SCR_DRAG_AFTER_BLOCKS after its press
+ *   becomes a slow drag (ST_SCR_DRAG_Q16, fader open): "whik ... errrr".
  *
- * (d) WHAT STORAGE CAN FEED WITHOUT TOUCHING IT. The ring under the hand is
- * three pairs of sectors, centred (st_transport.h): the pair beyond is asked
- * for as the head enters the last one, and has one pair's worth of travel to
- * arrive in. In the gates' storage model (four 2-sector reads, 4300 us of
- * streamer time a block) that is about 3.25 blocks, which a pair lasts at
- * 1.22x. st74's first draft was a fixed 1.25x and its own render showed
- * the consequence: in a held forward stroke one block in every thirteen was
- * held to 0.94x by the governor -- a 14 Hz flutter that nobody had asked for,
- * on a build whose whole subject was a speed the firmware does not bend. At
- * 1.1875x the same render has no such block (the least tape in hand is 1.36
- * blocks' worth). At the top of the pitch range a stroke is 1.37x and the
- * governor does take part; THAT IS A MODEL, the margin is a third of a
- * block, and the device's own read time decides it. STSCR2's gov= is the
- * count to read after a session.
+ *   HELD ST_SCR_SCRUB_HOLD_MS, IT SCRUBS: ST_SCR_SUSTAIN_Q16, as before.
+ *   Forward it steps in from the drag in one block, as st73's did -- the
+ *   forward scrub that was preferred on the device; backward it climbs, as
+ *   st74's did, which was accepted. What st73 and st74 fed the scrub FROM
+ *   was the same either way round (st74's backward scrub, on the same pairs
+ *   at the same speed, was clean), so the response is what is restored and
+ *   the feeding is left as st74's.
  *
- * It is one ratio in one place, and it is the first thing to retune by ear.
+ *   AT REST THE FADER IS SHUT. The record does not move and nothing is heard.
  *
- * THE SLEW. The stroke's own speed a block:
+ * WHERE THE SPEED COMES FROM. Four stems cannot be READ at 2x (st73 tried),
+ * so a flick never reads: its fragment is two pairs of sectors long, and the
+ * ring under the hand is anchored so that the whole of it is already in
+ * memory before the record is thrown (st_transport.h,
+ * st_xport_scratch_anchor()). `runway` is how much tape is in hand in the
+ * stroke's direction; a flick that does not have its fragment yet WAITS, up
+ * to ST_SCR_FLICK_WAIT_BLOCKS, while it is fetched. That is the first
+ * backward stroke after engaging, and a second flick the same way; an
+ * alternating scratch never waits.
  *
- *     rest -> moving      1 block     5.3 ms
- *     moving -> rest      1 block
- *     one way -> other    2 blocks    10.7 ms, through exactly zero
+ * Nothing is synthesised and nothing is layered: the sound is the song's own
+ * frames passing the one shared position, faster, slower, backwards, and cut.
  *
- * st72 took 3 blocks to stop and st73 2 to 4; a reversal smoothed over 20 ms
- * of a 60 ms stroke is a third of the articulation gone. One block is the
- * finest step this renderer has -- it takes one rate per run -- and it is
- * enough: the POSITION never jumps (st_xport_turn() re-spells the cursor at
- * the block the sign changes), so a turn is a corner in the waveform, never
- * a step in it. A corner is what a record's turning point is.
+ * THE GOVERNOR is unchanged from st73/st74: what storage has to say about a
+ * block is one number, `cap_q16` (st_xport_gov_cap(), st_transport.h), and it
+ * only ever LOWERS the speed asked for, never below ST_SCR_CRAWL_Q16. A
+ * flick inside its fragment has the whole of it in memory and is not
+ * touched; a drag (0.75x) is under what storage feeds; the scrub (1.5x) is
+ * where it takes part, as before.
  *
- * ---- WHAT STORAGE SUSTAINS, AND THE GOVERNOR -------------------------------
- *
- * Moving four stems continuously costs reads in proportion to the speed. At
- * the read cost measured on the device (st_planar.h: us = 650 + 159 * blocks
- * on the bench, x1.43 while playing), CPU-bound:
- *
- *     speed    reads' CPU   + ~30% audio   + all four FX (18%)
- *     1.00x    32%          62%            80%
- *     1.25x    40%          70%            88%
- *     1.50x    48%          78%            96%
- *     2.00x    64%          94%            112%
- *
- * EVERY FIGURE IS A MODEL: the read cost was measured, at 1x. On the device
- * (st73, 8/8) the 1.5x scrub was accepted, with no counters collected.
- *
- * What storage has to say about a block is ONE number, `cap_q16`: the
- * fastest the record may move without reaching the end of what is in memory
- * before the batch beyond it can have arrived (st_xport_gov_cap(),
- * st_transport.h). It only ever LOWERS the speed the hand asked for, never
- * below ST_SCR_CRAWL_Q16. st74 also changes what is KEPT in memory under the
- * hand (st_xport_want_scratch()) so that a stroke and its return are, as
- * far as the ring allows, tape that is already there -- a governor that had
- * to shape every other turn made equal presses unequal.
+ * EVERY FIGURE HERE IS A TUNING CONSTANT and the first thing to change by
+ * ear: the fragment's length, the shape of the table, where the fader shuts,
+ * how long the record waits before it drags.
  */
-#define ST_SCR_SPEED_NUM      19u
-#define ST_SCR_SPEED_DEN      16u
-/* The stroke's speed at pitch 0 -- the number most of this file's reasoning,
- * and most of the gate, is written against. */
-#define ST_SCR_SPEED_Q16      ((ST_RS_ONE * ST_SCR_SPEED_NUM) / ST_SCR_SPEED_DEN)
-#define ST_SCR_SUSTAIN_Q16    (ST_RS_ONE + ST_RS_ONE / 2u)
-#define ST_SCR_SCRUB_SLEW_Q16 (ST_RS_ONE / 32u)
+#define ST_SCR_FLICK_BLOCKS       8u
+#define ST_SCR_FLICK_FRAMES       2040u   /* two pairs of sectors: 42.5 ms of tape */
+/* How long a stroke may wait for its fragment: 64 ms. In the gates' storage
+ * model the worst case -- the FIRST backward press of a session, two pairs
+ * to fetch for four stems -- takes up to ten blocks; an alternating scratch
+ * waits for nothing. */
+#define ST_SCR_FLICK_WAIT_BLOCKS  12u
+#define ST_SCR_DRAG_AFTER_BLOCKS  34u     /* 181 ms after the press */
+/* ...and this long before it does, the ring stops keeping the stroke's
+ * return and starts fetching what the drag will need (st_scr_follows()). */
+#define ST_SCR_DRAG_PREP_BLOCKS   8u
+#define ST_SCR_DRAG_Q16           ((3u * ST_RS_ONE) / 4u)
+#define ST_SCR_SUSTAIN_Q16        (ST_RS_ONE + ST_RS_ONE / 2u)
+/* The backward scrub's climb, a block: st74's figure exactly. From the drag
+ * that is 24 blocks, 128 ms -- and it is also how fast a backward scrub
+ * comes back up after storage has slowed it, which is what kept st74's
+ * backward traversal of a loop smooth: at twice this rate the record ran
+ * back into the far side of every wrap before the tape there had arrived
+ * (the scratch gate's loop case counts it). */
+#define ST_SCR_SCRUB_SLEW_Q16     (ST_RS_ONE / 32u)
 /* The slowest the governor may hold a moving record to: 16 frames a block.
  * Never zero, so a hand pushing at tape that is not arriving still reaches
  * it, and the transport's own starvation policy still gets to decide. */
-#define ST_SCR_CRAWL_Q16      (ST_RS_ONE / 16u)
+#define ST_SCR_CRAWL_Q16          (ST_RS_ONE / 16u)
 /* "No constraint": what a caller with nothing to measure passes. */
-#define ST_SCR_CAP_FREE       UINT32_MAX
+#define ST_SCR_CAP_FREE           UINT32_MAX
+#define ST_SCR_RUNWAY_FREE        UINT32_MAX
+/* The fader, Q8: shut and open. */
+#define ST_SCR_GAIN_OPEN          256u
+
+/* Tape per block of a flick, in frames (x256 is the velocity in Q16, so each
+ * block moves a whole number of frames and the fraction is left alone):
+ * 1.2x, 2.0x, 1.7x, 1.3x, 0.9x, 0.5x, 0.25x, 0.12x. They add up to the
+ * fragment. */
+static const uint16_t st_scr_flick_frames[ST_SCR_FLICK_BLOCKS] = {
+	307u, 512u, 435u, 333u, 230u, 128u, 64u, 31u,
+};
+/* The fader at the END of each of those blocks; the output ramps to it
+ * across the block. Open at once, shut across the sixth block -- while the
+ * record is still doing half speed -- and shut for the run-out. */
+static const uint16_t st_scr_flick_gain[ST_SCR_FLICK_BLOCKS] = {
+	256u, 256u, 256u, 256u, 256u, 0u, 0u, 0u,
+};
 
 _Static_assert(ST_SCR_SUSTAIN_Q16 <= ST_RS_RATE_MAX,
 	       "the hand may not ask the resampler for more than it can do");
-_Static_assert(ST_SCR_SPEED_NUM > ST_SCR_SPEED_DEN && ST_SCR_SPEED_Q16 <= ST_SCR_SUSTAIN_Q16,
-	       "a stroke is faster than the record's own speed (st72's forward "
-	       "defect) and no faster than the scrub");
+_Static_assert(307u + 512u + 435u + 333u + 230u + 128u + 64u + 31u == ST_SCR_FLICK_FRAMES,
+	       "the flick's blocks add up to its fragment");
+_Static_assert(512u * 256u <= ST_RS_RATE_MAX, "a flick's fastest block is within the resampler");
 
-/*
- * The stroke's speed for a record playing at `normal_q16`. Never under the
- * nominal speed (a transport reporting a rate of 0 does not make a stroke
- * that does not move) and never over the scrub's.
- */
-static inline uint32_t st_scr_speed_q16(uint32_t normal_q16)
-{
-	const uint32_t s = (uint32_t)(((uint64_t)normal_q16 * ST_SCR_SPEED_NUM) /
-				      ST_SCR_SPEED_DEN);
-
-	return (s < ST_RS_ONE) ? ST_RS_ONE : (s > ST_SCR_SUSTAIN_Q16) ? ST_SCR_SUSTAIN_Q16 : s;
-}
+typedef enum {
+	ST_SCR_MODE_REST = 0,   /* standing still, fader shut */
+	ST_SCR_MODE_WAIT,       /* a flick asked for, its fragment not in hand yet */
+	ST_SCR_MODE_FLICK,
+	ST_SCR_MODE_DRAG,
+	ST_SCR_MODE_SCRUB,
+} st_scr_mode_t;
 
 typedef struct {
 	bool     active;      /* the hand owns this block's rate */
@@ -556,11 +543,20 @@ typedef struct {
 	uint8_t  seq;         /* the stroke it belonged to */
 	bool     governed;    /* this block: storage lowered the speed */
 	bool     struck;      /* this block: a new stroke began */
+	/* st75 */
+	uint8_t  mode;        /* st_scr_mode_t */
+	int8_t   fdir;        /* the direction of the stroke being played */
+	uint8_t  phase;       /* the flick's block; the wait's block */
+	uint16_t held;        /* blocks since this stroke's press, saturating */
+	bool     covered;     /* the flick's whole fragment was in hand when
+			       * it was thrown: storage has no say in it */
+	uint16_t gain_q8;     /* the fader at the END of this block */
 } st_scr_xport_t;
 
 static inline void st_scr_xport_reset(st_scr_xport_t *x)
 {
 	memset(x, 0, sizeof(*x));
+	x->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
 }
 
 /* Which way the command points: -1, 0, +1. */
@@ -572,65 +568,104 @@ static inline int st_scr_cmd_dir(uint32_t cmd)
 	return (cmd & ST_SCR_CMD_FWD) ? 1 : (cmd & ST_SCR_CMD_BACK) ? -1 : 0;
 }
 
-/*
- * One block's change of velocity, from `v` towards `t`.
- *
- * The gentle slew is the climb into the scrub and nothing else: it applies
- * only while the record is already moving the scrub's way at stroke speed
- * or better and has further to climb. Everything else -- a start, a stop, a
- * turn, the release, and the governor pulling a scrub DOWN -- is the fast
- * one.
- */
-static inline int32_t st_scr_step(int32_t v, int32_t t, bool scrub, uint32_t speed_q16)
+/* Is the ring the head's to follow this block (a drag, a scrub, and the
+ * last ST_SCR_DRAG_PREP_BLOCKS of a hold that is about to become a drag), or
+ * the stroke's to anchor (a flick, the wait before one, rest)? */
+static inline bool st_scr_follows(const st_scr_xport_t *x)
 {
-	const int32_t g = (int32_t)speed_q16;
-	/* never less than the record's own speed a block, so that a release
-	 * into a song pitched below nominal still takes one block */
-	int32_t slew = (g > (int32_t)ST_RS_ONE) ? g : (int32_t)ST_RS_ONE;
-	int32_t d = t - v;
+	if (!x->active) {
+		return false;
+	}
+	if (x->mode == (uint8_t)ST_SCR_MODE_DRAG || x->mode == (uint8_t)ST_SCR_MODE_SCRUB) {
+		return true;
+	}
+	return x->mode == (uint8_t)ST_SCR_MODE_REST && x->dir != 0 && x->dir == x->fdir &&
+	       (uint32_t)x->held + ST_SCR_DRAG_PREP_BLOCKS > ST_SCR_DRAG_AFTER_BLOCKS;
+}
 
-	if (scrub) {
-		if ((t > 0 && v >= g && v < t) || (t < 0 && v <= -g && v > t)) {
-			slew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;
-		}
+/* Which way storage is to think the record is going: the stroke's own
+ * direction while one is being played or prepared -- a flick runs on after
+ * the rocker has come up -- and otherwise the way the velocity is heading. */
+static inline int st_scr_want_dir(const st_scr_xport_t *x)
+{
+	if (x->mode == (uint8_t)ST_SCR_MODE_FLICK || x->mode == (uint8_t)ST_SCR_MODE_WAIT ||
+	    st_scr_follows(x)) {
+		return x->fdir;
 	}
-	if (d > slew) {
-		d = slew;
-	} else if (d < -slew) {
-		d = -slew;
+	return (x->target_q16 < 0) ? -1 : (x->target_q16 > 0) ? 1 : 0;
+}
+
+/* Which way the governor is to measure BEFORE this block's command is taken:
+ * the commanded direction, or -- the rocker up, a flick still running -- the
+ * flick's. 0: nothing is going anywhere. */
+static inline int st_scr_gov_dir(const st_scr_xport_t *x, uint32_t cmd)
+{
+	const int dir = st_scr_cmd_dir(cmd);
+
+	if ((cmd & ST_SCR_CMD_ON) == 0u || dir != 0) {
+		return dir;
 	}
-	return d;
+	return (x->active && (x->mode == (uint8_t)ST_SCR_MODE_FLICK ||
+			      x->mode == (uint8_t)ST_SCR_MODE_WAIT)) ? x->fdir : 0;
+}
+
+/*
+ * THE FADER, folded into the master gain the output stage already ramps
+ * across a block: `*m0`, `*md`, `*mv` are main.c's (start, delta, steady
+ * value; Q8), `g0` and `g1` the fader at the block's start and end. With the
+ * fader open at both ends nothing is touched, so a block with no hand on it
+ * is bit-for-bit what it was.
+ */
+static inline void st_scr_fader_fold(int32_t *m0, int32_t *md, int32_t *mv,
+				      uint32_t g0, uint32_t g1)
+{
+	if (g0 == ST_SCR_GAIN_OPEN && g1 == ST_SCR_GAIN_OPEN) {
+		return;
+	}
+	{
+		const int32_t a  = (*md != 0) ? *m0 : *mv;
+		const int32_t b  = (*md != 0) ? (*m0 + *md) : *mv;
+		const int32_t a2 = (a * (int32_t)g0) >> 8;
+		const int32_t b2 = (b * (int32_t)g1) >> 8;
+
+		*m0 = a2;
+		*md = b2 - a2;
+		*mv = b2;
+	}
 }
 
 /*
  * ONCE PER AUDIO BLOCK. `cmd` is the control thread's word; `normal_q16` the
  * rate the transport would run this block at with no hand on it; `cap_q16`
  * the fastest storage lets the record move this block in the commanded
- * direction (st_xport_gov_cap()), or ST_SCR_CAP_FREE.
+ * direction (st_xport_gov_cap()), or ST_SCR_CAP_FREE; `runway` the frames of
+ * tape in memory in that direction, or ST_SCR_RUNWAY_FREE.
  *
  * Returns true while the hand owns the rate, with the block's signed velocity
- * in x->v_q16. Returns false otherwise -- and then nothing about the block
- * differs from a build without this file.
+ * in x->v_q16 and the fader the block ends on in x->gain_q8. Returns false
+ * otherwise -- and then nothing about the block differs from a build without
+ * this file, except that the caller still has the fader to bring back up.
  *
  *   ENGAGE    the velocity starts from `normal_q16`: whatever the record
  *             was doing. No step, no seek, nothing restarted.
- *   RELEASE   the target becomes `normal_q16` again, and the hand lets go on
- *             the block the velocity gets there. The position is wherever
- *             the hand left it; nothing catches up and nothing snaps.
- *
- * THERE IS NO STATE HERE BUT THE VELOCITY. The target is a function of this
- * block's command and nothing else, so the same command always heads for
- * the same speed: nothing the firmware remembers about a press can bend it.
+ *   RELEASE   the target becomes `normal_q16` again, the fader opens, and
+ *             the hand lets go on the block the velocity gets there. The
+ *             position is wherever the hand left it; nothing catches up and
+ *             nothing snaps.
  */
 static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
-				       uint32_t normal_q16, uint32_t cap_q16)
+				       uint32_t normal_q16, uint32_t cap_q16,
+				       uint32_t runway)
 {
 	const bool on = (cmd & ST_SCR_CMD_ON) != 0u;
 	const int dir = st_scr_cmd_dir(cmd);
 	const uint8_t seq = (uint8_t)((cmd & ST_SCR_CMD_SEQ_MASK) >> ST_SCR_CMD_SEQ_SHIFT);
 	const bool scrub = on && dir != 0 && (cmd & ST_SCR_CMD_SCRUB) != 0u;
-	const uint32_t speed = st_scr_speed_q16(normal_q16);
-	int32_t target, free_target, d;
+	const uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16 : cap_q16;
+	uint32_t want = 0u, mag;
+	int32_t target, d, slew = (int32_t)ST_RS_RATE_MAX * 2;   /* "at once" */
+	int sign = 0;
+	bool flick_free = false;
 
 	x->governed = false;
 	x->struck   = false;
@@ -642,41 +677,126 @@ static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
 		x->v_q16  = (int32_t)normal_q16;
 		x->dir    = 0;
 		x->seq    = (uint8_t)(seq - 1u);
+		x->mode   = (uint8_t)ST_SCR_MODE_REST;
+		x->fdir   = 0;
+		x->phase  = 0u;
+		x->held   = 0u;
+		x->covered = false;
 	}
 
 	if (!on) {
-		target = free_target = (int32_t)normal_q16;
+		/* LETTING GO: the song's own rate, the fader open, in a block
+		 * (never less than nominal speed a block, so a song pitched
+		 * down is released as quickly). */
+		slew = (int32_t)((normal_q16 > ST_RS_ONE) ? normal_q16 : ST_RS_ONE);
+		d = (int32_t)normal_q16 - x->v_q16;
+		d = (d > slew) ? slew : (d < -slew) ? -slew : d;
+		x->v_q16 += d;
+		x->target_q16 = (int32_t)normal_q16;
 		x->dir = 0;
-	} else if (dir == 0) {
-		target = free_target = 0;
-		x->dir = 0;
-	} else {
-		const uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16
-								    : cap_q16;
-		const uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;
-		const uint32_t mag = (want > cap) ? cap : want;
-
-		/* A new stroke, for the diagnostic only: nothing below reads it. */
-		if (dir != (int)x->dir || seq != x->seq) {
-			x->struck = true;
+		x->mode = (uint8_t)ST_SCR_MODE_REST;
+		x->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
+		if (x->v_q16 == (int32_t)normal_q16) {
+			x->active = false;
+			return false;
 		}
-		x->dir = (int8_t)dir;
-		x->seq = seq;
-		target = (dir > 0) ? (int32_t)mag : -(int32_t)mag;
-		free_target = (dir > 0) ? (int32_t)want : -(int32_t)want;
+		return true;
 	}
+
+	/* ---- a new press: a new stroke ----------------------------------- */
+	if (dir != 0 && (dir != (int)x->dir || seq != x->seq)) {
+		x->struck = true;
+		x->fdir   = (int8_t)dir;
+		x->phase  = 0u;
+		x->held   = 0u;
+		x->mode   = (uint8_t)ST_SCR_MODE_WAIT;
+	}
+	x->dir = (int8_t)dir;
+	if (dir != 0) {
+		x->seq = seq;
+		if (x->held < 0xFFFFu) {
+			x->held++;
+		}
+	}
+
+	/* ---- what the hand is doing this block --------------------------- */
+	if (x->mode == (uint8_t)ST_SCR_MODE_WAIT) {
+		/* thrown as soon as the fragment is in hand; after
+		 * ST_SCR_FLICK_WAIT_BLOCKS, thrown anyway and the governor
+		 * shapes what is not there */
+		if (runway >= ST_SCR_FLICK_FRAMES || x->phase >= ST_SCR_FLICK_WAIT_BLOCKS) {
+			x->covered = (runway >= ST_SCR_FLICK_FRAMES);
+			x->mode  = (uint8_t)ST_SCR_MODE_FLICK;
+			x->phase = 0u;
+		} else {
+			x->phase++;
+		}
+	}
+	if (x->mode == (uint8_t)ST_SCR_MODE_FLICK) {
+		want = (uint32_t)st_scr_flick_frames[x->phase] << 8;
+		sign = x->fdir;
+		flick_free = x->covered;
+		x->gain_q8 = st_scr_flick_gain[x->phase];
+		if (++x->phase >= ST_SCR_FLICK_BLOCKS) {
+			x->phase = 0u;
+			/* played out: the record stands until the hand says
+			 * more -- a scrub at once if it has already asked */
+			x->mode = (uint8_t)((scrub && dir == (int)x->fdir) ? ST_SCR_MODE_SCRUB
+									   : ST_SCR_MODE_REST);
+		}
+	} else if (x->mode != (uint8_t)ST_SCR_MODE_WAIT) {
+		if (dir == 0 || dir != (int)x->fdir) {
+			x->mode = (uint8_t)ST_SCR_MODE_REST;
+		} else if (scrub) {
+			x->mode = (uint8_t)ST_SCR_MODE_SCRUB;
+		} else if (x->held > ST_SCR_DRAG_AFTER_BLOCKS) {
+			x->mode = (uint8_t)ST_SCR_MODE_DRAG;
+		}
+		if (x->mode == (uint8_t)ST_SCR_MODE_SCRUB) {
+			want = ST_SCR_SUSTAIN_Q16;
+			sign = dir;
+			x->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
+			/* forward it steps in (st73); backward it climbs (st74)
+			 * -- and storage pulling either DOWN is always at once */
+			if (dir < 0 && x->v_q16 <= 0 && -x->v_q16 < (int32_t)ST_SCR_SUSTAIN_Q16) {
+				slew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;
+			}
+		} else if (x->mode == (uint8_t)ST_SCR_MODE_DRAG) {
+			want = ST_SCR_DRAG_Q16;
+			sign = dir;
+			x->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;
+		} else {
+			x->gain_q8 = 0u;             /* at rest: shut */
+		}
+	} else {
+		x->gain_q8 = 0u;                     /* waiting: shut */
+	}
+
+	/* A flick whose fragment was in memory when it was thrown is played
+	 * as written: the ring is anchored under it (st_transport.h) and
+	 * nothing it needs can leave. Everything else is the governor's. */
+	mag = (want > cap && !flick_free) ? cap : want;
+	target = (sign > 0) ? (int32_t)mag : (sign < 0) ? -(int32_t)mag : 0;
 	x->target_q16 = target;
 
-	/* What the block would have been with nothing in the way, and what
-	 * it is. GOVERNED means storage made it a different one. */
-	d = st_scr_step(x->v_q16, target, scrub, speed);
-	x->governed = (d != st_scr_step(x->v_q16, free_target, scrub, speed));
-	x->v_q16 += d;
-
-	if (!on && x->v_q16 == target) {
-		x->active = false;
-		return false;
+	d = target - x->v_q16;
+	if (slew < (int32_t)ST_RS_RATE_MAX && x->v_q16 <= 0 && d < 0) {
+		/* the backward scrub's climb: only while it is climbing */
+		d = (d < -slew) ? -slew : d;
 	}
+	/* GOVERNED means storage changed what this block does -- not merely
+	 * that its cap is under a speed the record has not climbed to yet
+	 * (st74's meaning, kept so that STSCR2's gov= counts the same thing). */
+	{
+		int32_t df = ((sign > 0) ? (int32_t)want : (sign < 0) ? -(int32_t)want : 0) -
+			     x->v_q16;
+
+		if (slew < (int32_t)ST_RS_RATE_MAX && x->v_q16 <= 0 && df < 0) {
+			df = (df < -slew) ? -slew : df;
+		}
+		x->governed = (d != df);
+	}
+	x->v_q16 += d;
 	return true;
 }
 

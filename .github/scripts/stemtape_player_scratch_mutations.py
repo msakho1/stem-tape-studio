@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
 stemtape_player_scratch_mutations.py -- prove tests/test_scratch_gate.c goes
-red when master scratch (st72; st73; st74) stops being one tape moved by one
-hand.
+red when master scratch (st72; st73; st74; st75) stops being one tape moved
+by one hand.
+
+st75 replaced the stroke again: a press is a programmed flick with a cut,
+played out of an anchored ring. The seventeen mutations of st74's steady-
+speed engine were REPLACED, under the same numbers, by the st75 form of the
+same failure, and ten were added (SM-63..72) for what is new: the fader,
+the wait for tape, the anchor, the drag.
 
 st74 replaced the stroke (a steady speed for as long as a direction is held,
 where st73 had a throw that ran down) and what is kept in memory under the
@@ -92,48 +98,52 @@ MUTATIONS = [
      "its reverse is silently discarded as a place."),
 
     # ---- the velocity ------------------------------------------------------
-    ("SM-7 forward under the hand is the song's own speed (st72's forward defect)", SCR,
-     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
-     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16\n"
-     "\t\t\t\t\t  : ((dir > 0) ? normal_q16 : speed);\n", [],
-     "THE st72 HARDWARE DEFECT: FUNCTION + rocker forward commands the speed "
-     "the tape already has. Nothing changes, sample for sample, and it sounds "
-     "like nothing happened."),
+    ("SM-7 a forward press is the song's own speed (st72's forward defect)", SCR,
+     "\t\twant = (uint32_t)st_scr_flick_frames[x->phase] << 8;\n",
+     "\t\twant = (x->fdir > 0) ? normal_q16\n"
+     "\t\t\t\t     : ((uint32_t)st_scr_flick_frames[x->phase] << 8);\n", [],
+     "THE st72 HARDWARE DEFECT, in st75's engine: FUNCTION + rocker forward moves "
+     "the record at the speed the tape already has."),
 
     ("SM-8 with the rocker at rest the tape plays on under the hand", SCR,
-     "\t\ttarget = free_target = 0;\n",
-     "\t\ttarget = free_target = (int32_t)normal_q16;\n", [],
-     "HIDDEN NORMAL PLAYBACK: FUNCTION held with the rocker at rest is "
-     "supposed to be a stationary tape."),
+     "\t\t\tx->gain_q8 = 0u;             /* at rest: shut */\n",
+     "\t\t\twant = normal_q16;\n\t\t\tsign = 1;\n"
+     "\t\t\tx->gain_q8 = 0u;             /* at rest: shut */\n", [],
+     "HIDDEN PLAYBACK: the fader is shut and the song runs on behind it; the "
+     "record is somewhere else when the hand lets go."),
 
     ("SM-9 letting go puts the tape back where the hand found it", None,
      "", "", ["-DTG_SCR_RELEASE_SEEKS"],
      "A RELEASE THAT SEEKS TO THE ENGAGEMENT POSITION: the scratch becomes a "
      "sound laid over a transport that never moved."),
 
-    ("SM-10 the velocity steps instead of slewing", SCR,
-     "\tint32_t slew = (g > (int32_t)ST_RS_ONE) ? g : (int32_t)ST_RS_ONE;\n",
-     "\tint32_t slew = (int32_t)(8u * ST_RS_ONE);\n", [],
-     "Every push is an instantaneous change of speed -- and of direction: a "
-     "turn that does not pass through zero is a step in the velocity, and no "
-     "time for storage to turn round."),
+    ("SM-10 a flick stops when the rocker comes up (st75)", SCR,
+     "\tif (x->mode == (uint8_t)ST_SCR_MODE_FLICK) {\n\t\twant = (uint32_t)st_scr_flick_frames[x->phase] << 8;\n",
+     "\tif (x->mode == (uint8_t)ST_SCR_MODE_FLICK && dir == 0) {\n"
+     "\t\tx->mode = (uint8_t)ST_SCR_MODE_REST;\n\t}\n"
+     "\tif (x->mode == (uint8_t)ST_SCR_MODE_FLICK) {\n\t\twant = (uint32_t)st_scr_flick_frames[x->phase] << 8;\n", [],
+     "UNEQUAL STROKES: how much of the stroke is played depends on how long the "
+     "press was -- the rocker is a speed-and-duration control again, and a "
+     "press the other way no longer comes back over the same tape."),
 
-    ("SM-11 engaging starts the velocity from rest", SCR,
-     "\t\tx->active = true;\n\t\tx->v_q16  = (int32_t)normal_q16;\n",
-     "\t\tx->active = true;\n\t\tx->v_q16  = 0;\n", [],
-     "The first block under the hand is a dead stop whatever the tape was doing."),
+    ("SM-11 the fader is left shut while the hand lets go (st75)", SCR,
+     "\t\tx->mode = (uint8_t)ST_SCR_MODE_REST;\n"
+     "\t\tx->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;\n",
+     "\t\tx->mode = (uint8_t)ST_SCR_MODE_REST;\n"
+     "\t\tx->gain_q8 = 0u;\n", [],
+     "A HOLE IN THE SONG ON RELEASE: the blocks in which the record comes back "
+     "to the song's own speed are silent."),
 
-    ("SM-12 the scrub is no faster than a stroke", SCR,
-     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
-     "\t\tconst uint32_t want = scrub ? speed : speed;\n", [],
-     "Holding a direction for a second does nothing: the 1.5x scrub the "
-     "device accepted (st73, 8/8) is gone."),
+    ("SM-12 the scrub is no faster than the drag", SCR,
+     "\t\t\twant = ST_SCR_SUSTAIN_Q16;\n",
+     "\t\t\twant = ST_SCR_DRAG_Q16;\n", [],
+     "Holding a direction never becomes a scrub: it drags for ever."),
 
     ("SM-13 the hand never lets go of the rate", SCR,
-     "\tif (!on && x->v_q16 == target) {\n\t\tx->active = false;\n\t\treturn false;\n\t}\n",
-     "\tif (!on && x->v_q16 == target && x->v_q16 == 12345) {\n\t\tx->active = false;\n"
-     "\t\treturn false;\n\t}\n", [],
-     "A LOST RELEASE on the audio side: the transport is never handed back."),
+     "\t\tif (x->v_q16 == (int32_t)normal_q16) {\n\t\t\tx->active = false;\n",
+     "\t\tif (x->v_q16 == (int32_t)normal_q16 && x->v_q16 == 1) {\n\t\t\tx->active = false;\n", [],
+     "After release the hand still owns the rate for ever: pitch and inertia "
+     "are shut out of the transport."),
 
     # ---- loops and edges ---------------------------------------------------
     ("SM-14 going backward the wrap lands on loop start again", XPORT,
@@ -281,56 +291,60 @@ MUTATIONS = [
      "reaches the start, parks, and no longer plays when the hand turns away."),
 
     # ---- st73: the stroke ---------------------------------------------------
-    ("SM-36 a held direction does not hold its speed: the firmware bends it", SCR,
-     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16 : speed;\n",
-     "\t\tconst uint32_t want = scrub ? ST_SCR_SUSTAIN_Q16\n"
-     "\t\t\t: (((uint32_t)(x->v_q16 < 0 ? -x->v_q16 : x->v_q16) >= speed)\n"
-     "\t\t\t   ? (speed * 3u) / 4u : speed);\n", [],
-     "THE st73 HARDWARE DEFECT, under another name: a press reaches its speed "
-     "and the firmware then runs it down, by itself, with the rocker simply "
-     "held -- an automatic pitch contour on every stroke (\"a horn\"), and a "
-     "forward hold that goes slower than it started."),
+    ("SM-36 the drag does not hold its speed: the firmware bends it", SCR,
+     "\t\t\twant = ST_SCR_DRAG_Q16;\n",
+     "\t\t\twant = ST_SCR_DRAG_Q16 + ((uint32_t)x->held << 6);\n", [],
+     "A PITCH GLIDE NOBODY PLAYED: the drag speeds up for as long as it is held "
+     "-- st73's contour, the other way up."),
 
-    ("SM-37 the stroke's speed is a fixed number, not the record's own times a ratio", SCR,
-     "\tconst uint32_t speed = st_scr_speed_q16(normal_q16);\n",
-     "\tconst uint32_t speed = ST_SCR_SPEED_Q16;\n", [],
-     "At the top of the pitch range the song is already at 1.155x and a "
-     "forward stroke at a fixed 1.19x is 3% faster: st72's inaudible forward "
-     "scratch again, for a pitched-up song."),
+    ("SM-37 the flick is scaled by the song's pitch", SCR,
+     "\t\twant = (uint32_t)st_scr_flick_frames[x->phase] << 8;\n",
+     "\t\twant = (uint32_t)((((uint64_t)st_scr_flick_frames[x->phase] << 8) *\n"
+     "\t\t\t\t   normal_q16) >> 16);\n", [],
+     "THE STROKE IS NOT ONE STROKE: its fragment, its shape and where its return "
+     "lands all change with the pitch control, and at the top of the range it "
+     "asks the resampler for more than it has."),
 
     ("SM-38 the same direction pressed again is not a new stroke", SCR,
-     "\t\tif (dir != (int)x->dir || seq != x->seq) {\n",
-     "\t\tif (dir != (int)x->dir) {\n", [],
-     "Two presses the audio thread did not see a rest between are one stroke: "
-     "the second stab is lost."),
+     "\tif (dir != 0 && (dir != (int)x->dir || seq != x->seq)) {\n",
+     "\tif (dir != 0 && dir != (int)x->dir) {\n", [],
+     "A LOST PRESS: two quick presses the same way, with no rest seen between "
+     "them by the audio thread, are one stroke."),
 
     ("SM-39 backward strokes are half the speed of forward ones", SCR,
-     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)mag;\n",
-     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)(mag / 2u);\n", [],
-     "The two directions are no longer the same gesture."),
+     "\t\tsign = x->fdir;\n\t\tflick_free = x->covered;\n",
+     "\t\tsign = x->fdir;\n\t\tflick_free = x->covered;\n"
+     "\t\tif (x->fdir < 0) {\n\t\t\twant >>= 1;\n\t\t}\n", [],
+     "The two directions are different strokes: the return covers half the "
+     "tape, and an alternating scratch walks forward through the song."),
 
     ("SM-40 the storage cap is ignored", SCR,
-     "\t\tconst uint32_t mag = (want > cap) ? cap : want;\n",
-     "\t\tconst uint32_t mag = (want > cap) ? want : want;\n", [],
-     "A stroke runs off the edge of memory at full speed and stalls: st72's "
-     "hard gap at a turn."),
+     "\tmag = (want > cap && !flick_free) ? cap : want;\n",
+     "\tmag = (want > cap && !flick_free && cap > want) ? cap : want;\n", [],
+     "The hand runs into tape that is not in memory at full speed: stalls and "
+     "silence instead of an easing."),
 
     ("SM-41 the governor can hold a pushed tape at a dead stop", SCR,
-     "\t\tconst uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16\n"
-     "\t\t\t\t\t\t\t\t    : cap_q16;\n",
-     "\t\tconst uint32_t cap = cap_q16;\n", [],
-     "With tape that never arrives the transport's own starvation policy is "
-     "never reached: the hand pushes and nothing ever happens."),
+     "\tconst uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16 : cap_q16;\n",
+     "\tconst uint32_t cap = cap_q16;\n", [],
+     "A cap of nothing holds the record still for ever: it never reaches the "
+     "edge, so the transport's own starvation policy never gets to decide."),
 
-    ("SM-42 the governor can only pull a scrub down at the scrub's own gentle slew", SCR,
-     "\t\tif ((t > 0 && v >= g && v < t) || (t < 0 && v <= -g && v > t)) {\n",
-     "\t\tif ((t > 0 && v >= g) || (t < 0 && v <= -g)) {\n", [],
-     "A scrub that storage cannot follow is slowed 1/32 a block: far too late."),
+    ("SM-42 the governor can only pull a backward scrub down at its gentle climb", SCR,
+     "\tif (slew < (int32_t)ST_RS_RATE_MAX && x->v_q16 <= 0 && d < 0) {\n"
+     "\t\t/* the backward scrub's climb: only while it is climbing */\n"
+     "\t\td = (d < -slew) ? -slew : d;\n",
+     "\tif (slew < (int32_t)ST_RS_RATE_MAX && x->v_q16 <= 0) {\n"
+     "\t\t/* the backward scrub's climb: only while it is climbing */\n"
+     "\t\td = (d < -slew) ? -slew : (d > slew) ? slew : d;\n", [],
+     "Storage says slow down and the record takes a dozen blocks to do it: it "
+     "is past the edge of memory first."),
 
-    ("SM-43 the scrub steps in", SCR,
-     "\t\t\tslew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;\n",
-     "\t\t\tslew = g;\n", [],
-     "The transition into the scrub is a jump in speed, not an acceleration."),
+    ("SM-43 the backward scrub steps in", SCR,
+     "\t\t\t\tslew = (int32_t)ST_SCR_SCRUB_SLEW_Q16;\n",
+     "\t\t\t\tslew = (int32_t)ST_RS_RATE_MAX * 2;\n", [],
+     "The backward scrub -- the one that was accepted on the device as a climb "
+     "-- becomes a jump in speed."),
 
     ("SM-44 under a hand the ring is still st73's directional triples", None,
      "", "", ["-DTG_SCR_NO_CENTRED_RING"],
@@ -421,26 +435,72 @@ MUTATIONS = [
      "governor brings the record to a crawl at every one of them and a held "
      "direction barely leaves the beat it started in."),
 
-    ("SM-60 a stroke backward is slower than a stroke forward", SCR,
-     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)mag;\n",
-     "\t\ttarget = (dir > 0) ? (int32_t)mag : -(int32_t)((mag * 7u) / 8u);\n", [],
-     "INCORRECT DISPLACEMENT: equal presses are unequal distances, so a baby "
-     "scratch walks forward along the record an eighth of a stroke at a time."),
+    ("SM-60 a backward stroke is not cut (st75)", SCR,
+     "\t\tx->gain_q8 = st_scr_flick_gain[x->phase];\n",
+     "\t\tx->gain_q8 = (x->fdir < 0) ? (uint16_t)ST_SCR_GAIN_OPEN\n"
+     "\t\t\t\t\t   : st_scr_flick_gain[x->phase];\n", [],
+     "Half the articulation is missing: the return runs down to a standstill "
+     "with the fader open -- a pitch slide into silence, st73's 'horn'."),
 
     ("SM-61 the hand's speed at rest is not zero", SCR,
-     "\t\ttarget = free_target = 0;\n",
-     "\t\ttarget = free_target = (int32_t)(normal_q16 / 32u);\n", [],
-     "HIDDEN PLAYBACK: with FUNCTION held and the rocker at rest the record "
-     "creeps on, and where it is let go is not where it was stopped."),
+     "\ttarget = (sign > 0) ? (int32_t)mag : (sign < 0) ? -(int32_t)mag : 0;\n",
+     "\ttarget = (sign > 0) ? (int32_t)mag : (sign < 0) ? -(int32_t)mag : 64;\n", [],
+     "THE RECORD CREEPS under a resting hand: where it is let go is not where "
+     "it was stopped."),
 
     ("SM-62 letting go is a run-up: the song comes back to speed over a dozen blocks", SCR,
-     "\td = st_scr_step(x->v_q16, target, scrub, speed);\n",
-     "\td = on ? st_scr_step(x->v_q16, target, scrub, speed)\n"
-     "\t       : ((target > x->v_q16) ? ((target - x->v_q16 > 4096) ? 4096 : target - x->v_q16)\n"
-     "\t\t\t\t      : ((x->v_q16 - target > 4096) ? -4096 : target - x->v_q16));\n", [],
-     "INCORRECT RELEASE: with the hand off the record it winds back up to "
-     "speed like a tape machine, a pitch sweep nobody played, instead of "
-     "being the song again at once."),
+     "\t\tslew = (int32_t)((normal_q16 > ST_RS_ONE) ? normal_q16 : ST_RS_ONE);\n",
+     "\t\tslew = (int32_t)(ST_RS_ONE / 16u);\n", [],
+     "A WRONG RELEASE: the song winds up after the hand lets go instead of "
+     "simply playing."),
+    # ---- st75: the programmed stroke, its cut and its tape ------------------
+    ("SM-63 the stroke is not cut: there is no fader (st74)", None,
+     "", "", ["-DTG_SCR_NO_FADER"],
+     "st74's SOUND: the record moves and nothing shapes it -- 'the track moving "
+     "backward and forward faster' -- and at rest a held sample, not silence."),
+    ("SM-64 the fader stays open at rest", SCR,
+     "\t\t\tx->gain_q8 = 0u;             /* at rest: shut */\n",
+     "\t\t\tx->gain_q8 = (uint16_t)ST_SCR_GAIN_OPEN;   /* at rest: shut */\n", [],
+     "No silence between strokes: the standing record's one held sample is "
+     "what separates them."),
+    ("SM-65 a stroke is thrown whether or not its tape is in memory", None,
+     "", "", ["-DTG_SCR_NO_RUNWAY_WAIT"],
+     "INCONSISTENT STROKES: a flick thrown into tape that is not there is "
+     "shaped by the governor, so the first stroke of a session and every "
+     "stroke after a drag is a different sound from the rest."),
+    ("SM-66 a stroke waits for its tape for ever", SCR,
+     "\t\tif (runway >= ST_SCR_FLICK_FRAMES || x->phase >= ST_SCR_FLICK_WAIT_BLOCKS) {\n",
+     "\t\tif (runway >= ST_SCR_FLICK_FRAMES) {\n", [],
+     "A DEAD ROCKER: at the edge of the song, or with storage down, a press "
+     "never becomes a stroke at all."),
+    ("SM-67 the ring is not anchored under a stroke: it follows the head (st74)", None,
+     "", "", ["-DST_XPORT_SCR_NO_ANCHOR"],
+     "THE STROKE'S TAPE IS GIVEN AWAY: a centred ring holds half a fragment "
+     "each side, so every flick waits for a read or is thrown without its "
+     "tape -- 2x from storage, which four stems cannot do."),
+    ("SM-68 the anchor is placed from wherever the head has got to", None,
+     "", "", ["-DTG_SCR_ANCHOR_ANY_RUN"],
+     "The window is put one pair too far on whenever a stroke's first block "
+     "crosses a pair: its return then has to be fetched, every time."),
+    ("SM-69 the lower half of the pair under a standing head is never fetched", None,
+     "", "", ["-DST_XPORT_SCR_NO_PAIR_COMPLETION"],
+     "A first backward stroke that never has its tape: one press in six, from "
+     "ordinary playback, waits out the whole limit and is thrown governed."),
+    ("SM-70 a hold never becomes a drag", SCR,
+     "\t\t} else if (x->held > ST_SCR_DRAG_AFTER_BLOCKS) {\n",
+     "\t\t} else if (x->held > 60000u) {\n", [],
+     "A long press is a flick and then silence until the scrub: no 'errr', no "
+     "expressive middle."),
+    ("SM-71 a flick with its tape in hand is governed anyway", SCR,
+     "\t\tflick_free = x->covered;\n",
+     "\t\tflick_free = false;\n", [],
+     "The stroke's shape depends on how the governor reads the anchored "
+     "window's far edge: equal presses, different strokes."),
+    ("SM-72 the anchor keeps the far side of the head, not the stroke's own", XPORT,
+     "\tif (begin && dir != 0) {\n\t\treturn (dir > 0) ? fwd : back;\n",
+     "\tif (begin && dir != 0) {\n\t\treturn (dir > 0) ? back : fwd;\n", [],
+     "The window is laid behind the stroke instead of under it: nothing of the "
+     "fragment is in memory when it is thrown."),
 ]
 
 
