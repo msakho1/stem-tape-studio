@@ -120,4 +120,29 @@ diagnostics; its scratch path is st73's (§1, §3).
 | st73 | `7db38e3` | the scratch and scrub reference |
 | st74 | `f950cd4` | hardware-validated non-scratch checkpoint, 37/47 |
 | st75 | `d1cfebc` | programmed stroke — not accepted |
-| st76 | `c63e299` | st73 scratch + st75 everything else — awaiting hardware |
+| st76 | `c63e299` | **hardware-validated, accepted, 22/22** (§9) |
+
+## 9. Hardware result
+
+**st76 is accepted and is a hardware-validated checkpoint.** Recorded as
+reported by the owner after physical testing; nothing in this section was
+measured by me.
+
+| | |
+|---|---|
+| Build | st76, commit `c63e29938e2a4011d870edd812c15a4b66b55c49` |
+| Binary | 137,180 B, SHA-256 `1a2ae5373320e1c52138f22259416ddd692b4ab387dbf30e44eda6edf2c89ce6` |
+| RAM free | 37,410 B |
+| CI | run 47575902640, all four jobs green |
+| Checklist | **22 of 22** |
+| Adverse observations | none |
+| Decision | **accepted** |
+
+| Category | Result |
+|---|---|
+| Scratch and scrub | 8 / 8 |
+| FX and LEDs | 7 / 7 |
+| Regression | 7 / 7 |
+
+Master scratch and scrub are accepted as they are. Later builds do not
+modify their musical response.
