@@ -91,6 +91,35 @@ static int g_checks, g_failures, g_cases;
 #define T_4      1213
 #define T_PLAY   1813
 
+/*
+ * AIN0 FOR THE BUTTONS PHYSICALLY DOWN (st71). One ladder, one voltage: a
+ * finger on Track 3 and another on PLAY is not "PLAY" (1813), it is their
+ * conductances in parallel. Until st71 this gate pressed PLAY over a held
+ * Track by writing 1813 -- a reading the device cannot produce with a Track
+ * down -- and so never noticed that the decoder threw the Track away.
+ *
+ * Track-only sets are the MEASURED centres (docs/ladder-measured.json).
+ * Sets that include PLAY are that file's fitted model, V = F*G/(1+G) with
+ * each button's conductance taken from its own measured reading.
+ */
+static int rail0(uint8_t mask, bool play)
+{
+	static const int meas[16] = { 0, 205, 400, 570, 727, 868, 993, 1104,
+				      1213, 1309, 1396, 1480, 1559, 1628, 1695, 1755 };
+	const double F = 3636.0;
+	double g;
+
+	mask &= 0xFu;
+	if (!play) {
+		return meas[mask];
+	}
+	g = 1813.0 / (F - 1813.0);
+	if (mask != 0u) {
+		g += (double)meas[mask] / (F - (double)meas[mask]);
+	}
+	return (int)(F * g / (1.0 + g) + 0.5);
+}
+
 #define PASS_MS    8u
 #define PASS_FN_MS 25u     /* main.c's FUNCTION branch: k_msleep(25) */
 #define FPB     30733u
@@ -549,8 +578,8 @@ static void case_play_does_not_drop_a_held_effect(void)
 	r.watch = ST_FX_BIT(ST_FX_DIRT);
 	r.watch_dropouts = 0;
 
-	/* PLAY: the ladder now reads PLAY, the Track button is invisible */
-	r.ain0 = T_PLAY;
+	/* PLAY, with the finger still on Track 3: one voltage for the two */
+	r.ain0 = rail0(0x4u, true);
 	run(&r, 160u);
 	CHECK(r.loop_exits == 1 && !r.co.loop_active, "the PLAY press released the loop");
 	r.ain0 = T_3;                 /* PLAY lifted, finger still on Track 3 */
@@ -560,12 +589,12 @@ static void case_play_does_not_drop_a_held_effect(void)
 	      "(%d passes dropped)", r.watch_dropouts);
 	CHECK(r.solo_seen == 0u, "and never soloed (0x%x)", r.solo_seen);
 
-	/* PLAY held to a loop with the effect still (invisibly) held: Volume is
-	 * the loop's resize, not the held effect's parameter */
+	/* PLAY held to a loop with the effect still held: Volume is the loop's
+	 * resize, not the held effect's parameter */
 	{
 		const int resizes0 = r.resizes;
 
-		r.ain0 = T_PLAY;
+		r.ain0 = rail0(0x4u, true);
 		run(&r, 700u);
 		CHECK(r.co.loop_active, "PLAY held: a momentary loop");
 		vol_tap(&r, A_VDOWN, 64u);
@@ -580,13 +609,17 @@ static void case_play_does_not_drop_a_held_effect(void)
 		CHECK(r.watch_dropouts == 0, "the effect is still engaged under PLAY");
 	}
 
-	/* now the other way: the finger leaves while PLAY hides it */
-	r.ain0 = T_IDLE;              /* both lifted */
+	/* now the other way: the finger leaves Track 3 while PLAY stays down.
+	 * st71: the ladder reads that (PLAY alone is its own voltage), so the
+	 * effect is released THEN, not when PLAY is finally lifted. */
+	r.ain0 = rail0(0u, true);
 	r.watch = 0u;
+	run(&r, 120u);
+	CHECK(r.fxo.active_mask == 0u && r.co.loop_active,
+	      "an effect let go under PLAY is released at once, and the loop PLAY is "
+	      "holding goes on (active=0x%x)", r.fxo.active_mask);
+	r.ain0 = T_IDLE;
 	run(&r, 200u);
-	CHECK(r.fxo.active_mask == 0u,
-	      "an effect let go under PLAY is released as soon as the rail can be "
-	      "read again (active=0x%x)", r.fxo.active_mask);
 }
 
 static void case_momentary_loop_resize_with_fx_latched(void)
@@ -922,7 +955,7 @@ static void case_a_loop_released_leaves_fx_alone(void)
 	run(&r, 120u);
 	r.watch = ST_FX_BIT(ST_FX_ECHO) | ST_FX_BIT(ST_FX_FILTER);
 	r.watch_dropouts = 0;
-	r.ain0 = T_PLAY;
+	r.ain0 = rail0(0x1u, true);     /* PLAY down, finger still on Track 1 */
 	run(&r, 700u);
 	CHECK(r.co.loop_active, "PLAY held: a momentary loop");
 	r.ain0 = T_1;                   /* PLAY lifted, finger still on Track 1 */
@@ -1157,6 +1190,135 @@ static void case_overlay_entry_and_exit_touch_nothing(void)
 }
 
 /*
+ * st71: FX DURING A MOMENTARY LOOP. The hardware finding was exact: FX works
+ * in ordinary playback and in a latched loop, and cannot be used while PLAY
+ * is holding a momentary one. PLAY is the top of the Track ladder and the
+ * decoder read everything at or above it as "PLAY, Tracks unknown".
+ *
+ * Every reading below is one the ladder can physically produce: rail0().
+ */
+static void case_fx_during_a_momentary_loop(void)
+{
+	rig_t r;
+	unsigned k;
+
+	CASE("a momentary loop held with PLAY: each effect engages and releases under "
+	     "it, and the loop is PLAY's throughout");
+	rig_init(&r);
+	fx_chord(&r);
+	r.ain0 = rail0(0u, true);
+	run(&r, 700u);
+	CHECK(r.co.loop_active && !r.co.loop_latched && r.loop_enters == 1,
+	      "setup: PLAY held, a momentary loop, overlay open");
+
+	for (k = 0; k < 4u; k++) {
+		r.ain0 = rail0((uint8_t)(1u << k), true);
+		run(&r, 120u);
+		CHECK(r.fxo.active_mask == ST_FX_BIT(k),
+		      "Track %u pressed under PLAY (rail %d) engages effect %u (active=0x%x)",
+		      k + 1u, rail0((uint8_t)(1u << k), true), k, r.fxo.active_mask);
+		CHECK(r.co.loop_active && r.loop_exits == 0,
+		      "and the loop is still being held");
+		r.ain0 = rail0(0u, true);
+		run(&r, 120u);
+		CHECK(r.fxo.active_mask == 0u, "released under PLAY: effect %u off", k);
+	}
+	CHECK(r.loop_enters == 1 && r.loop_exits == 0 && r.play_taps == 0,
+	      "one loop, never exited, the transport never tapped (%d, %d, %d)",
+	      r.loop_enters, r.loop_exits, r.play_taps);
+	CHECK(r.solo_seen == 0u && r.master_events == 0 && r.pitch_up == 0 &&
+	      r.pitch_down == 0 && r.resizes == 0,
+	      "no solo, volume, pitch or resize from any of it");
+
+	/* the hand order a player actually uses: effect down, THEN PLAY lifted */
+	r.ain0 = rail0(0x2u, true);
+	run(&r, 120u);
+	r.watch = ST_FX_BIT(ST_FX_ECHO);
+	r.watch_dropouts = 0;
+	r.ain0 = T_2;                   /* PLAY lifted, finger still on Track 2 */
+	run(&r, 200u);
+	CHECK(!r.co.loop_active && r.loop_exits == 1,
+	      "PLAY lifted with the echo still held: the momentary loop is released");
+	CHECK(r.watch_dropouts == 0, "and the echo never dropped across it (%d passes)",
+	      r.watch_dropouts);
+	r.ain0 = T_IDLE;
+	run(&r, 160u);
+	CHECK(r.fxo.active_mask == 0u, "Track 2 lifted: off");
+
+	/* Volume under PLAY is the loop's, even with an effect held under PLAY */
+	r.watch = 0u;
+	r.ain0 = rail0(0u, true);
+	run(&r, 700u);
+	r.ain0 = rail0(0x1u, true);
+	run(&r, 120u);
+	{
+		const int rz = r.resizes;
+
+		vol_tap(&r, A_VDOWN, 150u);
+		CHECK(r.resizes == rz + 1 && r.macro_steps[ST_FX_FILTER] == 0,
+		      "PLAY + Track 1 + Vol-: the loop halves; the filter's parameter does "
+		      "not move (resizes +%d, steps %d)", r.resizes - rz,
+		      r.macro_steps[ST_FX_FILTER]);
+	}
+	CHECK((r.fxo.active_mask & ST_FX_BIT(ST_FX_FILTER)) != 0u, "the filter is still held");
+
+	/* TWO Tracks under PLAY is a voltage the decoder does not claim: PLAY
+	 * stays PLAY, and what was held stays held -- nothing is invented */
+	r.ain0 = rail0(0x5u, true);
+	run(&r, 160u);
+	CHECK(r.co.loop_active && r.fxo.active_mask == ST_FX_BIT(ST_FX_FILTER),
+	      "PLAY + Track 1 + Track 3 (rail %d): still the loop, still only the filter "
+	      "(active=0x%x)", rail0(0x5u, true), r.fxo.active_mask);
+	r.ain0 = rail0(0x1u, true);
+	run(&r, 120u);
+	r.ain0 = rail0(0u, true);
+	run(&r, 120u);
+	CHECK(r.fxo.active_mask == 0u && r.co.loop_active, "both lifted under PLAY: off");
+	r.ain0 = T_IDLE;
+	run(&r, 200u);
+
+	/* Two effects held as a chord, THEN PLAY over them: a voltage with no
+	 * row. Both must stay exactly as they were for as long as PLAY hides
+	 * them, and still be there when it lifts. */
+	r.ain0 = T_13;
+	run(&r, 120u);
+	CHECK(r.fxo.active_mask == (ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_DIRT)),
+	      "setup: Track 1 + Track 3 held (active=0x%x)", r.fxo.active_mask);
+	r.watch = ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_DIRT);
+	r.watch_dropouts = 0;
+	r.ain0 = rail0(0x5u, true);
+	run(&r, 700u);
+	CHECK(r.co.loop_active, "PLAY over the chord: a momentary loop");
+	r.ain0 = T_13;
+	run(&r, 200u);
+	CHECK(r.watch_dropouts == 0,
+	      "the two held effects never dropped while PLAY hid them (%d passes)",
+	      r.watch_dropouts);
+	r.watch = 0u;
+	r.ain0 = T_IDLE;
+	run(&r, 200u);
+	CHECK(r.fxo.active_mask == 0u, "and both release when the chord is lifted");
+
+	/* overlay shut: the same buttons under PLAY are solos again */
+	fx_chord(&r);
+	r.solo_seen = 0u;
+	r.ain0 = rail0(0u, true);
+	run(&r, 700u);
+	r.ain0 = rail0(0x4u, true);
+	run(&r, 120u);
+	CHECK(!r.fxo.fx_open && r.co.track_mask == 0x4u && r.co.loop_active,
+	      "overlay shut, PLAY + Track 3: stem 3 soloed inside the momentary loop "
+	      "(mask 0x%x)", r.co.track_mask);
+	r.ain0 = rail0(0u, true);
+	run(&r, 120u);
+	CHECK(r.co.track_mask == 0u, "released under PLAY: the solo ends");
+	r.ain0 = T_IDLE;
+	run(&r, 200u);
+	CHECK(r.play_taps == 0, "and none of those PLAY holds was a transport tap (%d)",
+	      r.play_taps);
+}
+
+/*
  * THE LOOP CHASE THROUGH FX MODE. Two devices given the same loop; one of
  * them also opens the overlay, holds and latches effects, and closes it
  * again. At every control pass the chase LED must be the same LED on both.
@@ -1387,6 +1549,7 @@ int main(void)
 	case_one_tap_latches_two_reverse();
 	case_target_walk_in_a_loop();
 	case_overlay_entry_and_exit_touch_nothing();
+	case_fx_during_a_momentary_loop();
 	case_loop_chase_through_fx_mode();
 	case_every_combination();
 

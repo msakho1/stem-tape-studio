@@ -1660,8 +1660,9 @@ def main() -> int:
             "st_ctl_pass_ladder(&stem_pass, st_trk_raw)" in main_code,
         "the overlay's own ladder feeds its Track mask":
             re.search(r"fi\.track_down\s*=\s*st_ladder_mask\(p->fx_ladder\)", pass_code),
-        "PLAY hiding the Track rail is reported (track_hidden)":
-            re.search(r"fi\.track_hidden\s*=\s*st_ladder_play\(p->fx_ladder\)", pass_code),
+        "an unreadable Track rail under PLAY is reported (track_hidden; st71: only "
+        "when the ladder really cannot read it)":
+            re.search(r"fi\.track_hidden\s*=\s*!st_ladder_mask_known\(p->fx_ladder\)", pass_code),
         "the loop's claim on Volume is reported (loop_owns_volume)":
             re.search(r"fi\.loop_owns_volume\s*=\s*loop_owns", pass_code) and
             re.search(r"loop_owns\s*=\s*p->co->vol_owned", pass_code),

@@ -137,6 +137,8 @@
 
 /* Rows in the band table: the 15 Track masks, then PLAY. */
 #define ST_LADDER_ROWS 16u
+/* A candidate's mask for "PLAY, Tracks unreadable" (st71). Never a settled mask. */
+#define ST_LADDER_HELD 0xFFu
 
 typedef enum {
 	ST_LADDER_UNKNOWN = 0,  /* guard zone, or ADC error -- HOLD */
@@ -147,7 +149,12 @@ typedef enum {
 
 typedef struct {
 	st_ladder_class_t cls;
-	uint8_t           mask;   /* meaningful only for ST_LADDER_TRACKS */
+	uint8_t           mask;   /* ST_LADDER_TRACKS: 1..15. ST_LADDER_PLAY: the
+				   * Track mask held WITH play, when it could be
+				   * read (st71) -- see mask_known */
+	bool              mask_known; /* false only for a PLAY reading that names
+				       * no PLAY row: PLAY is down, the Tracks
+				       * under it cannot be told */
 } st_ladder_read_t;
 
 typedef struct {
@@ -158,8 +165,12 @@ typedef struct {
 } st_ladder_band_t;
 
 typedef struct {
-	uint8_t           settled_mask;   /* 0..15; 0 while PLAY or idle */
+	uint8_t           settled_mask;   /* 0..15. While PLAY is settled: the
+					   * Tracks read under it, or -- when they
+					   * cannot be read -- the last mask known */
 	bool              settled_play;
+	bool              play_mask_known; /* st71: settled_mask was READ under
+					    * PLAY, not merely held over */
 	st_ladder_class_t cand_cls;
 	uint8_t           cand_mask;
 	uint8_t           cand_count;
@@ -193,6 +204,42 @@ static inline bool st_ladder_play(const st_ladder_t *l)
 {
 	return l->settled_play;
 }
+
+/*
+ * st71: IS st_ladder_mask() A READING, OR A MEMORY?
+ *
+ * PLAY sits at the top of the ladder, and until st71 every voltage at or
+ * above its band meant "PLAY, Tracks unknown": pressing PLAY hid the four
+ * Track buttons, so nothing on them could be started, changed or released
+ * while a momentary loop was being held.
+ *
+ * The ladder does carry the information. A Track pressed WITH PLAY adds its
+ * conductance to PLAY's and lifts the voltage: by the fitted model in
+ * docs/ladder-measured.json, PLAY alone reads 1813, PLAY + T1 1866, + T2
+ * 1919, + T3 2016, + T4 2179 -- 53 counts or more apart, against a measured
+ * jitter of +/-6. st_ladder_play_bands[] claims those five and nothing else.
+ *
+ * THOSE FOUR CENTRES ARE PREDICTED, NOT MEASURED. The model reproduces the
+ * eleven measured Track chords from the four singles to within 8 counts, and
+ * the bands are narrower than half the gap to anything else, so a wrong
+ * prediction fails CLOSED: the reading names no row, PLAY is still PLAY
+ * (anything at or above the PLAY floor is), and the mask is held as before.
+ * main.c records what the rail actually read under PLAY (STLAD in the diag)
+ * so one session on the device confirms or corrects them.
+ *
+ * Two or more Tracks under PLAY are deliberately NOT claimed: their
+ * predicted gaps fall to 26 counts. They read as PLAY with the mask held.
+ */
+static inline bool st_ladder_mask_known(const st_ladder_t *l)
+{
+	return !l->settled_play || l->play_mask_known;
+}
+
+/* The PLAY rows: PLAY alone, then PLAY + exactly one Track. */
+#define ST_LADDER_PLAY_ROWS 5u
+extern const st_ladder_band_t st_ladder_play_bands[ST_LADDER_PLAY_ROWS];
+/* The lowest reading that is PLAY at all (the PLAY row's own floor). */
+#define ST_LADDER_PLAY_FLOOR 1790
 
 /* The band table itself, exposed so the tests and the CI gate read the SAME
  * rows the firmware decodes against rather than a transcription of them. */

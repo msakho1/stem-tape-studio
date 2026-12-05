@@ -127,9 +127,11 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	fi.rocker_down_down = (st_vdeb == VOL_TEMPO_DOWN);
 	fi.function_down    = in->function_down;
 	fi.track_down       = st_ladder_mask(p->fx_ladder);
-	/* PLAY hides the Track buttons (one ladder, PLAY at the top): the
-	 * overlay is told its mask is unknowable, not left to read a release. */
-	fi.track_hidden     = st_ladder_play(p->fx_ladder);
+	/* PLAY sits at the top of the Track ladder. With PLAY alone or PLAY +
+	 * one Track the ladder still reads the Tracks (st71, st_ladder.h);
+	 * with more under it, it cannot -- and the overlay is then told its
+	 * mask is unknowable, not left to read a release. */
+	fi.track_hidden     = !st_ladder_mask_known(p->fx_ladder);
 	fi.loop_owns_volume = loop_owns;
 	fi.fn_tap_mask      = fn_tap;
 	fi.now_ms           = in->now_ms;

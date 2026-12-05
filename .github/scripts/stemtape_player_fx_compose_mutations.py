@@ -27,6 +27,7 @@ FXC = f"{SRC}/st_fx_ctl.c"
 LED = f"{SRC}/st_led_mvp.c"
 PASS = f"{SRC}/st_ctl_pass.h"
 CTL = f"{SRC}/st_ctl.c"
+LAD = f"{SRC}/st_ladder.c"
 
 MUTATIONS = [
     ("FC-1 the target walk ignores the loop's claim on Volume (st68)", FXC,
@@ -35,10 +36,11 @@ MUTATIONS = [
      "With the overlay open, FUNCTION + Volume walks the FX target and the "
      "latched loop cannot be resized."),
 
-    ("FC-2 a Track mask hidden by PLAY is read as a release (st68)", FXC,
-     "\tconst uint8_t track_down = in->track_hidden ? s->prev_track : in->track_down;\n",
-     "\tconst uint8_t track_down = in->track_down;\n", [],
-     "Every PLAY press drops a held effect for as long as PLAY is down."),
+    ("FC-2 Tracks PLAY's voltage cannot name are read as released (st68)", LAD,
+     "\t\t\t\t\t/* the Tracks keep their last value */\n\t\t\t\t\tl->play_mask_known = false;\n",
+     "\t\t\t\t\tl->settled_mask = 0u;\n\t\t\t\t\tl->play_mask_known = true;\n", [],
+     "PLAY pressed over a held chord drops both effects for as long as PLAY "
+     "is down."),
 
     ("FC-3 a parameter press is not held", FXC,
      "\ts->param_hold = m || p;\n", "\ts->param_hold = false;\n", [],
@@ -76,9 +78,11 @@ MUTATIONS = [
      "\tfi.loop_owns_volume = loop_owns;\n", "", [],
      "FC-1 and FC-5 together, from the wiring side."),
 
-    ("FC-10 the pass does not tell the overlay PLAY hides the Track rail", PASS,
-     "\tfi.track_hidden     = st_ladder_play(p->fx_ladder);\n", "", [],
-     "FC-2, from the wiring side."),
+    ("FC-10 PLAY + one Track is read as PLAY alone (st70)", LAD,
+     "\tfor (i = 0u; i < ST_LADDER_PLAY_ROWS; i++) {\n\t\tint lo = (int)st_ladder_play_bands[i].lo;\n",
+     "\tfor (i = 0u; i < 1u; i++) {\n\t\tint lo = (int)st_ladder_play_bands[i].lo;\n", [],
+     "THE st70 HARDWARE FINDING: no effect can be engaged while PLAY holds a "
+     "momentary loop."),
 
     ("FC-11 an effect held does not claim its Track button", FXC,
      "\t\t} else if (now_down) {\n\t\t\t/* Held: keep claiming it so no Track solo/chord handler\n\t\t\t * sees a button the overlay owns. */\n\t\t\tout->track_consumed |= bit;\n",

@@ -400,6 +400,176 @@ static void case_settle_count(void)
 	expect(&l, 0x3u, false, "T1+T2 on the final vote");
 }
 
+/* ---------------------------------------------------------------------- *
+ * 10. (st71) PLAY WITH ONE TRACK UNDER IT.
+ *
+ * These four centres are the fitted model's PREDICTION, not a capture: the
+ * same V = F*G/(1+G) that docs/ladder-measured.json records as reproducing
+ * the measured chords, with each button's conductance taken from its own
+ * measured single reading. The table is re-derived here by the same band
+ * rule, with EVERY voltage the ladder can produce above the PLAY floor as a
+ * neighbour -- including the PLAY + two-or-more-Track ones it does not claim.
+ * ---------------------------------------------------------------------- */
+#define MODEL_F 3636.0
+
+static double cond(int v)
+{
+	return (double)v / (MODEL_F - (double)v);
+}
+
+/* predicted reading of PLAY + the Track set `mask` (0 = PLAY alone) */
+static double play_with(unsigned mask)
+{
+	double g = cond(meas[15].centre);
+
+	if (mask != 0u) {
+		g += cond(meas[mask - 1u].centre);
+	}
+	return MODEL_F * g / (1.0 + g);
+}
+
+static void case_play_rows(void)
+{
+	static const uint8_t row_mask[ST_LADDER_PLAY_ROWS] = { 0u, 1u, 2u, 4u, 8u };
+	unsigned i, m;
+
+	printf("case 10: PLAY alone and PLAY + one Track, re-derived from the model;\n"
+	       "         PLAY + more is PLAY with the Tracks held, never a guess\n");
+
+	/* the model first: does it reproduce what WAS measured? */
+	{
+		double worst = 0.0;
+
+		for (m = 1u; m < 16u; m++) {
+			double g = 0.0, e;
+			unsigned b;
+
+			for (b = 0; b < 4u; b++) {
+				if (m & (1u << b)) {
+					g += cond(meas[(1u << b) - 1u].centre);
+				}
+			}
+			e = MODEL_F * g / (1.0 + g) - (double)meas[m - 1u].centre;
+			if (e < 0) e = -e;
+			if (e > worst) worst = e;
+		}
+		CHECK(worst < 9.0, "the model misses a MEASURED chord by %.1f counts", worst);
+		printf("         model vs the 15 measured Track states: worst error %.1f counts\n",
+		       worst);
+	}
+
+	for (i = 0; i < ST_LADDER_PLAY_ROWS; i++) {
+		const st_ladder_band_t *b = &st_ladder_play_bands[i];
+		const double c = play_with(row_mask[i]);
+		double gap = 1e9;
+		int half, want_lo, want_hi;
+
+		/* nearest physically producible neighbour at or above PLAY */
+		for (m = 0u; m < 16u; m++) {
+			double d = play_with(m) - c;
+
+			if (m == row_mask[i]) continue;
+			if (d < 0) d = -d;
+			if (d < gap) gap = d;
+		}
+		/* ...and, for PLAY alone, the all-four chord below it */
+		if (i == 0u && c - (double)meas[14].centre < gap) {
+			gap = c - (double)meas[14].centre;
+		}
+		half = (int)(gap * 0.40);
+		if (half > 25) half = 25;
+		want_lo = (i == 0u) ? ST_LADDER_PLAY_FLOOR : (int)(c + 0.5) - half;
+		want_hi = (int)(c + 0.5) + half;
+		printf("         PLAY+%X: predicted %.1f, nearest other state %.1f away, band "
+		       "%u..%u\n", row_mask[i], c, gap, b->lo, b->hi);
+		CHECK(b->mask == row_mask[i] && b->play == 1u, "row %u is not PLAY+%X", i,
+		      row_mask[i]);
+		CHECK((int)b->lo == want_lo && (int)b->hi == want_hi,
+		      "PLAY+%X band: want %d..%d, table has %u..%u", row_mask[i], want_lo,
+		      want_hi, b->lo, b->hi);
+		CHECK(gap >= 35.0, "PLAY+%X is only %.1f counts from another state", row_mask[i],
+		      gap);
+		if (i + 1u < ST_LADDER_PLAY_ROWS) {
+			/* only the SETTLED row is widened, so one at a time */
+			CHECK((int)b->hi + ST_LADDER_HYSTERESIS <
+			      (int)st_ladder_play_bands[i + 1u].lo &&
+			      (int)st_ladder_play_bands[i + 1u].lo - ST_LADDER_HYSTERESIS >
+			      (int)b->hi,
+			      "rows %u and %u touch when one is widened", i, i + 1u);
+		}
+	}
+	CHECK(st_ladder_play_bands[0].lo == st_ladder_bands[15].lo,
+	      "the PLAY floor moved");
+
+	/* no unclaimed PLAY + chord voltage falls in a claimed row */
+	for (m = 1u; m < 16u; m++) {
+		const int v = (int)(play_with(m) + 0.5);
+		st_ladder_read_t r = st_ladder_classify(v, 0u, false);
+
+		CHECK(r.cls == ST_LADDER_PLAY, "PLAY+%X (%d) is not PLAY", m, v);
+		if ((m & (m - 1u)) == 0u) {
+			CHECK(r.mask_known && r.mask == m, "PLAY+%X (%d) read as mask %X known %d",
+			      m, v, r.mask, (int)r.mask_known);
+		} else {
+			CHECK(!r.mask_known, "PLAY+%X (%d), a chord under PLAY, was given mask "
+			      "%X", m, v, r.mask);
+		}
+	}
+
+	/* the behaviours that matter to a player */
+	{
+		st_ladder_t l;
+
+		st_ladder_reset(&l);
+		feed(&l, 1813, ST_LADDER_SETTLE_READS);
+		expect(&l, 0u, true, "PLAY alone");
+		CHECK(st_ladder_mask_known(&l), "PLAY alone: the Tracks are known to be up");
+		/* a Track goes down under PLAY */
+		feed(&l, (int)(play_with(4u) + 0.5), ST_LADDER_SETTLE_READS - 1);
+		expect(&l, 0u, true, "PLAY + T3, one read short of settling");
+		feed(&l, (int)(play_with(4u) + 0.5), 1);
+		expect(&l, 0x4u, true, "PLAY + T3 settled");
+		/* jitter of the measured size does not move it */
+		feed(&l, (int)(play_with(4u) + 0.5) + 6, 5);
+		feed(&l, (int)(play_with(4u) + 0.5) - 6, 5);
+		expect(&l, 0x4u, true, "PLAY + T3 through +/-6 counts");
+		/* the Track comes up, PLAY stays */
+		feed(&l, 1813, ST_LADDER_SETTLE_READS);
+		expect(&l, 0u, true, "back to PLAY alone");
+		/* PLAY comes up with a Track still down */
+		feed(&l, (int)(play_with(2u) + 0.5), ST_LADDER_SETTLE_READS);
+		expect(&l, 0x2u, true, "PLAY + T2");
+		feed(&l, meas[1].centre, ST_LADDER_SETTLE_READS);
+		expect(&l, 0x2u, false, "PLAY lifted, T2 still down: the mask never blinked");
+		/* PLAY pressed over a held Track */
+		feed(&l, (int)(play_with(2u) + 0.5), ST_LADDER_SETTLE_READS);
+		expect(&l, 0x2u, true, "PLAY pressed over T2");
+		/* a second Track under PLAY: not claimed -- PLAY, mask HELD */
+		feed(&l, (int)(play_with(3u) + 0.5), 12);
+		expect(&l, 0x2u, true, "PLAY + T1 + T2: PLAY, and the last readable mask");
+		CHECK(!st_ladder_mask_known(&l) || st_ladder_mask(&l) == 0x2u,
+		      "a chord under PLAY invented a mask");
+		/* straight from a two-Track chord into PLAY: held, and marked so */
+		st_ladder_reset(&l);
+		feed(&l, meas[4].centre, ST_LADDER_SETTLE_READS);          /* T1+T3 */
+		expect(&l, 0x5u, false, "T1+T3");
+		feed(&l, (int)(play_with(5u) + 0.5), ST_LADDER_SETTLE_READS);
+		expect(&l, 0x5u, true, "PLAY over T1+T3: PLAY, mask held");
+		CHECK(!st_ladder_mask_known(&l), "...and reported as NOT readable");
+		/* a guard-zone reading between two PLAY rows changes nothing */
+		st_ladder_reset(&l);
+		feed(&l, 1813, ST_LADDER_SETTLE_READS);
+		feed(&l, (int)st_ladder_play_bands[1].hi + ST_LADDER_HYSTERESIS + 3, 20);
+		expect(&l, 0u, true, "between PLAY+T1 and PLAY+T2: still PLAY alone");
+		/* anything at or above the floor is PLAY, however odd */
+		st_ladder_reset(&l);
+		feed(&l, 3000, ST_LADDER_SETTLE_READS);
+		expect(&l, 0u, true, "3000 counts is PLAY");
+		feed(&l, ST_LADDER_IDLE_MAX, (int)ST_LADDER_RELEASE_READS);
+		expect(&l, 0u, false, "released");
+	}
+}
+
 int main(void)
 {
 	printf("== st_ladder: the shared AIN0 classifier ==\n");
@@ -414,6 +584,7 @@ int main(void)
 	case_play_never_aliases_a_chord();
 	case_hysteresis();
 	case_settle_count();
+	case_play_rows();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	if (failures) {
