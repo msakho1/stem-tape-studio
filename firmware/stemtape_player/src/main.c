@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st70-VOLCAL"
+#define ST_BUILD_TAG "st71-VOLCAL"
 #else
-#define ST_BUILD_TAG "st70"
+#define ST_BUILD_TAG "st71"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2896,6 +2896,82 @@ static void stem_fx_diag_note(const st_fx_out_t *fo, const st_ctl_out_t *co)
 	g_stem_fx_cdiag.prev_active = fo->active_mask;
 	g_stem_fx_cdiag.prev_latch  = fo->latch_mask;
 }
+
+/*
+ * st71: WHAT THE LOOP CONTROLS DID, AND WHAT THE LADDER READ UNDER PLAY
+ * ("STLP" and "STLAD" in the diag). Counted from boot, read after the fact.
+ *
+ * STLP is for the st70 hardware report that a lengthened loop "moved" and
+ * that the original division could not be recovered: it separates presses
+ * that resized (up / dn) from the loop's current division and window, and
+ * counts every way playback can stop (tap, eof) so an unexpected stop names
+ * its own cause. run0 and endlp are audio-thread counters for two states
+ * that must not occur: a zero-length render run, and a head found parked at
+ * the end of the song while a loop is active.
+ *
+ * STLAD is for st71's PLAY + Track decode (st_ladder.h), whose four centres
+ * are predicted from the ladder model and have never been captured: for each
+ * PLAY row, the lowest and highest RAW reading that classified into it and
+ * how many did; and the same for readings at or above the PLAY floor that
+ * named no row. Hold PLAY, press each Track in turn for a second, stop, and
+ * read the five ranges against 1813 / 1866 / 1919 / 2016 / 2179.
+ */
+static struct {
+	uint16_t enters, exits, latches;
+	uint16_t resize_up, resize_dn;
+	uint16_t play_taps;
+	uint8_t  prev_idx;
+} g_stem_loop_cdiag;
+static uint16_t g_stem_eof_count;      /* natural song ends applied (audio thread) */
+static uint16_t g_stem_run0_count;     /* zero-length render runs (audio thread)  */
+static uint16_t g_stem_endlp_count;    /* blocks begun with a head at END_OF_SONG
+					* and a loop active (audio thread)      */
+#define ST_LAD_DIAG_ROWS (ST_LADDER_PLAY_ROWS + 1u)
+static struct {
+	uint16_t lo[ST_LAD_DIAG_ROWS], hi[ST_LAD_DIAG_ROWS], n[ST_LAD_DIAG_ROWS];
+} g_stem_lad_diag;
+
+static void stem_loop_diag_note(const st_ctl_out_t *co, uint8_t idx)
+{
+	if (co->loop_enter) g_stem_loop_cdiag.enters++;
+	if (co->loop_exit)  g_stem_loop_cdiag.exits++;
+	if (co->loop_latch) g_stem_loop_cdiag.latches++;
+	if (co->play_tap)   g_stem_loop_cdiag.play_taps++;
+	if (co->loop_resize) {
+		if (idx > g_stem_loop_cdiag.prev_idx) {
+			g_stem_loop_cdiag.resize_up++;
+		} else if (idx < g_stem_loop_cdiag.prev_idx) {
+			g_stem_loop_cdiag.resize_dn++;
+		}
+	}
+	g_stem_loop_cdiag.prev_idx = idx;
+}
+
+/* One raw AIN0 reading, filed under the PLAY row it falls in (unwidened). */
+static void stem_ladder_diag_note(int raw)
+{
+	uint32_t i, row = ST_LADDER_PLAY_ROWS;
+
+	if (raw < ST_LADDER_PLAY_FLOOR) {
+		return;
+	}
+	for (i = 0u; i < ST_LADDER_PLAY_ROWS; i++) {
+		if (raw >= (int)st_ladder_play_bands[i].lo &&
+		    raw <= (int)st_ladder_play_bands[i].hi) {
+			row = i;
+			break;
+		}
+	}
+	if (g_stem_lad_diag.n[row] == 0u || raw < (int)g_stem_lad_diag.lo[row]) {
+		g_stem_lad_diag.lo[row] = (uint16_t)raw;
+	}
+	if (raw > (int)g_stem_lad_diag.hi[row]) {
+		g_stem_lad_diag.hi[row] = (uint16_t)raw;
+	}
+	if (g_stem_lad_diag.n[row] != UINT16_MAX) {
+		g_stem_lad_diag.n[row]++;
+	}
+}
 static uint8_t   s_fx_target;         /* 0..3, STEM scope */
 /*
  * WHERE THE RACK IS INSERTED -- and NOT whether the overlay happens to be
@@ -3015,6 +3091,7 @@ static void stem_streams_end_of_song(void)
 	s_stem_jump_pend = 0u;
 	st_seam_reset(&s_stem_seam);
 	st_inertia_reset(&s_stem_inertia);
+	g_stem_eof_count++;
 	atomic_set(&g_stem_eof_req, 1);
 }
 
@@ -3923,6 +4000,13 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		}
 	}
 
+	/* st71: a head parked at the end of the song while a loop is active is
+	 * the state st_xport_loop_end() now prevents. Counted, not acted on. */
+	if (atomic_get(&g_stem_loop_active) != 0 &&
+	    g_stem_stream[s_stem_transport].state == ST_STREAM_END_OF_SONG) {
+		g_stem_endlp_count++;
+	}
+
 	/* st70: publish what the heads are doing, after the toggle above. */
 	atomic_set(&g_stem_reverse_pub,
 		   (atomic_val_t)((g_stem_stream[0].reverse ? 1u : 0u) |
@@ -4371,6 +4455,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			 * st_stream_advance_frames() maintains), but a
 			 * zero-length run would spin this loop forever, so
 			 * never take that on trust in a real-time thread. */
+			g_stem_run0_count++;
 			st_seam_advance(&s_stem_seam, BLK_FRAMES - f);
 			for (; f < BLK_FRAMES; f++) {
 				s[2 * f]     = 0;
@@ -8615,6 +8700,47 @@ static void controls_diag(void)
 	       (unsigned)g_stem_fx_runs_stem, (unsigned)g_stem_fx_runs_global,
 	       (unsigned)atomic_get(&g_stem_reverse_pub));
 	diag_breathe();
+	/* THE LOOP CONTROL LINE and THE PLAY-LADDER LINE (st71) -- see
+	 * g_stem_loop_cdiag and g_stem_lad_diag.
+	 *   idx lo hi       the division now (0 = 1/8 bar .. 3 = one bar) and
+	 *                   the published window
+	 *   act lat         loop active / latched
+	 *   ent ex lt       loops entered, exited, latched
+	 *   up dn           presses that lengthened / shortened it
+	 *   tap eof         PLAY taps that toggled the transport; natural song
+	 *                   ends applied -- the only two ways playback stops
+	 *   run0 endlp      MUST BE 0: zero-length runs; blocks with the master
+	 *                   parked at the song end inside a loop
+	 *   STLAD           per PLAY row, lowest-highest raw / reads:
+	 *                   p (PLAY alone) t1..t4 (PLAY + that Track) x (PLAY,
+	 *                   no row) */
+	printk("STLP idx=%u lo=%u hi=%u act=%u lat=%u ent=%u ex=%u lt=%u up=%u dn=%u "
+	       "tap=%u eof=%u run0=%u endlp=%u\n",
+	       (unsigned)g_stem_ctl.loop.length_index,
+	       (unsigned)atomic_get(&g_stem_loop_start_fr),
+	       (unsigned)atomic_get(&g_stem_loop_end_fr),
+	       (unsigned)(atomic_get(&g_stem_loop_active) != 0),
+	       (unsigned)(atomic_get(&g_stem_loop_latched) != 0),
+	       (unsigned)g_stem_loop_cdiag.enters, (unsigned)g_stem_loop_cdiag.exits,
+	       (unsigned)g_stem_loop_cdiag.latches, (unsigned)g_stem_loop_cdiag.resize_up,
+	       (unsigned)g_stem_loop_cdiag.resize_dn, (unsigned)g_stem_loop_cdiag.play_taps,
+	       (unsigned)g_stem_eof_count, (unsigned)g_stem_run0_count,
+	       (unsigned)g_stem_endlp_count);
+	diag_breathe();
+	printk("STLAD p=%u-%u/%u t1=%u-%u/%u t2=%u-%u/%u t3=%u-%u/%u t4=%u-%u/%u x=%u-%u/%u\n",
+	       (unsigned)g_stem_lad_diag.lo[0], (unsigned)g_stem_lad_diag.hi[0],
+	       (unsigned)g_stem_lad_diag.n[0],
+	       (unsigned)g_stem_lad_diag.lo[1], (unsigned)g_stem_lad_diag.hi[1],
+	       (unsigned)g_stem_lad_diag.n[1],
+	       (unsigned)g_stem_lad_diag.lo[2], (unsigned)g_stem_lad_diag.hi[2],
+	       (unsigned)g_stem_lad_diag.n[2],
+	       (unsigned)g_stem_lad_diag.lo[3], (unsigned)g_stem_lad_diag.hi[3],
+	       (unsigned)g_stem_lad_diag.n[3],
+	       (unsigned)g_stem_lad_diag.lo[4], (unsigned)g_stem_lad_diag.hi[4],
+	       (unsigned)g_stem_lad_diag.n[4],
+	       (unsigned)g_stem_lad_diag.lo[5], (unsigned)g_stem_lad_diag.hi[5],
+	       (unsigned)g_stem_lad_diag.n[5]);
+	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],
 	       (unsigned)s_xp_diag.silent_runs[2], (unsigned)s_xp_diag.silent_runs[3],
@@ -10447,6 +10573,7 @@ int main(void)
 		 * overlay cannot read the dispatcher's mask instead. */
 #if SP1_XFER_ENABLE
 		st_ctl_pass_ladder(&stem_pass, st_trk_raw);
+		stem_ladder_diag_note(st_trk_raw);
 #else
 		st_ladder_update(&fx_track_ladder, st_trk_raw);
 #endif
@@ -10705,6 +10832,7 @@ int main(void)
 			 * overlay took the press. */
 			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
 			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out);
+			stem_loop_diag_note(&g_stem_ctl_out, g_stem_ctl.loop.length_index);
 
 			/* PUBLISH THE OVERLAY TO THE AUDIO THREAD.
 			 * NO fx_open TERM. The overlay decides which effects
