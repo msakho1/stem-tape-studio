@@ -3,8 +3,10 @@
 st71 is the hardware-validated baseline (50/50, `docs/stem-tape-loop-st71.md`
 §11). st72 adds one thing to it: **FUNCTION + rocker moves the tape.**
 
-Nothing in this document has been run on the device. Every claim below is
-marked with what kind of claim it is:
+§1–§15 were written before the build ran on the device, and are left as they
+were written. **§16 is the hardware result**, and where it disagrees with
+anything above it, §16 is right. Every claim in §1–§15 is marked with what
+kind of claim it is:
 
 | Mark | Meaning |
 |---|---|
@@ -685,4 +687,73 @@ lines. `sep=0`, `eof=0`, `XPORT rep=0,0,0` are the structural results;
 | st69 | `3f00538` | FX rack |
 | st70 | `0731bad` | control composition |
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
-| st72 | `ec50d57` | master scratch — awaiting hardware |
+| st72 | `ec50d57` | master scratch — **partial hardware checkpoint, 61/64** (§16) |
+
+---
+
+## 16. Hardware result
+
+**st72 is a partial hardware checkpoint. It is not an accepted master
+scratch.** Recorded as reported by the owner after physical testing; nothing
+in this section was measured by me.
+
+| | |
+|---|---|
+| Build | st72 |
+| Commit | `ec50d5786bcd0492a3515e91c41e9c139ddd9131` |
+| Binary | 133,444 B, SHA-256 `35f8618d49567757c5dac852bb327ab4d2487c71aebebcb113085187afef6275` |
+| Checklist | **61 of 64** |
+| Serial diagnostics | **none collected** — no `STSCR` or `XPORT` line exists for this session |
+
+| Category | Result |
+|---|---|
+| Safety | 9 / 9 |
+| Genuine master scratch | 11 / 12 |
+| Storage and sustained movement | 9 / 10 |
+| Pitch and loop composition | 11 / 11 |
+| Reverse and FX composition | 12 / 12 |
+| LEDs and final regression | 9 / 10 |
+
+The written observations below take precedence over individual boxes where
+the two conflict.
+
+### What held
+
+* Every power and recovery test. No phantom solo or mute. FUNCTION alone does
+  not change playback.
+* Scratch exits correctly from forward, backward and stationary.
+* **Backward movement manipulates the actual source audio of the entire
+  track**; the four stems stay synchronised; nothing is layered.
+* Rocker at rest stops the tape; no hidden playback; release resumes from the
+  manipulated position.
+* No excessive clicks, no crackling, no dropouts.
+* Song boundaries, pitch restoration, loop composition, independent reverse.
+* All four effects compose with the scratch; the new FX target gesture works.
+
+### What did not
+
+| | Observation | Standing |
+|---|---|---|
+| **A** | **Forward scratch does not work.** FUNCTION + rocker forward produces no discernible forward scratch movement. | Defect. §5 of this document specified forward under the hand as "± the song's own rate", and procedure step 9 said it "sounds like the song" — the build did what was written, and what was written is not a scratch. The host gate passed because it checked exactly that. Cause analysis: `stem-tape-scratch-st73.md` §2. |
+| **B** | **It does not feel like vinyl.** Too slow, uniform: every gesture is forward or reverse playback. | Defect of design, not of implementation. |
+| **C** | **The sustained scrub is too slow and arrives too late.** Four seconds is much too long; 1.1554× is not a meaningful fast movement. | Defect of design. The "limit I did not take" in §5 rested on a read-cost figure taken from `st_pitch.h` that describes an older container format; it is re-derived in `stem-tape-scratch-st73.md` §5. |
+| **D** | The FX target selection has no acknowledgement. | Enhancement requested: two bright flashes of the selected Track LED. |
+| **E** | The effect LEDs are not musically reactive enough. | Enhancement requested. |
+
+### What this result does and does not establish
+
+* It establishes, on hardware, the things §14 listed as unknown for the
+  *backward* direction and for turns: four stems backward without crackle or
+  dropout, turns without excessive clicks, the 8 ms FUNCTION-idle cadence
+  without a side effect on power or control.
+* It does **not** establish any storage figure. With no `STSCR` line, "no
+  dropouts" is a listening result; `stall=` and `miss=` under the hand on the
+  device remain unmeasured.
+* It does not establish that the forward *input* path reached the audio
+  thread. The st71 gesture FUNCTION + rocker (then the FX target walk) passed
+  on hardware in both directions, which is strong evidence that the
+  electrical path is sound, but st72 collected no counter that separates "not
+  recognised" from "recognised and inaudible". st73 adds those counters.
+
+st71 (`d034401`, 50/50) remains the fully hardware-validated baseline. st72 is
+preserved unchanged at `ec50d57`.
