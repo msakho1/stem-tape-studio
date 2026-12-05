@@ -3199,11 +3199,13 @@ jobs:
           for f in st_stem_stream.c st_stem_bufmbox.c st_pitch.c st_planar.c \
                    st_sector_v11.c st_crc32.c st_checksum32.c st_fx_ctl.c st_ctl.c \
                    st_loop.c st_ladder.c; do L="$L $S/$f"; done
-          # (-w: the tool includes the gates' rig with its main() compiled
-          # out, which leaves that rig's cases unused. The rig itself is
-          # built with -Werror by its own steps.)
-          cc -std=c11 -O2 -w -I$S -I$T $L $T/scratch_render.c -lm -o audit/scratch_render
-          cc -std=c11 -O2 -w -DRENDER_ST73 -DST_SCR_USE_SHARED_DEBOUNCE \
+          # (The -Wno-unused-*: the tool includes the gates' rig with its
+          # main() compiled out, which leaves that rig's cases unused.
+          # Everything else is an error here as it is for the gates.)
+          W="-Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable"
+          W="$W -Wno-unused-but-set-variable -Wno-unused-parameter"
+          cc -std=c11 -O2 $W -I$S -I$T $L $T/scratch_render.c -lm -o audit/scratch_render
+          cc -std=c11 -O2 $W -DRENDER_ST73 -DST_SCR_USE_SHARED_DEBOUNCE \
             -DTG_SCR_NO_CENTRED_RING -I$S -I$T $L $T/scratch_render.c -lm \
             -o audit/scratch_render_st73
           mkdir -p audit/scratch-render

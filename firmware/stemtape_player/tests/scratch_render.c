@@ -59,6 +59,13 @@
  * Nothing here can tell anyone how it sounds. It makes a file.
  */
 
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #define RCG_NO_MAIN
 #define TG_RENDER_HOOKS
 #define TG_SCR_MODEL_FN render_model
