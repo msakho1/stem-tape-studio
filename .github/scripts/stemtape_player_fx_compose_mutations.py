@@ -118,31 +118,45 @@ MUTATIONS = [
      "\tfi.fn_tap_mask      = fn_tap;\n", "\tfi.fn_tap_mask      = (uint8_t)(fn_tap & 0u);\n", [],
      "Nothing can be latched at all."),
 
-    ("FC-19 a rocker press the overlay took is not consumed", PASS,
-     "\tif (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed ||\n\t    p->fxo->rocker_consumed) {\n",
-     "\tif (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed) {\n", [],
-     "A target walk is also a loop chop in the FUNCTION branch, and a pitch "
-     "step if FUNCTION is lifted first."),
+    ("FC-19 a rocker reading the tape took is not withheld (st72)", PASS,
+     "\tif (p->so->rocker_consumed &&\n\t    (st_vraw == VOL_TEMPO_UP || st_vraw == VOL_TEMPO_DOWN)) {\n",
+     "\tif (p->so->rocker_consumed && st_vraw == VOL_BOTH &&\n\t    (st_vraw == VOL_TEMPO_UP || st_vraw == VOL_TEMPO_DOWN)) {\n", [],
+     "FUNCTION + rocker is the tape AND a pitch step once FUNCTION is lifted "
+     "over a rocker that is still down."),
 
-    ("FC-20 the rocker's target walk is not held to its release", FXC,
-     "\t\ttarget_walk(s, out, ru);\n\t\ts->rocker_hold = true;\n",
-     "\t\ttarget_walk(s, out, ru);\n\t\ts->rocker_hold = false;\n", [],
-     "Same leak, from the overlay's side."),
+    ("FC-20 a scratch session does not spend its FUNCTION press in main()'s "
+     "FUNCTION branch (st72)", None, "", "", ["-DFXC_SCR_NOT_SPENT"],
+     "Releasing FUNCTION after a short scratch is a tap-tempo tap, and four "
+     "scratches in rhythm retime the classic grid -- the leak st70 closed for "
+     "the overlay, reopened for the tape."),
 
     ("FC-21 a FUNCTION press the overlay used is not spent in main.c's branch", None, "", "",
      ["-DFXC_FN_NOT_SPENT"],
      "A quick FUNCTION + chord or FUNCTION + rocker is also a tap-tempo tap "
      "(the wiring check, K-1, pins the main.c line)."),
 
-    ("FC-22 the rocker's target walk defers to a loop", FXC,
-     "\tif (here && ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {\n",
-     "\tif (here && !in->loop_owns_volume &&\n\t    ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {\n", [],
-     "st69's limitation: with a loop running the FX target cannot be moved."),
+    ("FC-22 a held FUNCTION + Track is a tap again: no hold verdict (st72)", CTL,
+     "\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n\t\t\t\t    ST_CTL_FN_HOLD_MS) {\n",
+     "\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n\t\t\t\t    0xFFFFFFF0u) {\n", [],
+     "st69's limitation back: with a loop running the FX target cannot be "
+     "moved at all, and a long press latches."),
 
-    ("FC-23 the rocker does not reach the overlay", PASS,
-     "\tfi.rocker_up_down   = (st_vdeb == VOL_TEMPO_UP);\n\tfi.rocker_down_down = (st_vdeb == VOL_TEMPO_DOWN);\n",
-     "", [],
-     "FUNCTION + rocker walks nothing."),
+    ("FC-23 the dispatcher's hold verdict does not reach the overlay (st72)", PASS,
+     "\tfi.fn_hold_mask     = fn_hold;\n",
+     "\tfi.fn_hold_mask     = (uint8_t)(fn_hold & 0u);\n", [],
+     "A held FUNCTION + Track names nothing."),
+
+    ("FC-25 a held FUNCTION + Track is a hold with the overlay SHUT too (st72)", CTL,
+     "\t\t\t\tif (in->fn_tap_resolves_on_release &&\n\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n",
+     "\t\t\t\tif ((in->fn_tap_resolves_on_release || in->stem_song) &&\n\t\t\t\t    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=\n", [],
+     "Outside FX mode a slow first tap of a reverse double-tap stops counting: "
+     "the reverse gesture changes where nothing asked it to."),
+
+    ("FC-26 a held FUNCTION + Track names a target in GLOBAL scope (st72)", FXC,
+     "\tif (s->open && s->scope == ST_FX_SCOPE_STEM && (in->fn_hold_mask & 0xFu) != 0u) {\n",
+     "\tif (s->open && (in->fn_hold_mask & 0xFu) != 0u) {\n", [],
+     "GLOBAL scope has no target; the stem it would return to is moved "
+     "behind the player's back."),
 
     ("FC-12 FX mode erases the loop chase (st69's exclusive overlay display)", LED,
      "\t\tif (!loop_chase) {\n\t\t\tfor (i = 0; i < ST_LED_TRACK_COUNT; i++) {\n\t\t\t\tout->level[i] = 0u;\n",

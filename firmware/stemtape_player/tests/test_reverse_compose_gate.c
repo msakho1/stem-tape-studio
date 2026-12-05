@@ -68,6 +68,11 @@ static struct {
 	st_fx_out_t    fxo;
 	st_ctl_t       ctl;
 	st_ctl_out_t   co;
+	st_scr_ctl_t   scr;           /* st72: master scratch's gesture */
+	st_scr_out_t   so;
+	int            scr_engages, scr_releases, scr_turns, scr_scrubs, scr_conflicts;
+	int            pitch_clicks;  /* rocker commits that reached the pitch control */
+	int            target_moves;  /* FX target walks */
 	st_ladder_t    fxlad;
 	int            ain0, ain1;
 	bool           fn;
@@ -84,6 +89,7 @@ static void rig_init(int half)
 	st_vol_route_reset(&R.vr);
 	st_fx_ctl_reset(&R.fx);
 	st_ctl_reset(&R.ctl);
+	st_scr_ctl_reset(&R.scr);
 	st_ladder_reset(&R.fxlad);
 	R.ain0 = T_IDLE;
 	R.ain1 = A_IDLE;
@@ -97,11 +103,12 @@ static void control_pass(void)
 {
 	const st_ctl_pass_t p = {
 		.fx_ladder = &R.fxlad, .vol = &R.vr, .fx = &R.fx, .fxo = &R.fxo,
-		.ctl = &R.ctl, .co = &R.co,
+		.ctl = &R.ctl, .co = &R.co, .scr = &R.scr, .so = &R.so,
 	};
 	st_ctl_pass_in_t pi;
 	enum vol_btn vraw;
 	bool fn_branch;
+	bool fn_fast;
 
 	st_ctl_pass_ladder(&p, R.ain0);
 	memset(&pi, 0, sizeof(pi));
@@ -138,8 +145,26 @@ static void control_pass(void)
 	if (R.co.fn_tap) {
 		R.fn_taps++;
 	}
+	if (R.fxo.target_changed) {
+		R.target_moves++;
+	}
+
+	/* st72: main.c publishes the gesture as one word, every pass. */
+	if (R.so.engaged)    R.scr_engages++;
+	if (R.so.released)   R.scr_releases++;
+	if (R.so.turned)     R.scr_turns++;
+	if (R.so.scrub_edge) R.scr_scrubs++;
+	if (R.so.conflict)   R.scr_conflicts++;
+#ifndef SCG_CMD_NOT_PUBLISHED
+	C.scr_cmd = st_scr_cmd(&R.so);
+#endif
 
 	fn_branch = R.fn && !R.co.function_consumed;
+	/* main.c's FUNCTION branch sleeps 8 ms under a scratch session and on
+	 * its idle tail (FUNCTION alone over a playing stem song), 25 ms on
+	 * its other paths (st72). */
+	fn_fast = fn_branch && (R.so.session ||
+				(R.ain0 < 110 && vraw == VOL_NONE && !R.fxo.function_consumed));
 	if (!fn_branch) {
 		/* the rocker: a fresh commit of a rocker band is one semitone */
 		(void)st_vol_route_master(&R.vr, vraw, st_vol_decode(R.ain1) == VOL_NONE,
@@ -148,14 +173,16 @@ static void control_pass(void)
 		if (R.vr.vcommit != R.vr.vbefore) {
 			if (R.vr.vcommit == VOL_TEMPO_UP) {
 				R.half++;
+				R.pitch_clicks++;
 				set_rate(rate_for_half(R.half));
 			} else if (R.vr.vcommit == VOL_TEMPO_DOWN) {
 				R.half--;
+				R.pitch_clicks++;
 				set_rate(rate_for_half(R.half));
 			}
 		}
 	}
-	R.next_pass_us += fn_branch ? 25000u : 8000u;
+	R.next_pass_us += (fn_branch && !fn_fast) ? 25000u : 8000u;
 }
 
 /* Audio and control, interleaved in time. */

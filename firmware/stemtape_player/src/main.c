@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st71-VOLCAL"
+#define ST_BUILD_TAG "st72-VOLCAL"
 #else
-#define ST_BUILD_TAG "st71"
+#define ST_BUILD_TAG "st72"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -358,6 +358,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_resample.h"
 #include "st_rs_cursor.h"
 #include "st_transport.h"
+#include "st_scratch.h"
 #include "st_vol_route.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
@@ -2802,6 +2803,26 @@ static uint32_t           s_stem_rate_frac[ST11_STEM_COUNT]; /* cursor fraction,
 static st_xport_policy_t  s_xp_policy;
 static st_xport_diag_t    s_xp_diag;
 
+/*
+ * ---- MASTER SCRATCH (st72; st_scratch.h, st_transport.h) -------------------
+ *
+ * g_stem_scr_cmd   control -> audio: the gesture, as one word (ST_SCR_CMD_*).
+ * g_stem_scr_pub   audio -> control: what the tape is actually doing under the
+ *                  hand (ST_SCR_PUB_*), for the lights.
+ * s_scr            the audio thread's signed velocity. Audio-thread-only.
+ * s_stem_xdir      the direction the resampler cursors are currently spelled
+ *                  in: +1 always, except while the hand is moving the tape
+ *                  backwards. Audio-thread-only; st_xport_turn() is the only
+ *                  thing that may accompany a change of it.
+ * g_stem_scr_diag  the snapshot ("STSCR"). Audio thread writes, the diag
+ *                  print reads; plain words, read after the fact.
+ */
+static atomic_t        g_stem_scr_cmd = ATOMIC_INIT(0);
+static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
+static st_scr_xport_t  s_scr;
+static int8_t          s_stem_xdir = 1;
+static st_scr_diag_t   g_stem_scr_diag;
+
 /* THE ONE PLACE the carried state is dropped. Five call sites drop it -- a
  * seek, a loop wrap, the wrap backstop, a song reload and a stop -- and each
  * one is a case where the frame behind the cursor belongs to a position the
@@ -3034,6 +3055,28 @@ static uint8_t   s_fx_macro[ST_FX_COUNT] = {
 };
 static st_fx_ctl_t g_stem_fx_ctl;
 static st_fx_out_t g_stem_fx_out;
+
+/* st72: master scratch's gesture (st_scratch.h), control thread only, and
+ * what the gesture did since boot ("STSCR", with the audio thread's half in
+ * g_stem_scr_diag). */
+static st_scr_ctl_t g_stem_scr;
+static st_scr_out_t g_stem_scr_out;
+static struct {
+	uint32_t engages;     /* sessions the gesture opened                 */
+	uint32_t releases;    /* ... and closed                              */
+	uint32_t turns;       /* changes to the opposite direction           */
+	uint32_t scrubs;      /* scratch -> scrub transitions                */
+	uint32_t conflicts;   /* FUNCTION + rocker that could not be a scratch */
+} g_stem_scr_cdiag;
+
+static void stem_scr_diag_note(const st_scr_out_t *so)
+{
+	if (so->engaged)    g_stem_scr_cdiag.engages++;
+	if (so->released)   g_stem_scr_cdiag.releases++;
+	if (so->turned)     g_stem_scr_cdiag.turns++;
+	if (so->scrub_edge) g_stem_scr_cdiag.scrubs++;
+	if (so->conflict)   g_stem_scr_cdiag.conflicts++;
+}
 /* WHO A VOLUME-RAIL PRESS BELONGS TO (st_vol_route.h). Control thread only. */
 static st_vol_route_t s_vol_route = {
 	.deb_cand = VOL_NONE, .deb = VOL_NONE, .vcommit = VOL_NONE,
@@ -3044,6 +3087,7 @@ static uint32_t  s_stem_jump_to;     /* song frame to land on */
 static uint32_t  s_stem_seam_lo;     /* window latched at arm time... */
 static uint32_t  s_stem_seam_hi;     /* ...so a release can duck inside it */
 static uint8_t   s_stem_jump_pend;   /* 0 none, else ST_SEAM_JUMP_* */
+static int8_t    s_stem_jump_dir = 1; /* st72: the direction that wrap was armed in */
 
 /*
  * ---- THE END OF THE SONG, APPLIED TO ALL FOUR HEADS AT ONCE -----------
@@ -3080,6 +3124,37 @@ static uint8_t   s_stem_jump_pend;   /* 0 none, else ST_SEAM_JUMP_* */
  * `reverse` is deliberately NOT cleared: an ordinary STOP does not clear it,
  * and a song ending is not a reverse gesture.
  */
+/*
+ * ---- THE HAND IS OFF THE TAPE, NOW (st72) --------------------------------
+ *
+ * A scratch session normally ends by its velocity gliding back to the
+ * transport's own (st_scr_xport_block()). This is for the cases where the
+ * transport itself stops existing first -- the reel has come to rest, the
+ * song ended, another song is being loaded: the velocity state is cleared so
+ * no session can be found half-open by the next block that runs, and the
+ * cursors are put back in the forward spelling so that block finds them as
+ * every block before st72 did. The heads are not moved: st_xport_turn() is a
+ * change of spelling, and on heads that are no longer playing it does
+ * nothing at all.
+ *
+ * Audio thread only.
+ */
+static void stem_scratch_abort(void)
+{
+	if (s_stem_xdir < 0) {
+		st_xport_turn(g_stem_stream, s_stem_transport, s_stem_rate_frac,
+			      s_rs_prev_valid, 1, false, 0u, 0u, &s_xp_diag);
+		s_stem_xdir = 1;
+	}
+	if (s_scr.active || (atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) != 0) {
+		g_stem_scr_diag.releases++;
+		g_stem_scr_diag.pos_release =
+			g_stem_stream[s_stem_transport].song_frame;
+	}
+	st_scr_xport_reset(&s_scr);
+	atomic_set(&g_stem_scr_pub, 0);
+}
+
 static void stem_streams_end_of_song(void)
 {
 	uint32_t k;
@@ -3091,6 +3166,7 @@ static void stem_streams_end_of_song(void)
 	s_stem_jump_pend = 0u;
 	st_seam_reset(&s_stem_seam);
 	st_inertia_reset(&s_stem_inertia);
+	stem_scratch_abort();
 	g_stem_eof_count++;
 	atomic_set(&g_stem_eof_req, 1);
 }
@@ -3755,9 +3831,47 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 */
 	const uint32_t pitch_q16 =
 		st_pitch_effective_q16(&s_stem_pitch, s_stem_slow_q16);
-	const uint32_t rate_q16 = st_rs_rate_clamp(
+	const uint32_t normal_q16 = st_rs_rate_clamp(
 		(uint32_t)(((uint64_t)pitch_q16 *
 			     st_inertia_env_q16(&s_stem_inertia)) >> 16));
+
+	/*
+	 * ---- A HAND ON THE TAPE (st72) ----------------------------------
+	 * With no scratch session st_scr_xport_block() returns false, the
+	 * rate is `normal_q16`, the direction is +1, and nothing below differs
+	 * from a build without it.
+	 *
+	 * With one, the block's rate is the MAGNITUDE of the hand's velocity
+	 * and `xdir` its sign -- one signed number for the whole transport.
+	 * It may be exactly 0 (the rocker at rest): the run loop below then
+	 * renders the block from where the cursor stands and consumes no
+	 * tape. st_rs_rate_clamp() is deliberately not applied: it turns 0
+	 * into "the slowest possible forward", which is a tape that creeps.
+	 *
+	 * The scratch speed is the PITCH, not `normal_q16`: the start/stop
+	 * envelope is not a speed the song has. The ceiling is the top of the
+	 * pitch range, which is the storage ceiling (st_pitch.h) -- the same
+	 * constant, so the hand can never ask for a rate the pitch control
+	 * could not.
+	 */
+	uint32_t rate_q16 = normal_q16;
+	int xdir = 1;
+	const bool scr_on = st_scr_xport_block(&s_scr,
+					       (uint32_t)atomic_get(&g_stem_scr_cmd),
+					       pitch_q16, st_pitch_ceiling_q16(),
+					       normal_q16);
+	/* Where the hand is TAKING the tape: the sign of the velocity's target,
+	 * which leads the velocity itself through a turn. Only storage is told
+	 * (st_xport_want_dir()). */
+	int cmd_dir = 1;
+
+	if (scr_on) {
+		const int32_t v = s_scr.v_q16;
+
+		rate_q16 = (uint32_t)((v < 0) ? -v : v);
+		xdir = (v < 0) ? -1 : (v > 0) ? 1 : (int)s_stem_xdir;
+		cmd_dir = (s_scr.target_q16 < 0) ? -1 : (s_scr.target_q16 > 0) ? 1 : 0;
+	}
 
 	/* THE FX RACK, ONCE PER BLOCK. The tempo is the SAME st_beat_timing the
 	 * LEDs and the loop already use, so nothing here is a second clock. It
@@ -3796,7 +3910,10 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 * off unity the cursor legitimately carries a fraction on every block,
 	 * and snapping it would be a position jump per block rather than the
 	 * once-per-PLAY sub-sample step this is for. */
-	if (st_inertia_at_unity(&s_stem_inertia) &&
+	/* st72: and not under the hand -- a scratch at exactly nominal speed
+	 * is carrying a fraction it must keep to come back where it was. The
+	 * snap happens once, after the hand lets go, as it does after a ramp. */
+	if (!scr_on && st_inertia_at_unity(&s_stem_inertia) &&
 	    st_pitch_is_unity(&s_stem_pitch) &&
 	    s_stem_slow_q16 == ST_PITCH_ONE && !stem_rs_all_aligned()) {
 		stem_rs_drop();
@@ -4014,7 +4131,58 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				  (g_stem_stream[2].reverse ? 4u : 0u) |
 				  (g_stem_stream[3].reverse ? 8u : 0u)));
 
+	/*
+	 * ---- THE DIRECTION OF TRAVEL, ONCE PER BLOCK (st72) ----------------
+	 * After the reverse toggle (which may have moved the master) and
+	 * before anything reads a position. A change of direction is a change
+	 * of the cursor's SPELLING, not of where the tape is -- st_xport_turn()
+	 * -- and it is made here, between blocks, so no run is ever rendered
+	 * half in one spelling and half in the other.
+	 *
+	 * The window is sampled the way the run loop samples it (active
+	 * first, then the bounds) only so the turn can keep the group inside
+	 * a loop it is in.
+	 */
+	if (xdir != (int)s_stem_xdir) {
+		bool     t_on = atomic_get(&g_stem_loop_active) != 0;
+		uint32_t t_lo = t_on ? (uint32_t)atomic_get(&g_stem_loop_start_fr) : 0u;
+		uint32_t t_hi = t_on ? (uint32_t)atomic_get(&g_stem_loop_end_fr)   : 0u;
+
+		if (t_on && t_hi <= t_lo) {
+			t_on = false;
+		}
+		st_xport_turn(g_stem_stream, s_stem_transport, s_stem_rate_frac,
+			      s_rs_prev_valid, xdir, t_on, t_lo,
+			      st_xport_loop_end(t_on, &g_stem_stream[s_stem_transport],
+						t_lo, t_hi),
+			      &s_xp_diag);
+		s_stem_xdir = (int8_t)xdir;
+	}
+	if (scr_on) {
+		/* A wrap armed for a boundary the tape is no longer heading
+		 * for must not fire under a stationary or retreating hand. */
+		(void)st_xport_wrap_turned(&s_stem_jump_pend, ST_SEAM_JUMP_WRAP,
+					   s_stem_jump_dir, xdir, rate_q16 != 0u,
+					   &s_stem_seam);
+		if ((atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) == 0) {
+			g_stem_scr_diag.engages++;
+			g_stem_scr_diag.pos_engage =
+				g_stem_stream[s_stem_transport].song_frame;
+		}
+		g_stem_scr_diag.blocks++;
+		g_stem_scr_diag.v_cmd_q16 = s_scr.target_q16;
+		g_stem_scr_diag.v_eff_q16 = s_scr.v_q16;
+		if (rate_q16 > g_stem_scr_diag.v_max_q16) {
+			g_stem_scr_diag.v_max_q16 = rate_q16;
+		}
+	} else if ((atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) != 0) {
+		g_stem_scr_diag.releases++;
+		g_stem_scr_diag.pos_release =
+			g_stem_stream[s_stem_transport].song_frame;
+	}
+
 	const uint32_t xp_runs0 = s_xp_diag.runs;
+	const uint32_t scr_stall0 = s_xp_diag.stall_blocks;
 
 	while (f < BLK_FRAMES) {
 		/*
@@ -4182,7 +4350,8 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					&s_stem_jump_to, &s_stem_seam_lo,
 					&s_stem_seam_hi, &s_stem_seam, tr, lp_lo,
 					lp_end, seam_src,
-					s_stem_rate_frac[s_stem_transport], rate_q16);
+					s_stem_rate_frac[s_stem_transport], rate_q16,
+					xdir, lp_hi, &s_stem_jump_dir);
 
 		/* ---- THE JUMP, on the frame the gain actually reached zero -
 		 * Never after a fixed count. This is the whole contract of
@@ -4196,7 +4365,8 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * the one jump; a reversed stem is independent and is not
 		 * touched (st_transport.h). */
 		if (st_xport_wrap_due(s_stem_jump_pend, &s_stem_seam, tr,
-				      s_stem_seam_hi)) {
+				      s_stem_seam_lo, s_stem_seam_hi,
+				      s_stem_jump_dir)) {
 			/* The playhead is MOVED, not advanced: the frame
 			 * behind the cursor is now a frame from somewhere
 			 * else in the song, and blending across that join is
@@ -4206,6 +4376,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					       s_stem_jump_to, &s_stem_seam,
 					       &s_xp_diag)) {
 				atomic_inc(&g_stem_loop_wraps);
+				if (s_stem_jump_dir < 0) {
+					s_xp_diag.back_wraps++;
+				}
 			}
 			s_stem_jump_pend = 0u;
 			/* The playhead is at loop_start now: the boundary it is
@@ -4259,6 +4432,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					/* WHICH STEM WAS NOT THERE. Only this says
 					 * whose group was missing. */
 					(void)atomic_add(&g_stem_miss[sk], 1);
+					if (scr_on && st_xport_ordinary(&g_stem_stream[sk])) {
+						g_stem_scr_diag.misses++;
+					}
 				}
 				/*
 				 * ---- A PARKED HEAD IS NOT READING (st64) ------
@@ -4351,6 +4527,12 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * past the pinned region rather than for sectors the pin already
 		 * holds (st67). At the last sector of a song that does not loop
 		 * there is nothing after it, and the request stays put. */
+		/* st72: ...and an ordinary stem asks in the direction the HAND is
+		 * taking the tape, which through a turn is known a block or two
+		 * before the velocity's sign changes (st_xport_want_dir()). */
+		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir,
+						       ST_PL_REFILL_GROUPS);
+
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
 			st_stem_mbox_set_requested_sector(
 				&g_stem_mbox[sk],
@@ -4358,7 +4540,14 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					      from_pin[sk],
 					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
 					      ST_STEM_GEOM.sector_count,
-					      ST_PL_REFILL_GROUPS));
+					      ST_PL_REFILL_GROUPS, want_dir,
+					      /* st72: backward through the loop's
+					       * ENTRY pin, the ring's next job is
+					       * the far side of the wrap */
+					      (lp_on && from_pin[sk] &&
+					       pin_idx[sk] < ST_LOOP_PIN_ENTRY_SECTORS)
+					      ? st_xport_back_req(lp_hi, ST_PL_REFILL_GROUPS)
+					      : ST_XPORT_NO_REQ));
 		}
 
 		/* ---- THE UNDERRUN POLICY (st67; st_transport.h) --------------
@@ -4438,8 +4627,23 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * reversed lane keeps its own bound. No head's run can exceed the
 		 * group it is reading, so that -- not BLK_FRAMES -- is the
 		 * identity for the minimum. */
+		/* st72: with a hand on the tape the group may be standing at an
+		 * edge it must not pass -- frame 0 going backward, the last
+		 * frame going forward. `at_edge` says so, and the run is then
+		 * rendered at a standstill (rate 0): the tape stops under the
+		 * hand, nothing is consumed, and the first run after the hand
+		 * turns away plays on from that frame. */
+		bool at_edge = false;
+
 		run = st_xport_bounds(g_stem_stream, s_stem_transport, resident,
-				      needed, lp_on, lp_lo, lp_end, fis, dirs, run_k);
+				      needed, lp_on, lp_lo, lp_end, xdir, scr_on,
+				      &at_edge, fis, dirs, run_k);
+		const uint32_t run_rate = at_edge ? 0u : rate_q16;
+
+		if (at_edge) {
+			s_xp_diag.edge_holds++;
+			g_stem_scr_diag.edges++;
+		}
 
 		/* ---- A FIFTH BOUND: land ON the arming frame ----------------
 		 * The duck is a gain on the whole MIX, so there is one of it. Its
@@ -4448,7 +4652,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * that far before the boundary and st_xport_wrap_arm() arms
 		 * there -- the same unit on both sides, at any rate (st67). */
 		run = st_xport_arm_clamp(run, lp_on, s_stem_jump_pend, tr, lp_lo,
-					 lp_end, seam_src);
+					 lp_end, seam_src, xdir);
 		if (run == 0u) {
 			/* Defensive: cannot happen while the stream is
 			 * PLAYING (song_frame < frames is the invariant
@@ -4486,7 +4690,12 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					frac_max = s_stem_rate_frac[sk];
 				}
 			}
-			out_n = st_rs_out_frames(run, frac_max, rate_q16);
+			/* st72: A TAPE STANDING STILL fills the rest of the
+			 * block from where it is and consumes nothing. (The
+			 * division below is by the rate.) */
+			out_n = (run_rate == 0u)
+				? (BLK_FRAMES - f)
+				: st_rs_out_frames(run, frac_max, run_rate);
 		}
 
 		/* ---- A FIFTH BOUND, IN THE OUTPUT DOMAIN: this block ----- */
@@ -4549,7 +4758,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		stem_render_run(grp, fis, &stem_prepared, m0, md, mv,
 				 f, out_n, s, stem_peak, &s_stem_seam,
 				 s_stem_transport,
-				 rate_q16, s_stem_rate_frac, run_k,
+				 run_rate, s_stem_rate_frac, run_k,
 				 stem_used, g_stem_stream, dirs);
 		f += out_n;
 		/* THE PLAYHEAD ADVANCES BY WHAT WAS ACTUALLY READ, which is
@@ -4569,7 +4778,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		const bool eof_seen =
 			st_xport_commit(g_stem_stream, s_stem_transport, stem_used,
 					resident, s_stem_rate_frac, s_rs_prev_valid,
-					&s_xp_diag);
+					&s_xp_diag, xdir);
 
 		/* ---- THE WRAP BACKSTOP ------------------------------------
 		 * The ducked wrap above is the normal path. This catches a
@@ -4613,6 +4822,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * This is the ONLY place a natural end of song stops the
 		 * transport, and it stops the SONG, not a lane. */
 		if (eof_seen && !lp_on) {
+			if (scr_on) {
+				g_stem_scr_diag.eof++;   /* MUST STAY 0 */
+			}
 			stem_streams_end_of_song();
 			st_seam_advance(&s_stem_seam, BLK_FRAMES - f);
 			for (; f < BLK_FRAMES; f++) {
@@ -4661,6 +4873,42 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 
 	if (s_xp_diag.runs - xp_runs0 > s_xp_diag.runs_max) {
 		s_xp_diag.runs_max = s_xp_diag.runs - xp_runs0;
+	}
+
+	/* st72: WHAT THE TAPE DID UNDER THE HAND, for the lights and for the
+	 * snapshot. The separation is read from the heads themselves, not
+	 * from the transport's own repair counters. */
+	{
+		uint32_t pub = 0u;
+
+		if (scr_on) {
+			uint32_t sk2;
+
+			pub = ST_SCR_PUB_ON;
+			if (rate_q16 != 0u) {
+				pub |= (xdir < 0) ? ST_SCR_PUB_BACK : ST_SCR_PUB_FWD;
+				if (rate_q16 > pitch_q16) {
+					pub |= ST_SCR_PUB_SCRUB;
+				}
+			}
+			if (s_xp_diag.runs - xp_runs0 > g_stem_scr_diag.runs_max) {
+				g_stem_scr_diag.runs_max = s_xp_diag.runs - xp_runs0;
+			}
+			g_stem_scr_diag.stalls += s_xp_diag.stall_blocks - scr_stall0;
+			for (sk2 = 0u; sk2 < ST_PL_STEMS; sk2++) {
+				const uint32_t a = g_stem_stream[sk2].song_frame;
+				const uint32_t b = g_stem_stream[s_stem_transport].song_frame;
+				const uint32_t sep = (a > b) ? (a - b) : (b - a);
+
+				if (st_xport_ordinary(&g_stem_stream[sk2]) &&
+				    sep > g_stem_scr_diag.sep_max) {
+					g_stem_scr_diag.sep_max = sep;
+				}
+			}
+		}
+		if ((uint32_t)atomic_get(&g_stem_scr_pub) != pub) {
+			atomic_set(&g_stem_scr_pub, (atomic_val_t)pub);
+		}
 	}
 	if (stem_underrun_worst() != s_stem_underrun_shadow) {
 		s_stem_underrun_shadow = stem_underrun_worst();
@@ -4752,6 +5000,8 @@ static void looper_audio_block(int16_t *s)
 		 * to the song being replaced, and the reel starts from rest. */
 		stem_rs_drop();
 		st_inertia_reset(&s_stem_inertia);
+		/* st72: and no hand is on a tape that has just been changed. */
+		stem_scratch_abort();
 		/* A NEW SONG STARTS AT ITS OWN PITCH. Carrying the last song's
 		 * semitone offset across a reload would silently transpose
 		 * something the player never adjusted. */
@@ -4855,6 +5105,9 @@ static void looper_audio_block(int16_t *s)
 	/* No stem song playing: the classic engine below renders this block.
 	 * Freeze the stem transport, and let the meters decay to dark rather
 	 * than hold whatever the last playing block left behind. */
+	/* st72: the reel is at rest, so no hand is moving it. Before the heads
+	 * are stopped, so a group still spelled backwards is turned first. */
+	stem_scratch_abort();
 	stem_streams_stop();
 	/* The reel is at rest, and it must be RECORDED as at rest. Reaching
 	 * here with a spin-down still half-run -- which happens when the song
@@ -8741,6 +8994,38 @@ static void controls_diag(void)
 	       (unsigned)g_stem_lad_diag.lo[5], (unsigned)g_stem_lad_diag.hi[5],
 	       (unsigned)g_stem_lad_diag.n[5]);
 	diag_breathe();
+	/* THE SCRATCH SNAPSHOT (st72) -- st_scratch.h, st_scr_diag_t. Counted
+	 * from boot with no console attached; read here, after the fact.
+	 *
+	 *   g=              the GESTURE (control thread): sessions opened,
+	 *                   closed, direction changes, scrub transitions,
+	 *                   FUNCTION + rocker presses that could not be a scratch
+	 *   a=              the AUDIO thread: sessions taken up, handed back,
+	 *                   blocks rendered under the hand
+	 *   v=              last commanded / last effective / largest velocity,
+	 *                   Q16 (65536 = nominal; negative = backward)
+	 *   pos=            master frame at the last engagement / release
+	 *   sep=            MUST BE 0: largest separation of the forward stems
+	 *   miss= stall=    residency misses and stalled blocks under the hand
+	 *   runmx=          most render runs in one block under the hand
+	 *   turn= bwrap=    cursor turns, loop wraps taken going backward
+	 *   edge= eof=      runs held at a song edge; eof MUST BE 0
+	 */
+	printk("STSCR g=%u,%u,%u,%u,%u a=%u,%u,%u v=%d,%d,%u pos=%u,%u sep=%u miss=%u "
+	       "stall=%u runmx=%u turn=%u bwrap=%u edge=%u eof=%u\n",
+	       (unsigned)g_stem_scr_cdiag.engages, (unsigned)g_stem_scr_cdiag.releases,
+	       (unsigned)g_stem_scr_cdiag.turns, (unsigned)g_stem_scr_cdiag.scrubs,
+	       (unsigned)g_stem_scr_cdiag.conflicts,
+	       (unsigned)g_stem_scr_diag.engages, (unsigned)g_stem_scr_diag.releases,
+	       (unsigned)g_stem_scr_diag.blocks,
+	       (int)g_stem_scr_diag.v_cmd_q16, (int)g_stem_scr_diag.v_eff_q16,
+	       (unsigned)g_stem_scr_diag.v_max_q16,
+	       (unsigned)g_stem_scr_diag.pos_engage, (unsigned)g_stem_scr_diag.pos_release,
+	       (unsigned)g_stem_scr_diag.sep_max, (unsigned)g_stem_scr_diag.misses,
+	       (unsigned)g_stem_scr_diag.stalls, (unsigned)g_stem_scr_diag.runs_max,
+	       (unsigned)s_xp_diag.turns, (unsigned)s_xp_diag.back_wraps,
+	       (unsigned)g_stem_scr_diag.edges, (unsigned)g_stem_scr_diag.eof);
+	diag_breathe();
 	printk("XPORT sil=%u,%u,%u,%u silmx=%u,%u,%u,%u\n",
 	       (unsigned)s_xp_diag.silent_runs[0], (unsigned)s_xp_diag.silent_runs[1],
 	       (unsigned)s_xp_diag.silent_runs[2], (unsigned)s_xp_diag.silent_runs[3],
@@ -9348,6 +9633,16 @@ static void led_service(void)
 		in.fx_stutter_state = ST_FX_VIS_STUT_STATE(vis);
 		in.fx_stutter_phase = ST_FX_VIS_STUT_PHASE(vis);
 		in.reverse_mask     = (uint8_t)atomic_get(&g_stem_reverse_pub);
+		/* st72: the hand on the tape, as the AUDIO thread reports it
+		 * -- its own signed velocity, published per block. */
+		{
+			const uint32_t sp = (uint32_t)atomic_get(&g_stem_scr_pub);
+
+			in.scr_on    = (sp & ST_SCR_PUB_ON) != 0u;
+			in.scr_dir   = (sp & ST_SCR_PUB_FWD) ? (int8_t)1
+				     : (sp & ST_SCR_PUB_BACK) ? (int8_t)-1 : (int8_t)0;
+			in.scr_scrub = (sp & ST_SCR_PUB_SCRUB) != 0u;
+		}
 	}
 	/* A PARAMETER BEING MOVED shows as a bar on the side row for as long as
 	 * the Volume press is the overlay's, and for ST_LED_PARAM_LINGER_MS
@@ -10404,6 +10699,7 @@ int main(void)
 	/* st69: the overlay now carries state that is not all-zeros -- each
 	 * effect's parameter boots at its default. */
 	st_fx_ctl_reset(&g_stem_fx_ctl);
+	st_scr_ctl_reset(&g_stem_scr);   /* st72: no hand on the tape at boot */
 #endif
 	codec_init();                   /* release codec resets + scan the I2C bus */
 	audio_init();                   /* osc on, TAS2505 configured, I2S running  */
@@ -10528,6 +10824,8 @@ int main(void)
 		.fxo       = &g_stem_fx_out,
 		.ctl       = &g_stem_ctl,
 		.co        = &g_stem_ctl_out,
+		.scr       = &g_stem_scr,
+		.so        = &g_stem_scr_out,
 	};
 #endif
 
@@ -10832,6 +11130,20 @@ int main(void)
 			 * overlay took the press. */
 			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
 			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out);
+			stem_scr_diag_note(&g_stem_scr_out);
+
+			/* PUBLISH THE HAND TO THE AUDIO THREAD (st72): one word,
+			 * stored only when it changes. The audio thread reads it
+			 * once per block and owns everything that follows from
+			 * it; nothing here touches a head, a rate or a request. */
+			{
+				const atomic_val_t w =
+					(atomic_val_t)st_scr_cmd(&g_stem_scr_out);
+
+				if (atomic_get(&g_stem_scr_cmd) != w) {
+					atomic_set(&g_stem_scr_cmd, w);
+				}
+			}
 			stem_loop_diag_note(&g_stem_ctl_out, g_stem_ctl.loop.length_index);
 
 			/* PUBLISH THE OVERLAY TO THE AUDIO THREAD.
@@ -10866,9 +11178,9 @@ int main(void)
 			/* st70: A FUNCTION PRESS THE FX OVERLAY USED IS SPENT.
 			 *
 			 * FUNCTION + the Volume chord (GLOBAL entry), FUNCTION +
-			 * rocker or Volume (the target walk) and FUNCTION + a
-			 * Track (latch / reverse) are the overlay's gestures. The
-			 * overlay takes the Volume or rocker press itself, so the
+			 * Volume (the target walk) and FUNCTION + a Track (latch /
+			 * reverse / target) are the overlay's gestures. The
+			 * overlay takes the Volume press itself, so the
 			 * chop surface below never sees it -- but nothing told
 			 * THIS branch the FUNCTION press was used, and a hold
 			 * under 600 ms then fell out of its release path as a
@@ -10879,6 +11191,62 @@ int main(void)
 			 * power_hold_service() decides on its own clock. */
 			if (g_stem_fx_out.function_consumed) {
 				combo_seen = 1;
+			}
+
+			/*
+			 * st72: THIS FUNCTION PRESS IS A HAND ON THE TAPE.
+			 *
+			 * A scratch session owns the press MUSICALLY, and that is
+			 * all it owns. Everything below this point in the branch
+			 * is a FUNCTION gesture the press must not also be -- the
+			 * FUNCTION + PLAY tiers, the Looper's bank jump and chop
+			 * surface, tap tempo on release -- so none of it runs:
+			 * combo_seen is the flag this branch already has for "this
+			 * press did something; its release does nothing", exactly
+			 * as the overlay uses it just above.
+			 *
+			 * WHAT IT DOES NOT OWN IS THE SHUTDOWN. power_hold_service()
+			 * ran at the top of this pass, as it does on every pass,
+			 * from the FUNCTION pin and the two ladders, and it takes
+			 * nothing this session produced. A rocker held is another
+			 * control down, so the hold clock is not running while the
+			 * tape is being moved; a hand resting on a STATIONARY tape
+			 * is FUNCTION alone, and after ST_PWR_OFF_MS the device
+			 * powers off -- with a session open or not. The countdown
+			 * is drawn here from that same clock, as the branch's own
+			 * tail draws it, so a resting hand SEES it coming.
+			 *
+			 * 8 ms, not this branch's 25: the rocker's debounce counts
+			 * passes, and three of these is the 24 ms it is everywhere
+			 * else. The pass still performs exactly the three ADC
+			 * conversions it performs with FUNCTION up -- the two
+			 * ladders at the top and the power service's one fader --
+			 * because the `continue` skips the ordinary fader poll, as
+			 * every path out of this branch does.
+			 */
+			if (g_stem_scr_out.session) {
+				const int64_t scr_hold_ms =
+					st_pwr_hold_elapsed_ms(&s_pwr.hold, k_uptime_get());
+
+				combo_seen = 1;
+				midi_service();
+				if (scr_hold_ms > 400 && st_pwr_off_armed(&s_pwr)) {
+					int lit = (int)((scr_hold_ms * NUM_LEDS) /
+							 HOLD_MS_TO_OFF) + 1;
+
+					if (lit > NUM_LEDS) {
+						lit = NUM_LEDS;
+					}
+					all_off();
+					track_all_off();
+					for (int i = 0; i < lit; i++) {
+						led_on(i);
+					}
+				} else {
+					led_service();
+				}
+				k_msleep(8);
+				continue;
 			}
 #endif
 
@@ -11190,7 +11558,16 @@ int main(void)
 					}
 				}
 			}
-			k_msleep(25);
+			/* st72: FUNCTION ALONE OVER A PLAYING STEM SONG -- a hand
+			 * that may be about to touch the tape. The rocker's
+			 * debounce counts passes, so at this branch's 25 ms the
+			 * first touch would take 75 ms to be believed; at the
+			 * ordinary 8 ms it takes the 24 it takes everywhere else.
+			 * Nothing else about the pass changes: the same three ADC
+			 * conversions as a pass with FUNCTION up, at the same
+			 * rate as a pass with FUNCTION up, and every timer in this
+			 * branch reads the clock, not a pass count. */
+			k_msleep((stem_ctl && g_playing) ? 8 : 25);
 			continue;
 		}
 

@@ -101,6 +101,41 @@
  * and not one frame longer, and when it returns it is at the right place by
  * construction.
  *
+ * ---- ONE POSITION, EITHER DIRECTION (st72: master scratch) -----------------
+ *
+ * The transport has a DIRECTION OF TRAVEL, `xdir`: +1 always, except while a
+ * hand is on the tape (st_scratch.h), when it is the sign of the hand's
+ * velocity. It is a property of the TRANSPORT, not of any stream:
+ *
+ *   - no ordinary stem is ever marked `reverse` to make the group go
+ *     backwards. `reverse` keeps its one meaning -- "independent" -- so
+ *     st_xport_ordinary(), the invariant, the underrun policy and the master
+ *     search are all untouched, and "the transport head is a forward-role
+ *     head" stays true while the tape is moving backwards under it;
+ *   - backwards is ONE retreat, taken from the master lane and applied to
+ *     every ordinary stem resident or not (st_xport_commit()), exactly as
+ *     forwards is one advance. There are not four positions being integrated
+ *     and there is nothing to drift. That is the whole difference from st55,
+ *     which reversed four heads and gave them the same number
+ *     (docs/postmortems/2026-09-scratch-series.md, 2.6 and 2.7);
+ *   - turning round re-expresses the same audible position in the other
+ *     direction's cursor (st_xport_turn()) -- an exact, self-inverse change of
+ *     representation, so a thousand direction changes lose nothing;
+ *   - a loop is a loop in both directions: backwards the group lands ON
+ *     loop_start and wraps to the last frame of the window, through the same
+ *     seam; outside a loop the start of the song is a CLAMP (the group holds
+ *     on frame 0, still PLAYING), never the parking state a reversed stem
+ *     gets, and with a hand on the tape so is the last frame;
+ *   - what is asked of storage follows the direction of travel in whole
+ *     batches (st_xport_want()), so the ring holds the batch being played and
+ *     the next one that way. A change of direction therefore costs at most
+ *     ONE read per stem -- for a batch the head is then walking into -- and
+ *     never empties the ring or moves a request that is being served.
+ *
+ * A stem the player has reversed stays independent and stays reversed: it
+ * shares the hand's SPEED (it slows, stops and restarts with the others) and
+ * keeps its own direction and its own position. It is never the master.
+ *
  * STORAGE CONSEQUENCES. A stall costs no reads and wastes none: the request
  * of every missing stem stays on the sector it is waiting for. Degraded
  * playback can waste at most the read in flight when the position leaves a
@@ -167,7 +202,13 @@ typedef struct {
 	uint32_t rev_wraps;       /* reversed-lane loop wraps                   */
 	uint32_t seeks;           /* stream seeks issued by the transport       */
 	uint32_t releases;        /* per-stem mailbox holds released on a miss  */
+	uint32_t turns;           /* st72: changes of the direction of travel   */
+	uint32_t back_wraps;      /* st72: loop wraps taken travelling backward */
+	uint32_t edge_holds;      /* st72: runs held at a song edge by a hand   */
 } st_xport_diag_t;
+
+/* "No request" for st_xport_want()'s back_req. */
+#define ST_XPORT_NO_REQ UINT32_MAX
 
 typedef struct {
 	uint16_t stall_blocks;    /* consecutive stalled blocks, this episode */
@@ -185,6 +226,76 @@ typedef enum {
 ST_XPORT_INLINE bool st_xport_ordinary(const st_stream_t *st)
 {
 	return !st->reverse;
+}
+
+/*
+ * st72: what an ordinary stem asks the ring for while it is travelling
+ * BACKWARD through the loop's entry pin: the batch holding the window's last
+ * frame and the one below it -- the two the head walks into after the wrap.
+ * Batch-aligned, so each is one read. See st_xport_want().
+ */
+ST_XPORT_INLINE uint32_t st_xport_back_req(uint32_t lp_hi, uint32_t refill)
+{
+	const uint32_t top = (lp_hi > 0u) ? ((lp_hi - 1u) / ST11_FRAMES_PER_SECTOR) : 0u;
+	const uint32_t b = top / refill;
+
+	return (b > 0u) ? (b - 1u) * refill : 0u;
+}
+
+/*
+ * WHICH WAY TO ASK STORAGE (st72).
+ *
+ * The velocity passes THROUGH zero when the hand turns the tape: for a block
+ * or two after the rocker changes it is still travelling the old way, slower.
+ * Storage can use that time. The ring's second batch is the neighbour in the
+ * direction of the REQUEST, so asking for where the hand is TAKING the tape
+ * (`cmd_dir`, the sign of the velocity's target) as soon as it is known puts
+ * the read for the batch on the far side of the turn in flight two blocks
+ * earlier than waiting for the velocity's own sign would -- most of the
+ * 14.6 ms that one read a stem takes.
+ *
+ * It is safe exactly when the tape cannot leave the batch it is in before it
+ * stops: the request gives up the neighbour on the side it is still coasting
+ * towards. ST_XPORT_TURN_GUARD is the most tape a deceleration can cover --
+ * from the storage ceiling (1.1554x) at st_scratch.h's slew of half the
+ * nominal speed per block that is 0.655 + 0.155 of a block, 208 frames --
+ * rounded up to one block. Nearer the edge than that, the request simply
+ * follows the direction of travel, as it always did.
+ *
+ * A hint about WHAT TO FETCH, and nothing else: it never moves a head and
+ * nothing reads it but st_xport_want().
+ */
+#define ST_XPORT_TURN_GUARD 256u
+
+ST_XPORT_INLINE int st_xport_want_dir(const st_stream_t *tr, int xdir, int cmd_dir,
+				       uint32_t refill)
+{
+	const uint32_t batch = ST11_FRAMES_PER_SECTOR * refill;
+	const uint32_t off = tr->song_frame % batch;
+	const uint32_t room = (xdir < 0) ? off : (batch - 1u - off);
+
+#ifdef ST_XPORT_WANT_NO_REST_RULE
+	if (cmd_dir == 0) {
+		return xdir;
+	}
+#else
+	if (cmd_dir == 0) {
+		/* THE HAND IS STOPPING THE TAPE, OR HOLDING IT STILL. Which way
+		 * it will go next is not known, so the ring keeps the neighbour
+		 * the head is NEARER: a push that way is already covered, and a
+		 * push the other way has at least half a batch of tape -- 765
+		 * frames, three blocks at nominal speed after a block and a
+		 * half of acceleration -- in which to fetch the other one.
+		 * (The coast to a standstill is under ST_XPORT_TURN_GUARD,
+		 * well inside half a batch, so it cannot cross the edge this
+		 * gives up.) */
+		return (off < batch / 2u) ? -1 : 1;
+	}
+#endif
+	if (cmd_dir == xdir) {
+		return xdir;
+	}
+	return (room >= ST_XPORT_TURN_GUARD) ? cmd_dir : xdir;
 }
 
 /* The loop boundary the transport is heading for. Past loop_end (a loop
@@ -355,11 +466,30 @@ ST_XPORT_INLINE void st_xport_settle(st_stream_t s[], st_stem_mbox_t mb[],
 ST_XPORT_INLINE uint32_t st_xport_want(const st_stream_t *st, uint32_t needed,
 					bool resident, bool from_pin,
 					uint32_t pin_end, uint32_t sector_count,
-					uint32_t refill)
+					uint32_t refill, int xdir, uint32_t back_req)
 {
 	uint32_t ahead;
 
-	if (st->reverse) {
+	/* st72: AN ORDINARY STEM READS THE WAY THE TRANSPORT IS TRAVELLING.
+	 * Backwards it takes exactly the rule a reversed head already has, for
+	 * the same reason -- and that rule is what makes a change of direction
+	 * cheap. The ring is two batches: the one being played and ONE
+	 * neighbour. Travelling forward the neighbour is the batch above,
+	 * backward the batch below; the batch being played is in the window of
+	 * BOTH requests, so turning round never puts it at risk and the only
+	 * thing a turn can cost is the other neighbour -- one read per stem,
+	 * for sectors the head is then walking into. st55 asked for
+	 * needed-3..needed-1 against needed+1..needed+3 on a direct-mapped ring
+	 * of six: the two windows aliased slot for slot, so every sign change
+	 * redirected the producer onto slots the other direction had just
+	 * filled (postmortem 2.5). Whole batches cannot alias that way.
+	 *
+	 * ...AND WHILE IT IS BEING SERVED FROM THE LOOP'S ENTRY PIN, travelling
+	 * backward, it asks for the TOP of the loop (`back_req`): the mirror of
+	 * the pin_end rule below. The pin already holds everything down to
+	 * loop_start; the next thing the ring has to supply is the far side of
+	 * the wrap. */
+	if (st->reverse || xdir < 0) {
 		/* A REVERSED HEAD READS WHOLE BATCHES (st68). The producer
 		 * always reads FORWARD from the request, `refill` sectors to a
 		 * read, aligned to the ring's batch boundaries. A head
@@ -382,6 +512,9 @@ ST_XPORT_INLINE uint32_t st_xport_want(const st_stream_t *st, uint32_t needed,
 
 		if (!resident) {
 			return b * refill;
+		}
+		if (!st->reverse && from_pin && back_req != ST_XPORT_NO_REQ) {
+			return back_req;
 		}
 		return (b > 0u) ? (b - 1u) * refill : 0u;
 	}
@@ -498,18 +631,40 @@ ST_XPORT_INLINE bool st_xport_wrap_arm(bool lp_on, uint8_t *pend, uint8_t kind,
 					uint32_t *seam_hi, st_seam_t *seam,
 					const st_stream_t *tr, uint32_t lp_lo,
 					uint32_t lp_end, uint32_t seam_src,
-					uint32_t frac, uint32_t rate_q16)
+					uint32_t frac, uint32_t rate_q16,
+					int xdir, uint32_t lp_hi, int8_t *armed_dir)
 {
 	const uint32_t pos = tr->song_frame;
 
-	if (!lp_on || *pend != 0u || pos < lp_lo || pos >= lp_end ||
-	    pos + seam_src < lp_end) {
+	/* st72: a transport standing still is not approaching anything, and
+	 * the countdown below divides by the rate. */
+	if (!lp_on || *pend != 0u || pos < lp_lo || pos >= lp_end || rate_q16 == 0u) {
 		return false;
 	}
-	*jump_to = lp_lo;
-	*pend    = kind;
-	*seam_lo = lp_lo;
-	*seam_hi = lp_end;
+	if (xdir < 0) {
+		/* THE MIRROR (st72). Travelling backward the boundary is
+		 * loop_start and the far side is the LAST frame of the window
+		 * -- the real window, lp_hi, even while the head is still out
+		 * in a later period of it. Same fade, same unit. */
+		if (pos - lp_lo > seam_src || lp_hi <= lp_lo) {
+			return false;
+		}
+		*jump_to   = lp_hi - 1u;
+		*pend      = kind;
+		*seam_lo   = lp_lo;
+		*seam_hi   = lp_end;
+		*armed_dir = -1;
+		st_seam_begin_in(seam, st_xport_out_to_boundary(pos - lp_lo, frac, rate_q16));
+		return true;
+	}
+	if (pos + seam_src < lp_end) {
+		return false;
+	}
+	*jump_to   = lp_lo;
+	*pend      = kind;
+	*seam_lo   = lp_lo;
+	*seam_hi   = lp_end;
+	*armed_dir = 1;
 	st_seam_begin_in(seam, st_xport_out_to_boundary(lp_end - pos, frac, rate_q16));
 	return true;
 }
@@ -523,13 +678,40 @@ ST_XPORT_INLINE bool st_xport_wrap_arm(bool lp_on, uint8_t *pend, uint8_t kind,
  * zero gain.
  */
 ST_XPORT_INLINE bool st_xport_wrap_due(uint8_t pend, const st_seam_t *seam,
-					const st_stream_t *tr, uint32_t seam_hi)
+					const st_stream_t *tr, uint32_t seam_lo,
+					uint32_t seam_hi, int armed_dir)
 {
 	if (pend == 0u) {
 		return false;
 	}
-	return st_seam_jump_due(seam) ||
-	       (st_xport_ordinary(tr) && tr->song_frame >= seam_hi);
+	if (st_seam_jump_due(seam)) {
+		return true;
+	}
+	if (!st_xport_ordinary(tr)) {
+		return false;
+	}
+	return (armed_dir < 0) ? (tr->song_frame <= seam_lo)
+			       : (tr->song_frame >= seam_hi);
+}
+
+/*
+ * A WRAP ARMED FOR A BOUNDARY THE TRANSPORT IS NO LONGER HEADING FOR (st72).
+ * The fade counts OUTPUT frames, so it reaches its bottom whether or not the
+ * tape got there. A hand that stops the tape inside the last fade length of a
+ * lap, or turns it round, would otherwise have the loop jump under it a few
+ * milliseconds later -- a position change nobody commanded, while the tape is
+ * standing still. So the wrap is dropped and the fade turned back up, exactly
+ * as a released loop's is; it re-arms by itself if the transport comes back.
+ */
+ST_XPORT_INLINE bool st_xport_wrap_turned(uint8_t *pend, uint8_t kind, int armed_dir,
+					   int xdir, bool moving, st_seam_t *seam)
+{
+	if (*pend != kind || (moving && xdir == armed_dir)) {
+		return false;
+	}
+	*pend = 0u;
+	st_seam_cancel(seam);
+	return true;
 }
 
 /*
@@ -595,24 +777,67 @@ ST_XPORT_INLINE bool st_xport_wrap_jump(st_stream_t s[], uint32_t tr, uint32_t t
 ST_XPORT_INLINE uint32_t st_xport_bounds(const st_stream_t s[], uint32_t tr,
 					  const bool resident[], const uint32_t needed[],
 					  bool lp_on, uint32_t lp_lo, uint32_t lp_end,
+					  int xdir, bool hand, bool *at_edge,
 					  uint32_t fis[], int8_t dirs[], uint32_t run_k[])
 {
 	const uint32_t fis_tr = s[tr].song_frame - needed[tr] * ST11_FRAMES_PER_SECTOR;
 	const bool group = st_xport_ordinary(&s[tr]);
+	const int8_t g_dir = (xdir < 0) ? (int8_t)-1 : (int8_t)1;
 	uint32_t run = ST11_FRAMES_PER_SECTOR;
 	uint32_t g_rk = 0u;
 	uint32_t k;
 
+	*at_edge = false;
 	if (group) {
 		const uint32_t pos = s[tr].song_frame;
-		const uint32_t left = (s[tr].frames > pos) ? (s[tr].frames - pos) : 0u;
+		const bool in_loop = lp_on && pos >= lp_lo && pos < lp_end;
+		const bool live = (s[tr].state == ST_STREAM_PLAYING ||
+				   s[tr].state == ST_STREAM_UNDERRUN);
 
-		g_rk = ST11_FRAMES_PER_SECTOR - fis_tr;
-		if (g_rk > left) {
-			g_rk = left;
+		if (xdir < 0) {
+			/* BACKWARD (st72). The group may take frames fis..0 of
+			 * this sector, and it may ARRIVE ON its floor -- loop_start
+			 * inside a loop, frame 0 otherwise -- but never pass it:
+			 * at loop_start the wrap takes over, at frame 0 the tape
+			 * simply stops under the hand. */
+			const uint32_t floor = in_loop ? lp_lo : 0u;
+
+			g_rk = fis_tr + 1u;
+			if (g_rk > pos - floor) {
+				g_rk = pos - floor;
+			}
+			/* A head that is not playing has no tape under it --
+			 * parked at the end of the song it stands one PAST the
+			 * last frame -- and backward is the one direction in
+			 * which the bound above would not already say so. */
+			if (!live) {
+				g_rk = 0u;
+			}
+		} else {
+			uint32_t left = (s[tr].frames > pos) ? (s[tr].frames - pos) : 0u;
+
+			/* A HAND NEVER RUNS THE TAPE OFF ITS END (st72). The
+			 * song's last frame is where a scratch stops; the end of
+			 * the song is an event of ordinary playback, and it is
+			 * left to ordinary playback (a loop that ends on the
+			 * song's end still has to reach it to wrap). */
+			if (hand && !in_loop && left > 0u) {
+				left--;
+			}
+			g_rk = ST11_FRAMES_PER_SECTOR - fis_tr;
+			if (g_rk > left) {
+				g_rk = left;
+			}
+			if (in_loop && g_rk > lp_end - pos) {
+				g_rk = lp_end - pos;
+			}
 		}
-		if (lp_on && pos >= lp_lo && pos < lp_end && g_rk > lp_end - pos) {
-			g_rk = lp_end - pos;
+		/* HELD AT AN EDGE: nothing to consume, and the caller renders
+		 * the run at a standstill -- from the one frame the cursor is
+		 * on, which is why the bound is 1 and not 0. */
+		if (g_rk == 0u && live && (hand || xdir < 0)) {
+			*at_edge = true;
+			g_rk = 1u;
 		}
 	}
 
@@ -622,7 +847,7 @@ ST_XPORT_INLINE uint32_t st_xport_bounds(const st_stream_t s[], uint32_t tr,
 
 		if (group && st_xport_ordinary(&s[k])) {
 			fis[k]   = fis_tr;
-			dirs[k]  = 1;
+			dirs[k]  = g_dir;
 			run_k[k] = g_rk;
 			if (g_rk < run) {
 				run = g_rk;
@@ -670,10 +895,22 @@ ST_XPORT_INLINE uint32_t st_xport_bounds(const st_stream_t s[], uint32_t tr,
  * is always a whole one. */
 ST_XPORT_INLINE uint32_t st_xport_arm_clamp(uint32_t run, bool lp_on, uint8_t pend,
 					     const st_stream_t *tr, uint32_t lp_lo,
-					     uint32_t lp_end, uint32_t seam_src)
+					     uint32_t lp_end, uint32_t seam_src, int xdir)
 {
 	const uint32_t pos = tr->song_frame;
 
+	if (xdir < 0) {
+		/* the mirror: land exactly seam_src above loop_start */
+		if (lp_on && pend == 0u && st_xport_ordinary(tr) && pos >= lp_lo &&
+		    pos < lp_end && pos - lp_lo > seam_src) {
+			const uint32_t to_arm = pos - lp_lo - seam_src;
+
+			if (run > to_arm) {
+				run = to_arm;
+			}
+		}
+		return run;
+	}
 	if (lp_on && pend == 0u && st_xport_ordinary(tr) && pos >= lp_lo &&
 	    pos < lp_end && pos + seam_src < lp_end) {
 		const uint32_t to_arm = lp_end - seam_src - pos;
@@ -696,7 +933,7 @@ ST_XPORT_INLINE uint32_t st_xport_arm_clamp(uint32_t run, bool lp_on, uint8_t pe
 ST_XPORT_INLINE bool st_xport_commit(st_stream_t s[], uint32_t tr,
 				      const uint32_t used[], const bool resident[],
 				      uint32_t frac[], bool prev_valid[],
-				      st_xport_diag_t *d)
+				      st_xport_diag_t *d, int xdir)
 {
 	const bool group = st_xport_ordinary(&s[tr]);
 	const uint32_t g_used = used[tr];
@@ -712,7 +949,10 @@ ST_XPORT_INLINE bool st_xport_commit(st_stream_t s[], uint32_t tr,
 			if (used[k] != g_used) {
 				d->used_mismatch++;
 			}
-			tk = st_stream_advance_position(&s[k], g_used);
+			/* st72: ONE RETREAT, as it is one advance. The same
+			 * count, from the same lane, to every ordinary stem. */
+			tk = (xdir < 0) ? st_stream_retreat_position(&s[k], g_used)
+					: st_stream_advance_position(&s[k], g_used);
 			frac[k] = g_frac;
 			if (!resident[k]) {
 				any_silent = true;
@@ -755,6 +995,16 @@ ST_XPORT_INLINE bool st_xport_backstop(st_stream_t s[], uint32_t tr, uint8_t pen
 					uint32_t frac[], bool prev_valid[],
 					st_xport_diag_t *d)
 {
+	/* st72: THERE IS NO BACKWARD BACKSTOP, and that is deliberate. This
+	 * exists for a boundary the seamed wrap could not have been armed
+	 * for: loop_end moved behind the playhead by a resize, or a release
+	 * whose fade was still running. Travelling backward the boundary is
+	 * loop_start, which no resize moves, and st_xport_wrap_arm() arms at
+	 * any distance from it down to zero -- so a group standing on
+	 * loop_start with the tape moving is always taken by the seamed wrap,
+	 * in the same run. A second path here was written, could not be
+	 * reached, and masked a wrong target in the first (the mutation run
+	 * showed each hiding the other); it was removed rather than kept. */
 	const bool group_due = st_xport_ordinary(&s[tr]) && pend == 0u &&
 			       s[tr].song_frame >= lp_end;
 	bool master = false;
@@ -786,6 +1036,94 @@ ST_XPORT_INLINE bool st_xport_backstop(st_stream_t s[], uint32_t tr, uint8_t pen
 		d->backstops++;
 	}
 	return master;
+}
+
+/*
+ * TURN THE GROUP ROUND WITHOUT LOSING ITS PLACE (st72).
+ *
+ * The resampler's cursor is (frame AT the cursor, fraction travelled towards
+ * it from the frame BEHIND). "Behind" is in the direction of travel, so the
+ * same audible point has a different spelling each way:
+ *
+ *     forward    x = P  - 1 + f        (behind is P - 1)
+ *     backward   x = P' + 1 - f'       (behind is P' + 1)
+ *
+ * Turning round is therefore a change of spelling, not a movement:
+ *
+ *     f != 0     the other end of the SAME interval, and the complement of
+ *                the fraction:   P' = P -/+ 1,  f' = 1 - f
+ *     f == 0     the cursor is standing exactly on the frame behind it, so
+ *                the interval on the far side:  P' = P -/+ 2,  f' = 0
+ *
+ * Both are their own inverse -- turn twice and (P, f) is bit for bit what it
+ * was -- which is what "a thousand direction changes lose nothing" rests on.
+ * Leaving the cursor where it is and merely reversing the walk would move
+ * the audible point by up to two frames on every turn, always the same way.
+ *
+ * The carried "frame behind" is the wrong frame after a turn unless f == 0
+ * (when it is exactly the frame the new spelling wants), so it is dropped and
+ * re-primed from the tape: for the output frames it takes the cursor to reach
+ * its next source frame the output holds that frame instead of gliding to it
+ * -- less than one source frame of error, at the instant the velocity is
+ * passing through zero -- and from there on it is exact again.
+ *
+ * AT AN EDGE the place cannot always be kept: the group stays inside the loop
+ * it is in and inside the song, and gives up its fraction to do so.
+ *
+ * Every ordinary stem takes the master's new spelling. A reversed stem is
+ * independent and is not turned.
+ */
+ST_XPORT_INLINE void st_xport_turn(st_stream_t s[], uint32_t tr, uint32_t frac[],
+				    bool prev_valid[], int to_dir, bool lp_on,
+				    uint32_t lp_lo, uint32_t lp_end, st_xport_diag_t *d)
+{
+	const uint32_t pos = s[tr].song_frame;
+	const uint32_t f = frac[tr];
+	const uint32_t step = (f != 0u) ? 1u : 2u;
+	uint32_t lo = 0u;
+	uint32_t hi, npos, nf, k;
+	bool keep = (f == 0u);
+
+	if (!st_xport_ordinary(&s[tr]) || s[tr].frames == 0u ||
+	    (s[tr].state != ST_STREAM_PLAYING && s[tr].state != ST_STREAM_UNDERRUN)) {
+		return;
+	}
+	hi = s[tr].frames - 1u;
+	if (lp_on && pos >= lp_lo && pos < lp_end) {
+		lo = lp_lo;
+		if (lp_end - 1u < hi) {
+			hi = lp_end - 1u;
+		}
+	}
+	nf = (f != 0u) ? (ST_RS_ONE - f) : 0u;
+	if (to_dir < 0) {
+		if (pos >= lo + step) {
+			npos = pos - step;
+		} else {
+			npos = lo;
+			nf = 0u;
+			keep = false;
+		}
+	} else {
+		if (pos + step <= hi) {
+			npos = pos + step;
+		} else {
+			npos = hi;
+			nf = 0u;
+			keep = false;
+		}
+	}
+	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (!st_xport_ordinary(&s[k])) {
+			continue;
+		}
+		st_stream_nudge(&s[k], npos);
+		frac[k] = nf;
+		if (!keep) {
+			prev_valid[k] = false;
+		}
+	}
+	d->turns++;
 }
 
 #endif /* STEMTAPE_PLAYER_TRANSPORT_H_ */

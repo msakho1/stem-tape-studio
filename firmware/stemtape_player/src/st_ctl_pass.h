@@ -26,19 +26,23 @@
  * ======================================================================
  *   1. st_vol_route_overlay_in   debounce the Volume/rocker rail; note a
  *                                loop's claim on Volume
+ *   1b. st_scr_ctl_service       (st72) FUNCTION + rocker: a hand on the
+ *                                tape
  *   2. st_fx_ctl_service         the overlay: chord, target, parameter,
  *                                momentary, latch
  *   3. st_vol_route_loop_tap     a withheld Volume tap the loop owns
- *   4. consumption               a Volume or rocker press the overlay took is
- *                                gone from everyone after it
+ *   4. consumption               a Volume press the overlay took, and a
+ *                                rocker reading the tape took, are gone
+ *                                from everyone after it
  *   5. st_ctl_service            the dispatcher: Track mask (solo), PLAY,
  *                                the loop, reverse, the FUNCTION tap
  *
- * Two things cross from one pass to the next, because the overlay runs before
- * the dispatcher: the loop's ownership of Volume (vol_owned), and the
- * dispatcher's verdict on a FUNCTION + Track tap (fn_tap), which is the
- * overlay's latch. Both are read from the previous pass's dispatcher output
- * before it is overwritten.
+ * Three things cross from one pass to the next, because the overlay runs
+ * before the dispatcher: the loop's ownership of Volume (vol_owned), and the
+ * dispatcher's verdicts on a FUNCTION + Track tap (fn_tap), which is the
+ * overlay's latch, and on a FUNCTION + Track hold (fn_hold, st72), which is
+ * its target. All are read from the previous pass's dispatcher output before
+ * it is overwritten.
  *
  * What main.c still does itself, after this returns: applies the dispatcher's
  * output (stem_ctl_apply), publishes the overlay's to the audio thread, and
@@ -56,6 +60,7 @@
 #include "st_ctl.h"
 #include "st_fx_ctl.h"
 #include "st_ladder.h"
+#include "st_scratch.h"
 #include "st_vol_ladder.h"
 #include "st_vol_route.h"
 
@@ -68,6 +73,8 @@ typedef struct {
 	st_fx_out_t    *fxo;
 	st_ctl_t       *ctl;
 	st_ctl_out_t   *co;
+	st_scr_ctl_t   *scr;         /* st72: master scratch's gesture */
+	st_scr_out_t   *so;
 } st_ctl_pass_t;
 
 /* What is physically true this pass. */
@@ -107,6 +114,9 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	const bool loop_owns = p->co->vol_owned;
 	const uint8_t fn_tap = p->co->fn_tap
 			       ? (uint8_t)(1u << (p->co->fn_tap_track & 3u)) : 0u;
+	/* st72: and its verdict on a FUNCTION + Track HOLD, the FX target. */
+	const uint8_t fn_hold = p->co->fn_hold
+				? (uint8_t)(1u << (p->co->fn_hold_track & 3u)) : 0u;
 	st_fx_in_t fi;
 	st_ctl_in_t ci;
 	int tap;
@@ -119,12 +129,25 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	/* A ladder reports ONE state, so a real chord arrives as VOL_BOTH
 	 * rather than as two independent downs. */
 	const bool chord = (st_vdeb == VOL_BOTH);
+	st_scr_in_t si;
+
+	/* 1b. MASTER SCRATCH (st72). It is shown the same two readings of the
+	 *     rail everyone else gets and the FUNCTION pin; it samples nothing
+	 *     of its own. What it takes -- a rocker reading under FUNCTION --
+	 *     is withheld, at step 4, from main.c's pitch control and the
+	 *     Looper's chop surface. (The overlay does not read the rocker.) */
+	memset(&si, 0, sizeof(si));
+	si.function_down = in->function_down;
+	si.stem_song     = in->stem_song;
+	si.playing       = in->playing;
+	si.vraw          = st_vraw;
+	si.vdeb          = st_vdeb;
+	si.now_ms        = in->now_ms;
+	st_scr_ctl_service(p->scr, &si, p->so);
 
 	memset(&fi, 0, sizeof(fi));
 	fi.vol_minus_down   = chord || (st_vdeb == VOL_DOWN);
 	fi.vol_plus_down    = chord || (st_vdeb == VOL_UP);
-	fi.rocker_up_down   = (st_vdeb == VOL_TEMPO_UP);
-	fi.rocker_down_down = (st_vdeb == VOL_TEMPO_DOWN);
 	fi.function_down    = in->function_down;
 	fi.track_down       = st_ladder_mask(p->fx_ladder);
 	/* PLAY sits at the top of the Track ladder. With PLAY alone or PLAY +
@@ -134,6 +157,7 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 	fi.track_hidden     = !st_ladder_mask_known(p->fx_ladder);
 	fi.loop_owns_volume = loop_owns;
 	fi.fn_tap_mask      = fn_tap;
+	fi.fn_hold_mask     = fn_hold;
 	fi.now_ms           = in->now_ms;
 
 	/* 2. */
@@ -147,8 +171,14 @@ static inline enum vol_btn st_ctl_pass_route(const st_ctl_pass_t *p,
 
 	/* 4. A press the overlay claimed is nobody else's: not master volume,
 	 *    not a loop division, not a pitch step. */
-	if (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed ||
-	    p->fxo->rocker_consumed) {
+	if (p->fxo->vol_minus_consumed || p->fxo->vol_plus_consumed) {
+		st_vraw = VOL_NONE;
+	}
+	/* st72: and a rocker reading the tape took is nobody else's either.
+	 * Only a ROCKER reading: the Volume buttons share this rail, and
+	 * FUNCTION + Volume is still the loop's resize and the target walk. */
+	if (p->so->rocker_consumed &&
+	    (st_vraw == VOL_TEMPO_UP || st_vraw == VOL_TEMPO_DOWN)) {
 		st_vraw = VOL_NONE;
 	}
 

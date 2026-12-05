@@ -48,8 +48,8 @@ MUTATIONS = [
      "frame per stalled block."),
 
     ("T-2 the commit advances each head only if it is resident (root cause B)", XP,
-     "\t\t\ttk = st_stream_advance_position(&s[k], g_used);\n",
-     "\t\t\ttk = st_stream_advance_frames(&s[k], g_used);\n", [],
+     "\t\t\t\t\t: st_stream_advance_position(&s[k], g_used);\n",
+     "\t\t\t\t\t: st_stream_advance_frames(&s[k], g_used);\n", [],
      "Residency decides WHERE a stem is again: a stem playing on silent past "
      "patience is left behind by the other three."),
 
@@ -73,9 +73,9 @@ MUTATIONS = [
      "remove."),
 
     ("T-5 the wrap arms 128 SOURCE frames before the end (root cause C)", XP,
-     "\t    pos + seam_src < lp_end) {\n\t\treturn false;\n\t}\n\t*jump_to = lp_lo;\n",
-     "\t    pos + ST_SEAM_FRAMES < lp_end) {\n\t\treturn false;\n\t}\n"
-     "\t(void)seam_src;\n\t*jump_to = lp_lo;\n", [],
+     "\tif (pos + seam_src < lp_end) {\n\t\treturn false;\n\t}\n\t*jump_to   = lp_lo;\n",
+     "\tif (pos + ST_SEAM_FRAMES < lp_end) {\n\t\treturn false;\n\t}\n"
+     "\t*jump_to   = lp_lo;\n", [],
      "The st66 arming test. Off unity it disagrees with the frame the clamp "
      "lands the transport on."),
 
@@ -87,9 +87,10 @@ MUTATIONS = [
      "frames. Below 1x the jump comes early and every lap is short."),
 
     ("T-7 only the countdown ends a lap, not the boundary", XP,
-     "\treturn st_seam_jump_due(seam) ||\n"
-     "\t       (st_xport_ordinary(tr) && tr->song_frame >= seam_hi);\n",
-     "\t(void)tr;\n\t(void)seam_hi;\n\treturn st_seam_jump_due(seam);\n", [],
+     "\tif (st_seam_jump_due(seam)) {\n\t\treturn true;\n\t}\n"
+     "\tif (!st_xport_ordinary(tr)) {\n\t\treturn false;\n\t}\n",
+     "\tif (st_seam_jump_due(seam)) {\n\t\treturn true;\n\t}\n"
+     "\tif (!st_xport_ordinary(tr) || armed_dir != 99) {\n\t\treturn false;\n\t}\n", [],
      "A countdown one frame long lets the transport sit on the boundary and "
      "then play past it."),
 
@@ -161,8 +162,10 @@ MUTATIONS = [
     # ---- st68: pitched reverse, and the release fade -----------------------
     ("T-19 a reversed stem asks for needed - refill again (st67: one sector per read)", XP,
      "\t\tif (!resident) {\n\t\t\treturn b * refill;\n\t\t}\n"
+     "\t\tif (!st->reverse && from_pin && back_req != ST_XPORT_NO_REQ) {\n"
+     "\t\t\treturn back_req;\n\t\t}\n"
      "\t\treturn (b > 0u) ? (b - 1u) * refill : 0u;\n",
-     "\t\t(void)b;\n\t\tif (!resident) {\n\t\t\treturn needed;\n\t\t}\n"
+     "\t\t(void)b;\n\t\t(void)back_req;\n\t\tif (!resident) {\n\t\t\treturn needed;\n\t\t}\n"
      "\t\treturn (needed >= refill) ? needed - refill : 0u;\n", [],
      "The st67 reverse request: every sector the reversed stem walks back into "
      "costs a whole read, fixed overhead and all."),

@@ -55,6 +55,7 @@
 #include "st_planar.h"
 #include "st_resample.h"
 #include "st_rs_cursor.h"
+#include "st_scratch.h"
 #include "st_seam.h"
 #include "st_stem_bufmbox.h"
 #include "st_stem_stream.h"
@@ -138,6 +139,10 @@ static st_seam_t         SEAM;
 static uint8_t           JUMP_PEND;
 static uint32_t          JUMP_TO, SEAM_LO, SEAM_HI;
 static uint8_t           TRANSPORT;
+/* st72: master scratch -- main.c's s_scr, s_stem_xdir, s_stem_jump_dir */
+static st_scr_xport_t    SCR;
+static int8_t            XDIR;
+static int8_t            JUMP_DIR;
 static st_xport_policy_t POL;
 static st_xport_diag_t   D;
 static uint32_t          SONG_FRAMES, SONG_SECTORS;
@@ -150,6 +155,7 @@ static struct {
 	uint32_t lp_lo, lp_hi;
 	bool     exit_req;
 	uint32_t reverse_req;   /* 0 none, else stem + 1 */
+	uint32_t scr_cmd;       /* st72: ST_SCR_CMD_*, as the control pass publishes it */
 } C;
 
 /* the streamer model */
@@ -193,9 +199,21 @@ static struct {
 	uint32_t orphan_fade;             /* frames faded down with no wrap pending */
 	uint32_t rev_seeked_by_wrap;
 	uint32_t block_spread_max, block_frac_bad;
+	/* st72 */
+	uint32_t scr_blocks;              /* blocks the hand owned              */
+	uint32_t scr_runs_max;            /* most runs in one such block        */
+	uint32_t scr_stalled;             /* ... cut short by a stall           */
+	uint32_t edge_holds;              /* runs held at a song edge           */
+	uint32_t back_checked, back_bad;  /* ordinary samples rendered backward */
+	uint32_t out_of_song;             /* a cursor index outside the song    */
+	uint32_t eof_under_hand;          /* end of song reached under the hand */
+	int64_t  travel_q16;              /* signed tape travelled, Q16 frames  */
+	uint32_t rest_moved;              /* runs that consumed tape at rate 0  */
 } O;
 
 static bool s_was_silent[NS];
+static bool s_scr_was_on;            /* st72: the previous block was the hand's */
+static uint32_t s_scr_engage_pos;    /* ... and where it took the tape up       */
 static uint32_t SETTLE[NS];
 static bool rejoin_frac_zero;
 static uint32_t g_lap_stall_worst, g_lap_stall_laps;
@@ -246,6 +264,11 @@ static void machine_init(uint32_t frames)
 	st_seam_reset(&SEAM);
 	JUMP_PEND = 0u;
 	TRANSPORT = 0u;
+	st_scr_xport_reset(&SCR);
+	s_scr_was_on = false;
+	s_scr_engage_pos = 0u;
+	XDIR = 1;
+	JUMP_DIR = 1;
 	rs_drop();
 	for (k = 0; k < 2u; k++) {
 		PIN_BASE[k] = -1;
@@ -444,7 +467,7 @@ static bool pin_lookup(uint32_t sector, uint32_t *idx)
 static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uint32_t n,
 			uint32_t rate_q16, const uint32_t src_avail[NS], uint32_t used_out[NS],
 			const int8_t dirs[NS], const bool resident[NS], const uint32_t needed[NS],
-			const bool was_silent[NS], uint32_t bound_hi)
+			const bool was_silent[NS], uint32_t bound_hi, uint32_t bound_lo)
 {
 	uint32_t frac[NS], cur[NS], idx[NS];
 	uint32_t sp, k;
@@ -583,11 +606,14 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			if (abs_idx[sp] != abs_idx[TRANSPORT]) {
 				O.idx_bad++;
 			}
+			if (a >= SONG_FRAMES) {
+				O.out_of_song++;
+			}
 			if (!resident[sp]) {
 				continue;
 			}
 			O.audible[sp]++;
-			if (a >= bound_hi) {
+			if (a >= bound_hi || a < bound_lo) {
 				O.post_boundary++;
 			}
 			if (skip_edge || (a % TAPE_MOD) < 2u || (a % TAPE_MOD) > TAPE_MOD - 3u) {
@@ -595,6 +621,33 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			}
 			l = frame.stem_l[sp];
 			l_at = tape_l(a);
+			if (dirs[sp] < 0) {
+				/* st72: THE WHOLE TRANSPORT GOING BACKWARD. The
+				 * frame behind the cursor is the one AFTER it in
+				 * the song, so the blend lies between tape(a)
+				 * and tape(a+1) -- two further for the one output
+				 * frame a sector join forces. Every audible
+				 * ordinary stem must still carry the SAME sample:
+				 * that is the group being one tape, read backward
+				 * out of the rendered audio. */
+				O.back_checked++;
+				if (frame.stem_r[sp] != tape_r(sp) || l < l_at ||
+				    l - l_at > 2) {
+					O.back_bad++;
+					if (O.back_bad <= 3u) {
+						printf("    back lane %u: a=%u l=%d tape=%d rate=%u\n",
+						       (unsigned)sp, (unsigned)a, (int)l,
+						       (int)l_at, (unsigned)rate_q16);
+					}
+				}
+				if (!have_ref) {
+					ref_l = l;
+					have_ref = true;
+				} else if (l != ref_l) {
+					O.cross_bad++;
+				}
+				continue;
+			}
 			/* The blend sits between the frame AT the cursor and the
 			 * one behind it; above 1x the cursor's hard bound at a
 			 * sector join puts "behind" two frames back for that one
@@ -658,7 +711,23 @@ static void end_of_song(void)
 
 static void audio_block(void)
 {
-	const uint32_t rate_q16 = st_rs_rate_clamp(C.rate_q16);
+	const uint32_t normal_q16 = st_rs_rate_clamp(C.rate_q16);
+	/* st72: the hand. main.c: st_scr_xport_block(&s_scr, cmd, pitch_q16,
+	 * st_pitch_ceiling_q16(), normal_q16). The gate has no start/stop
+	 * envelope, so the pitch IS the normal rate. */
+	uint32_t rate_q16 = normal_q16;
+	int xdir = 1;
+	const bool scr_on = st_scr_xport_block(&SCR, C.scr_cmd, normal_q16,
+					       st_pitch_ceiling_q16(), normal_q16);
+	int cmd_dir = 1;
+
+	if (scr_on) {
+		const int32_t v = SCR.v_q16;
+
+		rate_q16 = (uint32_t)((v < 0) ? -v : v);
+		xdir = (v < 0) ? -1 : (v > 0) ? 1 : (int)XDIR;
+		cmd_dir = (SCR.target_q16 < 0) ? -1 : (SCR.target_q16 > 0) ? 1 : 0;
+	}
 	const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);
 	uint32_t f = 0u;
 	uint32_t pin_used = 0u;
@@ -671,7 +740,7 @@ static void audio_block(void)
 		block_resident[k] = true;
 	}
 	st_xport_wrap_abandon(&JUMP_PEND, JUMP_WRAP, C.loop_active, &SEAM);
-	if (C.at_rest && rate_q16 == ST_RS_ONE && !rs_all_aligned()) {
+	if (!scr_on && C.at_rest && rate_q16 == ST_RS_ONE && !rs_all_aligned()) {
 		rs_drop();
 	}
 
@@ -713,6 +782,44 @@ static void audio_block(void)
 		}
 	}
 
+	/* ---- the direction of travel, once per block (st72) ---- */
+#ifndef TG_SCR_NO_TURN
+	if (xdir != (int)XDIR) {
+		bool t_on = C.loop_active;
+		uint32_t t_lo = t_on ? C.lp_lo : 0u;
+		uint32_t t_hi = t_on ? C.lp_hi : 0u;
+
+		if (t_on && t_hi <= t_lo) {
+			t_on = false;
+		}
+		st_xport_turn(S, TRANSPORT, FRAC, PV, xdir, t_on, t_lo,
+			      st_xport_loop_end(t_on, &S[TRANSPORT], t_lo, t_hi), &D);
+		XDIR = (int8_t)xdir;
+	}
+#else
+	XDIR = (int8_t)xdir;       /* mutation: the walk reverses, the cursor is not re-spelled */
+#endif
+	if (scr_on) {
+		(void)st_xport_wrap_turned(&JUMP_PEND, JUMP_WRAP, JUMP_DIR, xdir, rate_q16 != 0u,
+					   &SEAM);
+		if (O.scr_blocks == 0u || !s_scr_was_on) {
+			s_scr_engage_pos = S[TRANSPORT].song_frame;
+		}
+		O.scr_blocks++;
+	}
+#ifdef TG_SCR_RELEASE_SEEKS
+	/* mutation: letting go puts the tape back where the hand found it */
+	if (!scr_on && s_scr_was_on) {
+		for (k = 0; k < NS; k++) {
+			if (st_xport_ordinary(&S[k])) {
+				(void)st_stream_seek(&S[k], s_scr_engage_pos);
+			}
+		}
+		rs_drop();
+	}
+#endif
+	s_scr_was_on = scr_on;
+
 	O.runs_this_block = 0u;
 	while (f < BLK_FRAMES) {
 		st_stream_t *const tr = &S[TRANSPORT];
@@ -720,7 +827,8 @@ static void audio_block(void)
 		bool from_pin[NS], resident[NS];
 		int8_t dirs[NS];
 		const uint8_t *grp[NS];
-		uint32_t run, out_n, sk, slack, bound_hi;
+		uint32_t run, out_n, sk, slack, bound_hi, bound_lo, run_rate;
+		bool at_edge = false;
 		uint32_t wraps0, pos0;
 		bool lp_on = C.loop_active;
 		uint32_t lp_lo = lp_on ? C.lp_lo : 0u;
@@ -743,7 +851,7 @@ static void audio_block(void)
 
 		if (st_xport_wrap_arm(lp_on, &JUMP_PEND, JUMP_WRAP, &JUMP_TO, &SEAM_LO, &SEAM_HI,
 				      &SEAM, tr, lp_lo, lp_end, seam_src, FRAC[TRANSPORT],
-				      rate_q16)) {
+				      rate_q16, xdir, lp_hi, &JUMP_DIR)) {
 			const uint32_t armed = st_seam_frames_to_jump(&SEAM);
 
 			if (O.lap_valid && armed < O.arm_min) {
@@ -752,7 +860,7 @@ static void audio_block(void)
 		}
 
 		slack = st_seam_frames_to_jump(&SEAM);
-		if (st_xport_wrap_due(JUMP_PEND, &SEAM, tr, SEAM_HI)) {
+		if (st_xport_wrap_due(JUMP_PEND, &SEAM, tr, SEAM_LO, SEAM_HI, JUMP_DIR)) {
 			uint32_t rev_before[NS];
 
 			for (sk = 0; sk < NS; sk++) {
@@ -771,6 +879,9 @@ static void audio_block(void)
 			if (D.wraps != wraps0) {
 				if (slack != UINT16_MAX && slack > O.jump_slack_max) {
 					O.jump_slack_max = slack;
+				}
+				if (JUMP_DIR < 0) {
+					D.back_wraps++;
 				}
 				if (O.lap_valid) {
 					const uint32_t len = lp_hi - lp_lo;
@@ -808,6 +919,13 @@ static void audio_block(void)
 		}
 		st_xport_settle(S, MB, resident, from_pin, &D);
 
+#ifdef TG_SCR_WANT_FOLLOWS_VELOCITY
+		const int want_dir = xdir;
+		(void)cmd_dir;
+#else
+		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir, REFILL);
+#endif
+
 		for (sk = 0; sk < NS; sk++) {
 			uint32_t pin_end = 0u;
 
@@ -820,18 +938,30 @@ static void audio_block(void)
 			}
 			st_stem_mbox_set_requested_sector(
 				&MB[sk], st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
-						       pin_end, SONG_SECTORS, REFILL));
+						       pin_end, SONG_SECTORS, REFILL, want_dir,
+						       (lp_on && from_pin[sk] &&
+							pin_idx[sk] < PIN_DEPTH)
+						       ? st_xport_back_req(lp_hi, REFILL)
+						       : ST_XPORT_NO_REQ));
 		}
 
 		if (st_xport_policy(&POL, S, TRANSPORT, resident, &D) == ST_XPORT_STALL) {
 			st_seam_advance(&SEAM, BLK_FRAMES - f);
 			stalled = (tr->state == ST_STREAM_PLAYING || tr->state == ST_STREAM_UNDERRUN);
+			if (scr_on && stalled) {
+				O.scr_stalled++;
+			}
 			break;
 		}
 
-		run = st_xport_bounds(S, TRANSPORT, resident, needed, lp_on, lp_lo, lp_end, fis,
-				      dirs, run_k);
-		run = st_xport_arm_clamp(run, lp_on, JUMP_PEND, tr, lp_lo, lp_end, seam_src);
+		run = st_xport_bounds(S, TRANSPORT, resident, needed, lp_on, lp_lo, lp_end, xdir,
+				      scr_on, &at_edge, fis, dirs, run_k);
+		run_rate = at_edge ? 0u : rate_q16;
+		if (at_edge) {
+			O.edge_holds++;
+		}
+		run = st_xport_arm_clamp(run, lp_on, JUMP_PEND, tr, lp_lo, lp_end, seam_src,
+					 xdir);
 		if (run == 0u) {
 			st_seam_advance(&SEAM, BLK_FRAMES - f);
 			break;
@@ -844,7 +974,8 @@ static void audio_block(void)
 					frac_max = FRAC[sk];
 				}
 			}
-			out_n = st_rs_out_frames(run, frac_max, rate_q16);
+			out_n = (run_rate == 0u) ? (BLK_FRAMES - f)
+						 : st_rs_out_frames(run, frac_max, run_rate);
 		}
 		if (out_n > BLK_FRAMES - f) {
 			out_n = BLK_FRAMES - f;
@@ -882,13 +1013,20 @@ static void audio_block(void)
 		}
 		pos0 = tr->song_frame;
 		bound_hi = (lp_on && pos0 >= lp_lo && pos0 < lp_end) ? lp_end : UINT32_MAX;
+		/* st72: and travelling backward inside the window, nothing
+		 * below loop_start may sound either */
+		bound_lo = (lp_on && xdir < 0 && pos0 >= lp_lo && pos0 < lp_end) ? lp_lo : 0u;
 		if (JUMP_PEND == JUMP_WRAP) {
 			/* a wrap is on its way: nothing at or past the boundary
 			 * it was armed for may sound, whatever the window says */
 			bound_hi = SEAM_HI;
 		}
-		render_run(grp, fis, out_n, rate_q16, run_k, stem_used, dirs, resident, needed,
-			   s_was_silent, bound_hi);
+		render_run(grp, fis, out_n, run_rate, run_k, stem_used, dirs, resident, needed,
+			   s_was_silent, bound_hi, bound_lo);
+		if (run_rate == 0u && stem_used[TRANSPORT] != 0u) {
+			O.rest_moved++;
+		}
+		O.travel_q16 += (int64_t)xdir * (int64_t)run_rate * (int64_t)out_n;
 		for (sk = 0; sk < NS; sk++) {
 			s_was_silent[sk] = !resident[sk];
 		}
@@ -899,7 +1037,7 @@ static void audio_block(void)
 		{
 			const uint32_t before = tr->song_frame;
 			const bool eof = st_xport_commit(S, TRANSPORT, stem_used, resident, FRAC,
-							  PV, &D);
+							  PV, &D, xdir);
 
 			O.master_src += stem_used[TRANSPORT];
 			O.lap_src += stem_used[TRANSPORT];
@@ -912,6 +1050,9 @@ static void audio_block(void)
 				}
 			}
 			if (eof && !lp_on) {
+				if (scr_on) {
+					O.eof_under_hand++;
+				}
 				end_of_song();
 				st_seam_advance(&SEAM, BLK_FRAMES - f);
 				break;
@@ -929,6 +1070,9 @@ static void audio_block(void)
 	}
 	if (O.runs_this_block > O.runs_max) {
 		O.runs_max = O.runs_this_block;
+	}
+	if (scr_on && O.runs_this_block > O.scr_runs_max) {
+		O.scr_runs_max = O.runs_this_block;
 	}
 	for (k = 0; k < NS; k++) {
 		if (!st_xport_ordinary(&S[k]) || !st_xport_ordinary(&S[TRANSPORT])) {

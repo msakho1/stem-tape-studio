@@ -84,6 +84,8 @@ typedef struct {
 	st_fx_out_t    fxo;
 	st_ctl_t       ctl;
 	st_ctl_out_t   co;
+	st_scr_ctl_t   scr;          /* st72: master scratch's gesture */
+	st_scr_out_t   so;
 	st_ladder_t    fxlad;        /* the overlay's own ladder */
 	uint32_t       now;
 	uint32_t       frame;
@@ -104,6 +106,7 @@ static void rig_init(rig_t *r)
 	memset(r, 0, sizeof(*r));
 	st_vol_route_reset(&r->vr);
 	st_ctl_reset(&r->ctl);
+	st_scr_ctl_reset(&r->scr);
 	st_ladder_reset(&r->fxlad);
 	r->frame = 1000000u;
 	r->ain1 = A_IDLE;
@@ -115,7 +118,7 @@ static void pass(rig_t *r)
 {
 	const st_ctl_pass_t p = {
 		.fx_ladder = &r->fxlad, .vol = &r->vr, .fx = &r->fx, .fxo = &r->fxo,
-		.ctl = &r->ctl, .co = &r->co,
+		.ctl = &r->ctl, .co = &r->co, .scr = &r->scr, .so = &r->so,
 	};
 	const int st_vol_raw = r->ain1;
 	st_ctl_pass_in_t pi;

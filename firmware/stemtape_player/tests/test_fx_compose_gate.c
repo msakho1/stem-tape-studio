@@ -131,6 +131,10 @@ typedef struct {
 	st_fx_out_t    fxo;
 	st_ctl_t       ctl;
 	st_ctl_out_t   co;
+	st_scr_ctl_t   scr;          /* st72: master scratch's gesture */
+	st_scr_out_t   so;
+	int            scr_engages, scr_releases, scr_turns, scr_scrubs, scr_conflicts;
+	int            scr_session_passes;
 	st_ladder_t    fxlad;        /* the overlay's own ladder */
 	uint32_t       now;
 	uint32_t       frame;
@@ -171,6 +175,7 @@ static void rig_init(rig_t *r)
 	st_vol_route_reset(&r->vr);
 	st_fx_ctl_reset(&r->fx);
 	st_ctl_reset(&r->ctl);
+	st_scr_ctl_reset(&r->scr);
 	st_ladder_reset(&r->fxlad);
 	r->frame = 1000000u;
 	r->play = r->frame;
@@ -184,12 +189,13 @@ static void pass(rig_t *r)
 {
 	const st_ctl_pass_t p = {
 		.fx_ladder = &r->fxlad, .vol = &r->vr, .fx = &r->fx, .fxo = &r->fxo,
-		.ctl = &r->ctl, .co = &r->co,
+		.ctl = &r->ctl, .co = &r->co, .scr = &r->scr, .so = &r->so,
 	};
 	const int st_vol_raw = r->ain1;
 	st_ctl_pass_in_t pi;
 	enum vol_btn st_vraw;
 	bool fn_branch;
+	bool fn_fast = false;        /* st72: this FUNCTION-branch pass sleeps 8 ms */
 	unsigned e;
 
 	st_ctl_pass_ladder(&p, r->ain0);
@@ -223,6 +229,13 @@ static void pass(rig_t *r)
 	}
 	r->solo_seen |= r->co.track_mask;
 
+	if (r->so.engaged)         r->scr_engages++;
+	if (r->so.released)        r->scr_releases++;
+	if (r->so.turned)          r->scr_turns++;
+	if (r->so.scrub_edge)      r->scr_scrubs++;
+	if (r->so.conflict)        r->scr_conflicts++;
+	if (r->so.session)         r->scr_session_passes++;
+
 	if (r->fxo.opened)         r->opens++;
 	if (r->fxo.closed)         r->closes++;
 	if (r->fxo.target_changed) r->target_changes++;
@@ -250,6 +263,15 @@ static void pass(rig_t *r)
 		if (r->fxo.function_consumed) {
 			r->combo_seen = true;          /* st70 */
 		}
+#endif
+#ifndef FXC_SCR_NOT_SPENT
+		if (r->so.session) {
+			/* st72: a hand on the tape. The press is spent, the
+			 * rest of the branch does not run, and the pass
+			 * sleeps 8 ms. */
+			r->combo_seen = true;
+			fn_fast = true;
+		} else
 #endif
 		if (r->ain0 > 1600) {
 			r->combo_seen = true;          /* FUNCTION + PLAY */
@@ -281,6 +303,11 @@ static void pass(rig_t *r)
 					r->combo_seen = true;
 					r->legacy_chops++;
 				}
+			}
+			/* st72: the branch's idle tail -- FUNCTION alone over a
+			 * playing stem song -- sleeps 8 ms, not 25. */
+			if (!r->combo_seen && st_vraw == VOL_NONE) {
+				fn_fast = true;
 			}
 		}
 	} else if (r->fnb_open) {
@@ -321,7 +348,7 @@ static void pass(rig_t *r)
 	}
 
 	{
-		const uint32_t dt = fn_branch ? PASS_FN_MS : PASS_MS;
+		const uint32_t dt = (fn_branch && !fn_fast) ? PASS_FN_MS : PASS_MS;
 
 		r->frame += 48u * dt;
 		r->play += 48u * dt;
@@ -1093,67 +1120,134 @@ static void case_one_tap_latches_two_reverse(void)
 	      "no volume step or chop anywhere in this");
 }
 
+/* FUNCTION + Track k+1 HELD past ST_CTL_FN_HOLD_MS: the target gesture (st72). */
+static void target_gesture(rig_t *r, unsigned k, uint32_t hold_ms)
+{
+	r->fn = true;
+	run(r, 80u);
+	r->ain0 = T_BTN[k];
+	run(r, hold_ms);
+	r->ain0 = T_IDLE;
+	run(r, 100u);
+	r->fn = false;
+	run(r, 160u);
+}
+
 static void case_target_walk_in_a_loop(void)
 {
 	rig_t r;
-	uint8_t idx0;
+	uint8_t idx0, latch0;
 
-	CASE("a loop latched and the overlay open: FUNCTION + rocker walks the FX "
-	     "target, FUNCTION + Volume still resizes the loop");
+	CASE("a loop latched and the overlay open: FUNCTION + a held Track names the FX "
+	     "target, FUNCTION + Volume still resizes the loop, FUNCTION + rocker is the "
+	     "tape's");
 	rig_init(&r);
 	latch_loop(&r);
 	fx_chord(&r);
-	r.ain0 = T_1;                   /* an effect held throughout */
-	run(&r, 120u);
+	latch_gesture(&r, ST_FX_FILTER);        /* an effect running throughout */
 	r.watch = ST_FX_BIT(ST_FX_FILTER);
 	r.watch_dropouts = 0;
 	idx0 = r.ctl.loop.length_index;
+	latch0 = r.fxo.latch_mask;
+
+	target_gesture(&r, 2u, 700u);
+	CHECK(r.target_changes == 1 && r.fxo.target_stem == 2u,
+	      "FUNCTION + Track 3 held 700 ms: the target is stem 3 (changes=%d target=%u)",
+	      r.target_changes, (unsigned)r.fxo.target_stem);
+	CHECK(r.fxo.latch_mask == latch0 && r.reversed == 0u && r.reverse_toggles == 0,
+	      "and it latched nothing and reversed nothing (latch 0x%x, reversed 0x%x)",
+	      r.fxo.latch_mask, r.reversed);
+	target_gesture(&r, 2u, 700u);
+	CHECK(r.target_changes == 1, "the same stem again changes nothing (changes=%d)",
+	      r.target_changes);
+	target_gesture(&r, 0u, 900u);
+	CHECK(r.target_changes == 2 && r.fxo.target_stem == 0u,
+	      "FUNCTION + Track 1 held: back to stem 1 (target=%u)",
+	      (unsigned)r.fxo.target_stem);
+	CHECK(r.fxo.latch_mask == latch0,
+	      "still no latch from a hold -- Track 1 is the filter's own button (0x%x)",
+	      r.fxo.latch_mask);
+
+	/* a press that is NOT held is still what it always was */
+	target_gesture(&r, 2u, 300u);
+	CHECK(r.target_changes == 2 && (r.fxo.latch_mask ^ latch0) == ST_FX_BIT(2u),
+	      "FUNCTION + Track 3 for 300 ms is a latch, not a target (changes=%d latch "
+	      "0x%x)", r.target_changes, r.fxo.latch_mask);
+	latch_gesture(&r, 2u);
+	CHECK(r.fxo.latch_mask == latch0, "and a tap unlatches it again");
+	reverse_gesture(&r, 3u);
+	CHECK(r.reversed == 0x8u && r.target_changes == 2,
+	      "two taps are still a reverse, and move no target (0x%x)", r.reversed);
+	reverse_gesture(&r, 3u);
 
 	r.fn = true;
 	run(&r, 100u);
-	rocker_click(&r, A_RUP);
-	rocker_click(&r, A_RUP);
-	CHECK(r.target_changes == 2 && r.fxo.target_stem == 2u,
-	      "two rocker-up clicks under FUNCTION: target stem 1 -> 3 (changes=%d "
-	      "target=%u)", r.target_changes, (unsigned)r.fxo.target_stem);
-	rocker_click(&r, A_RDOWN);
-	CHECK(r.target_changes == 3 && r.fxo.target_stem == 1u,
-	      "one rocker-down: back to stem 2 (target=%u)", (unsigned)r.fxo.target_stem);
 	vol_tap(&r, A_VDOWN, 100u);
 	CHECK(r.resizes == 1 && r.ctl.loop.length_index + 1u == idx0,
-	      "FUNCTION + Vol- in the same hold: the loop halves, once (resizes=%d)",
-	      r.resizes);
-	CHECK(r.target_changes == 3, "and the target does not move with it");
+	      "FUNCTION + Vol- : the loop halves, once (resizes=%d)", r.resizes);
+	CHECK(r.target_changes == 2, "and the target does not move with it");
 
-	/* FUNCTION let go while the rocker is still down */
-	r.ain1 = A_RUP;
+	/* FUNCTION + rocker, in the same hold: a hand on the tape. FUNCTION is
+	 * then let go while the rocker is still down. */
+	rocker_click(&r, A_RUP);
+	rocker_click(&r, A_RUP);
+	CHECK(r.scr_engages == 1 && r.scr_turns == 0,
+	      "FUNCTION + rocker: ONE scratch session, two pushes the same way "
+	      "(engages=%d turns=%d)", r.scr_engages, r.scr_turns);
+	r.ain1 = A_RDOWN;
 	run(&r, 100u);
+	CHECK(r.scr_turns == 1, "the other way is a turn (turns=%d)", r.scr_turns);
 	r.fn = false;
 	run(&r, 400u);
 	r.ain1 = A_IDLE;
 	run(&r, 200u);
-	CHECK(r.target_changes == 4, "a fourth walk (changes=%d)", r.target_changes);
+	CHECK(r.scr_releases == 1 && !r.so.session && !r.so.rocker_consumed,
+	      "FUNCTION released: the session is over (releases=%d)", r.scr_releases);
+	CHECK(r.target_changes == 2, "the rocker under FUNCTION moved no target (changes=%d)",
+	      r.target_changes);
 	CHECK(r.pitch_up == 0 && r.pitch_down == 0,
-	      "no rocker press used for the target became a pitch step, even with "
-	      "FUNCTION released first (up=%d down=%d)", r.pitch_up, r.pitch_down);
+	      "no rocker press under FUNCTION became a pitch step, even with FUNCTION "
+	      "released first (up=%d down=%d)", r.pitch_up, r.pitch_down);
 	CHECK(r.legacy_chops == 0 && r.legacy_tap_tempo == 0,
 	      "nor a loop chop or tap-tempo tap in the FUNCTION branch (chop=%d tap=%d)",
 	      r.legacy_chops, r.legacy_tap_tempo);
 	CHECK(r.master_events == 0 && r.macro_steps[ST_FX_FILTER] == 0,
-	      "nor master volume, nor the held effect's parameter");
+	      "nor master volume, nor an effect's parameter");
 	CHECK(r.watch_dropouts == 0 && loop_latched(&r),
-	      "the held effect and the loop are both still there");
+	      "the latched effect and the loop are both still there");
+	rocker_click(&r, A_RUP);
+	CHECK(r.pitch_up == 1, "and the bare rocker, afterwards, is pitch (up=%d)", r.pitch_up);
 
-	/* GLOBAL scope has no target: the rocker under FUNCTION is not taken */
+	/* GLOBAL scope has no target */
 	rig_init(&r);
 	r.fn = true;
 	run(&r, 100u);
 	fx_chord(&r);
 	r.fn = false;
 	run(&r, 200u);
+	target_gesture(&r, 2u, 700u);
 	rocker_click(&r, A_RUP);
 	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.pitch_up == 1 && r.target_changes == 0,
-	      "GLOBAL scope: the bare rocker is still pitch (up=%d)", r.pitch_up);
+	      "GLOBAL scope: a held FUNCTION + Track names nothing, the bare rocker is "
+	      "still pitch (up=%d changes=%d)", r.pitch_up, r.target_changes);
+
+	/* overlay shut: a long FUNCTION + Track press is what it was before st72 */
+	rig_init(&r);
+	target_gesture(&r, 1u, 700u);
+	CHECK(r.target_changes == 0 && r.fxo.latch_mask == 0u,
+	      "overlay shut: a held FUNCTION + Track is not a target and not a latch");
+	r.fn = true;
+	run(&r, 80u);
+	r.ain0 = T_BTN[1];
+	run(&r, 700u);
+	r.ain0 = T_IDLE;
+	run(&r, 100u);
+	trk_tap(&r, 1u);
+	r.fn = false;
+	run(&r, 160u);
+	CHECK(r.reversed == 0x2u,
+	      "overlay shut: a long press then a tap is still the reverse it always was "
+	      "(0x%x)", r.reversed);
 }
 
 static void case_overlay_entry_and_exit_touch_nothing(void)
@@ -1557,13 +1651,27 @@ static void case_every_combination(void)
 		CHECK(r.reversed == 0x1u, "combo %u: reverse engages with the overlay open",
 		      combo);
 		ev = r.target_changes;
-		r.fn = true;
-		run(&r, 100u);
-		rocker_click(&r, A_RUP);
-		r.fn = false;
-		run(&r, 160u);
-		CHECK(r.target_changes == ev + 1, "combo %u: FUNCTION + rocker walks the target",
-		      combo);
+		target_gesture(&r, 2u, 700u);
+		CHECK(r.target_changes == ev + 1 && r.fxo.target_stem == 2u,
+		      "combo %u: FUNCTION + a held Track names the FX target", combo);
+		{
+			const int e0 = r.scr_engages, p0 = r.pitch_up + r.pitch_down;
+			const int c0 = r.legacy_chops, t0 = r.legacy_tap_tempo;
+
+			ev = r.target_changes;
+			r.fn = true;
+			run(&r, 100u);
+			rocker_click(&r, A_RUP);
+			r.fn = false;
+			run(&r, 160u);
+			CHECK(r.scr_engages == e0 + 1 && r.scr_releases == r.scr_engages,
+			      "combo %u: FUNCTION + rocker is a hand on the tape, and lets go "
+			      "(engages %d releases %d)", combo, r.scr_engages, r.scr_releases);
+			CHECK(r.target_changes == ev && r.pitch_up + r.pitch_down == p0 &&
+			      r.legacy_chops == c0 && r.legacy_tap_tempo == t0,
+			      "combo %u: and is nothing else -- no target, pitch, chop or tap "
+			      "tempo", combo);
+		}
 		ev = r.pitch_up;
 		rocker_click(&r, A_RUP);
 		CHECK(r.pitch_up == ev + 1, "combo %u: the bare rocker is still pitch", combo);

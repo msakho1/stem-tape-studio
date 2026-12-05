@@ -150,6 +150,7 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 		 * alone is enough. */
 		if (down_edges != 0u) {
 			c->rev_fn_held = in->function_down;
+			c->fn_trk_down_ms = in->now_ms;
 		} else if (trk != 0u && !in->function_down) {
 			c->rev_fn_held = false;
 		}
@@ -177,6 +178,19 @@ void st_ctl_service(st_ctl_t *c, const st_ctl_in_t *in, st_ctl_out_t *out)
 				while (((up_edges >> k) & 1u) == 0u) {
 					k++;
 				}
+				if (in->fn_tap_resolves_on_release &&
+				    (uint32_t)(in->now_ms - c->fn_trk_down_ms) >=
+				    ST_CTL_FN_HOLD_MS) {
+					/* st72: A HOLD, NOT A TAP -- FX mode only.
+					 * It names this stem as the FX target and
+					 * is nothing else: no latch, and not the
+					 * first or second half of a reverse. A
+					 * first tap already pending from an
+					 * EARLIER press is left exactly as it is;
+					 * it resolves on its own clock. */
+					out->fn_hold       = true;
+					out->fn_hold_track = k;
+				} else
 				if (c->rev_tap_trk == (int8_t)k &&
 				    (in->now_ms - c->rev_tap_ms) <= ST_CTL_REVERSE_DBLTAP_MS) {
 					/* THE SECOND TAP. Toggle, and clear the

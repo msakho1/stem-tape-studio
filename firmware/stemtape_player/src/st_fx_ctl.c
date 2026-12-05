@@ -178,10 +178,22 @@ static void chord_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out
 }
 
 /*
- * TARGET WALKING, STEM scope only. FUNCTION + the pitch rocker, always; and
- * FUNCTION + one Volume while no loop is running (fired once the chord window
- * has ruled out a two-volume chord, so it can never be confused with overlay
- * entry). One deliberate press = exactly one stem; there is no repeat.
+ * THE TARGET, STEM scope only. Two routes:
+ *
+ *   FUNCTION + a Track HELD (st72)   that stem, directly. Decided by the
+ *                                    dispatcher (st_ctl.h, fn_hold), which
+ *                                    is the one detector that knows the
+ *                                    press was not a latch tap or half of a
+ *                                    reverse. Works whether or not a loop is
+ *                                    running.
+ *   FUNCTION + one Volume            the next / previous stem, while no loop
+ *                                    is running (fired once the chord window
+ *                                    has ruled out a two-volume chord, so it
+ *                                    can never be confused with overlay
+ *                                    entry). One press = one stem.
+ *
+ * st70's third route, FUNCTION + rocker, is gone: that gesture is the hand
+ * on the tape now, and it means that everywhere.
  */
 static void target_walk(st_fx_ctl_t *s, st_fx_out_t *out, bool up)
 {
@@ -196,36 +208,22 @@ static void target_walk(st_fx_ctl_t *s, st_fx_out_t *out, bool up)
 
 static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *out)
 {
-	const bool ru = in->rocker_up_down, rd = in->rocker_down_down;
 	const bool here = s->open && s->scope == ST_FX_SCOPE_STEM && in->function_down;
 
-	/* st70: FUNCTION + ROCKER WALKS THE TARGET, loop or no loop.
-	 *
-	 * FUNCTION + Volume is the only gesture that resizes a latched loop,
-	 * so while a loop is running it cannot also be the target walk (st69
-	 * gave it to the loop, and with that the target could not be moved at
-	 * all during a loop). The rocker is on the same rail, two bands away,
-	 * and FUNCTION + rocker meant nothing while a stem song is selected --
-	 * main.c's FUNCTION branch runs instead of the pitch code. So it
-	 * becomes the route that is always there; FUNCTION + Volume keeps
-	 * walking the target whenever no loop is running, exactly as before.
-	 *
-	 * One press, one stem. The press is held as the overlay's until the
-	 * rocker is released, so letting FUNCTION go first cannot turn the
-	 * rest of it into a pitch step. */
-	if (!ru && !rd) {
-		s->rocker_hold = false;
+	/* st72: A HELD FUNCTION + TRACK NAMES THE TARGET. Not gated on
+	 * FUNCTION still being down: the verdict arrives the pass after the
+	 * button came up, and the player may have let go of both together. */
+	if (s->open && s->scope == ST_FX_SCOPE_STEM && (in->fn_hold_mask & 0xFu) != 0u) {
+		uint8_t k = 0u;
+
+		while (((in->fn_hold_mask >> k) & 1u) == 0u) {
+			k++;
+		}
+		if (s->target_stem != k) {
+			s->target_stem = k;
+			out->target_changed = true;
+		}
 	}
-	if (here && ((ru && !s->prev_rocker_up) || (rd && !s->prev_rocker_down))) {
-		target_walk(s, out, ru);
-		s->rocker_hold = true;
-	}
-	if (s->rocker_hold) {
-		out->rocker_consumed = true;
-		out->function_consumed = in->function_down;
-	}
-	s->prev_rocker_up = ru;
-	s->prev_rocker_down = rd;
 
 	if (!here) {
 		return;
@@ -239,8 +237,8 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 	 * wins, for the reason st68 gave Volume to the loop in the first place
 	 * (st_vol_route.h): its modifier is held, so the press is its.
 	 * Returning before the fire flags are touched is what hands the tap on
-	 * to st_vol_route_loop_tap(). The target is then walked with the
-	 * rocker, above. */
+	 * to st_vol_route_loop_tap(). The target is then named with a held
+	 * FUNCTION + Track, above. */
 	if (in->loop_owns_volume) {
 		return;
 	}

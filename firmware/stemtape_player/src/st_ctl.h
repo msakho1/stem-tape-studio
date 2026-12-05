@@ -76,6 +76,15 @@
  */
 #define ST_CTL_REVERSE_DBLTAP_MS 450u
 
+/*
+ * st72: IN FX MODE, a FUNCTION-held Track press that lasts this long is a
+ * HOLD, not a tap: it names that stem as the FX target (fn_hold) and is
+ * neither a latch nor half of a reverse. Longer than the double-tap window
+ * on purpose, so no press can be both -- two taps that make a reverse are
+ * each over inside 450 ms of the other, and this is not over for 600.
+ */
+#define ST_CTL_FN_HOLD_MS 600u
+
 /* Why a PLAY hold did not produce a loop. Reported so the firmware can say
  * so over CDC instead of silently doing nothing. */
 typedef enum {
@@ -189,6 +198,23 @@ typedef struct {
 	bool     fn_tap;
 	uint8_t  fn_tap_track;     /* 0..3, meaningful only when fn_tap */
 
+	/* ---- st72: FUNCTION + ONE Track HELD, as a one-shot ---------------
+	 * Reported on the release of a FUNCTION-held press of track
+	 * `fn_hold_track` that lasted ST_CTL_FN_HOLD_MS or more, and only in FX
+	 * mode (fn_tap_resolves_on_release). The same detector again, and a
+	 * third outcome the other two exclude: such a press is not a tap, so
+	 * it is never a latch and never half of a reverse. The FX overlay
+	 * makes that stem its target.
+	 *
+	 * WHY IT EXISTS. The target used to be walked with FUNCTION + rocker
+	 * (st70) -- the one route that still worked while a loop owned
+	 * FUNCTION + Volume. FUNCTION + rocker is now the hand on the tape
+	 * (st_scratch.h), in FX mode exactly as outside it, and the target
+	 * needed a route that a loop does not own and that takes nothing away
+	 * from the rocker, from Volume or from a tap. */
+	bool     fn_hold;
+	uint8_t  fn_hold_track;    /* 0..3, meaningful only when fn_hold */
+
 	/* ---- what main.c must NOT also act on ----------------------------- */
 	bool     function_consumed;/* this FUNCTION press belongs to the loop */
 	bool     vol_consumed;     /* this VOLUME press belongs to the loop   */
@@ -253,6 +279,7 @@ typedef struct {
 	int8_t   rev_tap_trk;      /* -1 = no first tap pending */
 	uint32_t rev_tap_ms;
 	bool     rev_fn_held;
+	uint32_t fn_trk_down_ms;   /* st72: when the Track press now down began */
 	uint8_t  fn_trk;           /* st70: Track bits pressed under FUNCTION -- never a solo */
 
 	bool     seeded;

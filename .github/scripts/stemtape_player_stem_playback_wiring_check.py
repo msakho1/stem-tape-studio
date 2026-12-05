@@ -437,7 +437,10 @@ REQUIRED_SUBSTRINGS = {
         # st67: both clamps are st_xport_bounds()'s, which this must call with
         # the window.
         "st_xport_bounds(g_stem_stream, s_stem_transport, resident,",
-        "needed, lp_on, lp_lo, lp_end, fis, dirs, run_k);",
+        # st72: ...and in the direction the TRANSPORT is travelling (`xdir`),
+        # with the hand's edge clamp (`scr_on`, `&at_edge`).
+        "needed, lp_on, lp_lo, lp_end, xdir, scr_on,",
+        "&at_edge, fis, dirs, run_k);",
         "trk[s].vol_q8",
         "trk[s].muted",
         "trk[s].solo",
@@ -1487,13 +1490,36 @@ def main() -> int:
     blk_code = code_only(fast_body)
 
     # J-1. Every transport decision is made by the shared module, in order.
-    order = ["st_xport_wrap_abandon", "st_xport_converge", "st_xport_loop_end",
+    # st72: the hand's velocity is decided FIRST (st_scr_xport_block), the
+    # cursors are turned and a stale wrap dropped BEFORE the run loop
+    # (st_xport_turn, st_xport_wrap_turned), and storage is asked through
+    # st_xport_want_dir(). Each name is searched for AFTER the one before
+    # it, because st_xport_loop_end() is now also called once above the
+    # loop, as an argument of the turn.
+    order = ["st_xport_wrap_abandon", "st_scr_xport_block", "st_xport_turn",
+             "st_xport_wrap_turned", "st_xport_converge", "st_xport_loop_end",
              "st_xport_wrap_arm",
              "st_xport_wrap_due", "st_xport_wrap_jump", "st_xport_adopt",
-             "st_xport_settle", "st_xport_want", "st_xport_policy",
+             "st_xport_settle", "st_xport_want_dir", "st_xport_want",
+             "st_xport_policy",
              "st_xport_bounds", "st_xport_arm_clamp", "stem_render_run",
              "st_xport_commit", "st_xport_backstop"]
-    pos = [blk_code.find(name + "(") for name in order]
+    pos = []
+    _at = 0
+    for name in order:
+        _q = blk_code.find(name + "(", _at)
+        pos.append(_q)
+        if _q >= 0:
+            _at = _q + 1
+    # ...and none of the per-run calls may ALSO appear above the run loop.
+    _loop_at = blk_code.find("while (f < BLK_FRAMES)")
+    _early = [n for n in ("st_xport_converge", "st_xport_wrap_arm", "st_xport_wrap_due",
+                          "st_xport_adopt", "st_xport_settle", "st_xport_want",
+                          "st_xport_policy", "st_xport_bounds", "st_xport_commit",
+                          "st_xport_backstop")
+              if 0 <= blk_code.find(n + "(") < _loop_at]
+    if _loop_at < 0 or _early:
+        pos = [-2] + pos[1:] if pos else [-2]
     if all(p >= 0 for p in pos) and pos == sorted(pos):
         report.append("- present: `stem_audio_block()` makes every transport "
                        "decision through `st_transport.h`, in the order the host "
@@ -1571,8 +1597,8 @@ def main() -> int:
         pass_code = strip_c_comments(open(pass_path, errors="ignore").read())
     except OSError:
         pass_code = ""
-    vr_order = ["st_vol_route_overlay_in(", "st_fx_ctl_service(", "st_vol_route_loop_tap(",
-                "st_ctl_service("]
+    vr_order = ["st_vol_route_overlay_in(", "st_scr_ctl_service(", "st_fx_ctl_service(",
+                "st_vol_route_loop_tap(", "st_ctl_service("]
     vr_pos = [pass_code.find(n) for n in vr_order]
     n_route = len(re.findall(r"\bst_ctl_pass_route\(&stem_pass, &pi\)", main_code))
     p_route = main_code.find("st_ctl_pass_route(")
@@ -1673,9 +1699,12 @@ def main() -> int:
             re.search(r"ci\.track_consumed_mask\s*=\s*p->fxo->track_consumed", pass_code),
         "a FUNCTION tap resolves on release while the overlay is open (st70)":
             re.search(r"ci\.fn_tap_resolves_on_release\s*=\s*p->fxo->fx_open", pass_code),
-        "the rocker reaches the overlay, and a press it took is consumed (st70)":
-            re.search(r"fi\.rocker_up_down\s*=\s*\(st_vdeb\s*==\s*VOL_TEMPO_UP\)", pass_code) and
-            re.search(r"p->fxo->rocker_consumed", pass_code),
+        "the overlay no longer reads the rocker at all (st72: FUNCTION + rocker is "
+        "the tape's)":
+            "rocker_up_down" not in pass_code and "fxo->rocker_consumed" not in pass_code,
+        "the dispatcher's FUNCTION-hold verdict reaches the overlay as its target (st72)":
+            re.search(r"fi\.fn_hold_mask\s*=\s*fn_hold", pass_code) and
+            re.search(r"fn_hold\s*=\s*p->co->fn_hold", pass_code),
         "a FUNCTION press the overlay used is spent in main()'s FUNCTION branch (st70)":
             re.search(r"if\s*\(g_stem_fx_out\.function_consumed\)\s*\{\s*combo_seen\s*=\s*1;",
                       main_code) and
@@ -1688,10 +1717,11 @@ def main() -> int:
             re.search(r"s_fx_macro\[fxe\]\s*=\s*g_stem_fx_out\.macro\[fxe\]", main_code),
         "the overlay is reset at boot (its parameters are not all-zero)":
             "st_fx_ctl_reset(&g_stem_fx_ctl)" in main_code,
-        "main() hands the pass its own six instances":
+        "main() hands the pass its own eight instances":
             all(n in main_code for n in (".fx_ladder = &fx_track_ladder", ".vol       = &s_vol_route",
                                          ".fx        = &g_stem_fx_ctl", ".fxo       = &g_stem_fx_out",
-                                         ".ctl       = &g_stem_ctl", ".co        = &g_stem_ctl_out")),
+                                         ".ctl       = &g_stem_ctl", ".co        = &g_stem_ctl_out",
+                                         ".scr       = &g_stem_scr", ".so        = &g_stem_scr_out")),
     }
     k1_order = (0 <= pass_code.find("fi.loop_owns_volume") < pass_code.find("st_fx_ctl_service(")
                 < pass_code.find("st_ctl_service(") and
@@ -1699,8 +1729,8 @@ def main() -> int:
                 < main_code.find("stem_ctl_apply()"))
     if all(k1.values()) and k1_order:
         report.append("- present: the control pass feeds the overlay its own Track "
-                       "ladder, `track_hidden`, `loop_owns_volume`, the rocker and the "
-                       "dispatcher's FUNCTION-tap verdict; hands the dispatcher the "
+                       "ladder, `track_hidden`, `loop_owns_volume` and the dispatcher's "
+                       "FUNCTION-tap and FUNCTION-hold verdicts; hands the dispatcher the "
                        "overlay's claim as a mask; `main()` resets the overlay at boot "
                        "and publishes the four parameters")
     else:
@@ -1709,6 +1739,124 @@ def main() -> int:
             why.append("the inputs are not set before st_fx_ctl_service(), or the "
                        "parameters are not published after the pass")
         report.append("- **MISSING/BAD**: FX control wiring: " + "; ".join(why))
+        fail = True
+
+    # ------------------------------------------------------------------
+    # L (st72). MASTER SCRATCH IS WIRED THE WAY THE GATES RUN IT -- and the
+    #           way docs/postmortems/2026-09-scratch-series.md says it must be.
+    #
+    # tests/test_scratch_gate.c runs st_scratch.h, st_ctl_pass.h and
+    # st_transport.h unchanged, on test_transport_gate.c's transcription of
+    # stem_audio_block(). What it cannot see is main.c itself: whether the
+    # gesture is published, whether the audio thread is given the real
+    # ceiling, whether a session can reach the power hold or add an ADC
+    # conversion. This section is that half.
+    report.append("")
+    report.append("## L. Master scratch (st_scratch.h, st72)")
+    report.append("")
+    full_all = open(main_c_path, errors="ignore").read()
+    full_src = strip_c_comments(full_all)
+    pwr_body = code_only(substrings_in_function(lines, func_of_line, "power_hold_service"))
+    looper_code = code_only(substrings_in_function(lines, func_of_line, "looper_audio_block"))
+    eos_code = code_only(substrings_in_function(lines, func_of_line, "stem_streams_end_of_song"))
+    p_pwr = main_code.find("power_hold_service(")
+    p_pass = main_code.find("st_ctl_pass_route(")
+    p_pub = main_code.find("st_scr_cmd(&g_stem_scr_out)")
+    p_apply = main_code.find("stem_ctl_apply()")
+    m_scr = re.search(r"if\s*\(g_stem_scr_out\.session\)\s*\{", main_code)
+    scr_blk = ""
+    if m_scr:
+        # the block's own text: up to its `continue;`
+        _end = main_code.find("continue;", m_scr.end())
+        scr_blk = main_code[m_scr.end():_end + 9] if _end >= 0 else ""
+    p_fnb = main_code.find("!g_stem_ctl_out.function_consumed")
+    p_fnplay = main_code.find("st_fnplay_press(")
+    p_bank = main_code.find("decode_tracks(fraw)")
+    n_adc = len(re.findall(r"\bladder_read\(&adc_ladder", strip_c_comments(full_all)))
+    pass_scr = (0 <= pass_code.find("st_vol_route_overlay_in(")
+                < pass_code.find("st_scr_ctl_service(p->scr, &si, p->so)")
+                < pass_code.find("st_fx_ctl_service("))
+    L = {
+        "the control pass services the gesture between the debounce and the overlay, "
+        "from the pass's own two readings of the rail and the FUNCTION pin":
+            pass_scr and
+            re.search(r"si\.vraw\s*=\s*st_vraw", pass_code) and
+            re.search(r"si\.vdeb\s*=\s*st_vdeb", pass_code) and
+            re.search(r"si\.function_down\s*=\s*in->function_down", pass_code) and
+            re.search(r"si\.playing\s*=\s*in->playing", pass_code),
+        "a rocker reading the tape took is withheld from pitch and the chop surface "
+        "-- and ONLY a rocker reading (FUNCTION + Volume is the loop's and the "
+        "overlay's)":
+            re.search(r"if\s*\(p->so->rocker_consumed\s*&&\s*\(st_vraw\s*==\s*VOL_TEMPO_UP\s*"
+                      r"\|\|\s*st_vraw\s*==\s*VOL_TEMPO_DOWN\)\)\s*\{\s*st_vraw\s*=\s*VOL_NONE;",
+                      pass_code),
+        "main() publishes the gesture as one word, after the pass and before anything "
+        "applies it":
+            0 <= p_pass < p_pub < p_apply and
+            re.search(r"atomic_set\(&g_stem_scr_cmd,\s*w\)", main_code),
+        "THE POWER HOLD RUNS ABOVE THE PASS AND TAKES NOTHING FROM IT: "
+        "power_hold_service() is called before st_ctl_pass_route(), its arguments "
+        "and its body name no scratch state (postmortem 2.1, P1/P2)":
+            0 <= p_pwr < p_pass and
+            "scr" not in main_code[p_pwr:main_code.find(";", p_pwr)] and
+            "scr" not in pwr_body and "g_stem_ctl_out" not in pwr_body,
+        "a session spends the FUNCTION press in main()'s FUNCTION branch -- above "
+        "FUNCTION + PLAY, the bank jump and the chop surface -- and that block reads "
+        "no ladder, sleeps 8 ms and leaves by `continue`":
+            m_scr is not None and
+            0 <= p_fnb < m_scr.start() < p_fnplay < p_bank and
+            "combo_seen = 1;" in scr_blk and "k_msleep(8);" in scr_blk and
+            "ladder_read(" not in scr_blk and "adc_read" not in scr_blk and
+            "power_off" not in scr_blk and "press_start" not in scr_blk,
+        "NO ADC CONVERSION WAS ADDED: main.c still has exactly 10 ladder_read() call "
+        "sites, the st71 count (postmortem 2.3, S1)":
+            n_adc == 10,
+        "the audio thread takes the hand's velocity once per block, with the song's "
+        "own rate as the scratch speed and the PITCH CEILING as the limit":
+            re.search(r"st_scr_xport_block\(&s_scr,\s*\(uint32_t\)atomic_get\(&g_stem_scr_cmd\),"
+                      r"\s*pitch_q16,\s*st_pitch_ceiling_q16\(\),\s*normal_q16\)", blk_code),
+        "the block's rate is the velocity's magnitude and its direction the "
+        "velocity's sign; at rest the direction is left where it was":
+            re.search(r"rate_q16\s*=\s*\(uint32_t\)\(\(v\s*<\s*0\)\s*\?\s*-v\s*:\s*v\)", blk_code) and
+            re.search(r"xdir\s*=\s*\(v\s*<\s*0\)\s*\?\s*-1\s*:\s*\(v\s*>\s*0\)\s*\?\s*1\s*:\s*"
+                      r"\(int\)s_stem_xdir", blk_code),
+        "the cursors are turned exactly when the direction changes, and nowhere else "
+        "in the block":
+            re.search(r"if\s*\(xdir\s*!=\s*\(int\)s_stem_xdir\)\s*\{", blk_code) and
+            len(re.findall(r"\bst_xport_turn\(", blk_code)) == 1 and
+            re.search(r"s_stem_xdir\s*=\s*\(int8_t\)xdir\s*;", blk_code),
+        "NO STEM IS MARKED REVERSE TO MAKE THE TAPE GO BACKWARDS: "
+        "st_stream_set_reverse() is still called only by the reverse toggle (twice), "
+        "and the block still seeks in one place (postmortem 2.6, T3)":
+            len(re.findall(r"\bst_stream_set_reverse\(", blk_code)) == 2 and
+            len(re.findall(r"\bst_stream_seek\(", blk_code)) == 1,
+        "a run held at a song edge is rendered at rate 0, and a tape at rest fills "
+        "the block without dividing by the rate":
+            re.search(r"run_rate\s*=\s*at_edge\s*\?\s*0u\s*:\s*rate_q16", blk_code) and
+            re.search(r"out_n\s*=\s*\(run_rate\s*==\s*0u\)\s*\?\s*\(BLK_FRAMES\s*-\s*f\)\s*:\s*"
+                      r"st_rs_out_frames\(run,\s*frac_max,\s*run_rate\)", blk_code),
+        "the FX rack is still prepared from the PITCH, not from the hand's velocity "
+        "-- it is told nothing about the scratch":
+            re.search(r"st_fx_prepare\(&g_stem_fx,\s*g_stem_beat_timing\.frames_per_beat,\s*"
+                      r"pitch_q16,", blk_code) and
+            "scr" not in "".join(re.findall(r"st_fx_[a-z_]+\([^;]*;", blk_code)),
+        "the hand is taken off the tape wherever the transport stops existing: the "
+        "reel at rest (before the heads are stopped), a song reload, and the end of "
+        "the song":
+            0 <= looper_code.find("stem_scratch_abort();") and
+            len(re.findall(r"\bstem_scratch_abort\(\)", looper_code)) >= 2 and
+            looper_code.rfind("stem_scratch_abort();") < looper_code.rfind("stem_streams_stop();") and
+            "stem_scratch_abort();" in eos_code,
+        "the lights are told what the TAPE is doing, from the audio thread's word":
+            re.search(r"in\.scr_on\s*=\s*\(sp\s*&\s*ST_SCR_PUB_ON\)", full_src) and
+            re.search(r"atomic_set\(&g_stem_scr_pub,\s*\(atomic_val_t\)pub\)", blk_code),
+    }
+    if all(L.values()):
+        report.append("- present: " + "; ".join(L.keys()))
+    else:
+        for name, ok in L.items():
+            if not ok:
+                report.append("- **MISSING/BAD**: master scratch wiring: " + name)
         fail = True
 
     # K-4 (st70). THE LIGHTS ARE DRAWN FROM THE RACK AND FROM THE HEADS.

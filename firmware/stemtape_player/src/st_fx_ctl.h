@@ -133,12 +133,16 @@ typedef struct {
 	 * the first half of FUNCTION + double-tap, which is reverse -- and only
 	 * one detector can know which (st_ctl.h, fn_tap). */
 	uint8_t  fn_tap_mask;
-	/* st70. The pitch rocker, debounced, from the same rail reading as the
-	 * Volume buttons. With FUNCTION held and the overlay open in STEM scope
-	 * it walks the FX target -- the route to target selection that is
-	 * still there while a loop owns FUNCTION + Volume. */
-	bool     rocker_up_down;
-	bool     rocker_down_down;
+	/* st72. THE DISPATCHER'S VERDICT ON A FUNCTION + TRACK HOLD: bit k set
+	 * on the one pass a FUNCTION-held press of Track (k+1) that lasted
+	 * ST_CTL_FN_HOLD_MS was released (st_ctl.h, fn_hold). In STEM scope
+	 * that stem becomes the FX target -- the route to target selection
+	 * that is still there while a loop owns FUNCTION + Volume.
+	 *
+	 * It replaces st70's FUNCTION + rocker walk: FUNCTION + rocker is the
+	 * hand on the tape now (st_scratch.h), and the overlay no longer reads
+	 * the rocker at all. */
+	uint8_t  fn_hold_mask;
 	uint32_t now_ms;
 } st_fx_in_t;
 
@@ -165,10 +169,6 @@ typedef struct {
 	uint8_t       track_consumed;   /* bit k = Track (k+1) claimed: it must
 					 * not solo. (It is still visible to the
 					 * dispatcher's FUNCTION gestures.) */
-	/* st70. The rocker press belongs to the overlay (a target walk) and
-	 * must not also be a pitch step, for as long as it stays down. */
-	bool          rocker_consumed;
-
 	/* Ordinary volume actions the overlay has decided NOT to claim. Each is
 	 * true for exactly one pass, on the frame the chord window ruled the
 	 * chord out. main.c dispatches the normal volume step on these. */
@@ -220,9 +220,6 @@ typedef struct {
 	uint8_t       prev_track;      /* the EFFECTIVE mask: held through PLAY */
 	uint8_t       fn_press;        /* presses that began under FUNCTION: not
 					* momentary effects (st70) */
-	bool          prev_rocker_up;
-	bool          prev_rocker_down;
-	bool          rocker_hold;     /* this rocker press is a target walk */
 
 	/* st69: parameters */
 	uint8_t       macro[ST_FX_COUNT];
