@@ -208,7 +208,7 @@ defect you reported for one you would report next. **[hardware]** whether
 | In memory per stem | the batch under the head + **one** neighbour: ≤ 3060 frames |
 | Why not both neighbours | 6 ring slots, direct-mapped; batches k−1 and k+1 land on the same slots |
 | One batch, four stems | 4 × 3.66 ms = **14.6 ms** (2.74 blocks) at the measured read cost |
-| More ring | not available: 49,152 B today, RAM floor 32,768 B free, 37,4xx B free |
+| More ring | not available: 49,152 B today, RAM floor 32,768 B free, 37,410 B free |
 
 ### What that means for a stroke
 
@@ -573,16 +573,23 @@ requires every forward press from playback to open above 1.5×; the slowest of
 
 ## 10. Performance and safety
 
+Measured on the linked image by CI:
+
 | | st72 | st73 | |
 |---|---|---|---|
-| Binary | 133,444 B | see §11 | |
-| RAM used / free | 224,606 / 37,538 | see §11 | floor 32,768 |
-| `stem_audio_block` frame | 380 B | see §11 | stack 3072 B |
-| `stem_render_run` frame | 228 B | see §11 | |
+| Binary | 133,444 B | **135,836 B** | +2,392 |
+| RAM used | 224,606 B | **224,734 B** | +128 |
+| RAM free | 37,538 B | **37,410 B** | floor 32,768 — **4,642 B clear** |
+| `stem_audio_block` frame | 380 B | **380 B** | unchanged; stack 3072 B |
+| `stem_render_run` frame | 228 B | **228 B** | unchanged |
+| `st_fx_process_block` frame | 100 B | **100 B** | unchanged |
+| FX, all four (cycles/frame of 1333) | 242.2 | **242.2** | unchanged |
+| FX, worst single block | 541.8 | **541.8** | unchanged |
+| `st_fx_visual`, worst, per frame | — | **1.72** | budget 3 |
 
-New static RAM is about 100 bytes: the governor's three words, the
-per-direction counters, the acknowledgement's three words. No buffer.
-**[source]**
+The 128 bytes of new static RAM are the governor's three words, the
+per-direction counters and the acknowledgement's three words. No buffer.
+The audio thread's stack frames did not grow.
 
 Per block, on the audio thread, **including ordinary playback with no hand
 on the tape**: the runway — at most 24 atomic loads and pin lookups — and
@@ -614,7 +621,32 @@ the streamer, and through the governor, the scrub's speed. Nothing else.
 
 ## 11. Build identity
 
-_Filled in from CI — see the commit that follows this one._
+| | |
+|---|---|
+| Build tag | `st73` (boot banner `STEMTAPE BUILD st73`) |
+| Commit | `7db38e39c3d2042787c49c1443ff8d94759320c7` |
+| Binary | 135,836 B |
+| SHA-256 | `06b281447cb930010ea3afc66c32aece2f7f1f3accb47c871f73d0749d78b2d3` |
+| RAM | 224,734 B used, 37,410 B free |
+| CI | run 47536851609 — four jobs green, 85 steps in the firmware job, first run |
+
+The commits, in order, each reviewable on its own:
+
+| Commit | |
+|---|---|
+| `24609fe` | docs: the st72 hardware result (61/64), recorded |
+| `a85746c` | the stroke, the governor, the per-direction diagnostic, and the scratch gate |
+| `96f1c66` | the lights: the acknowledgement and the effect lights |
+| `37b3e9f` | the mutations, the wiring check, the CI steps |
+| `7db38e3` | this document — **the st73 image is built from here** |
+
+CI runs on the branch tip. `a85746c` and `96f1c66` are not CI-green on their
+own: the wiring check and the workflow's case list that describe them arrive
+in `37b3e9f`. The firmware sources do not change after `37b3e9f`.
+
+CI's own gate output, for the record: scratch gate 19 cases / 4,157 checks;
+all 55 scratch, 30 LED and 29 FX-composition mutations compile and turn
+their gate red; the other eleven suites unchanged and red.
 
 ---
 
@@ -728,4 +760,4 @@ without them and that cost a cycle.
 | st70 | `0731bad` | control composition |
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
 | st72 | `ec50d57` | master scratch — partial hardware checkpoint, 61/64 |
-| st73 | see §11 | master scratch corrected — awaiting hardware |
+| st73 | `7db38e3` | master scratch corrected — awaiting hardware |

@@ -688,6 +688,7 @@ lines. `sep=0`, `eof=0`, `XPORT rep=0,0,0` are the structural results;
 | st70 | `0731bad` | control composition |
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
 | st72 | `ec50d57` | master scratch — **partial hardware checkpoint, 61/64** (§16) |
+| st73 | `7db38e3` | master scratch corrected — `stem-tape-scratch-st73.md` |
 
 ---
 
