@@ -56,6 +56,11 @@
 #else
 #define ST_LED_FX_MAX        150u
 #endif
+/* st73: ... and with NO loop chase on the row there is nothing to stay
+ * under, so an effect's light has the whole range. The device reported the
+ * effect lights as not reactive enough: 56..150 is under three to one, and
+ * an eye reads brightness by ratio. */
+#define ST_LED_FX_TRACK_MAX  255u
 /* An engaged effect whose signal is silent: on, visibly. (st70 used 36, and
  * on the device "engaged" was not told from "off".) */
 #define ST_LED_FX_FLOOR      56u
@@ -82,6 +87,24 @@
 #define ST_LED_FX_SIDE_FLOOR 72u
 /* A reversed stem between beats. */
 #define ST_LED_REVERSE       150u
+/*
+ * ---- the FX target acknowledgement (st73) ---------------------------------
+ * A FUNCTION + Track hold that commits an FX target is answered on THAT
+ * Track LED with two flashes at full brightness. The dark guard either side
+ * is what makes them two flashes whatever is underneath -- on the loop
+ * chase's own LED, which is already at full, the flashes would otherwise be
+ * the chase with one notch in it.
+ *
+ *     ms   0    40        110      170        240    280
+ *          |dark| FLASH    | dark   | FLASH    | dark |  then the layers
+ *
+ * Tuning constants. The whole thing is 280 ms and then it is gone.
+ */
+#define ST_LED_ACK_GUARD_MS  40u
+#define ST_LED_ACK_ON_MS     70u
+#define ST_LED_ACK_GAP_MS    60u
+#define ST_LED_ACK_TOTAL_MS  (2u * ST_LED_ACK_GUARD_MS + 2u * ST_LED_ACK_ON_MS + \
+			      ST_LED_ACK_GAP_MS)
 /* ---- the scratch layer (st72) -------------------------------------------- */
 /* The tape moving under the hand: the side LED(s) on the side it is going. */
 #define ST_LED_SCR_MOVE      255u
@@ -246,6 +269,16 @@ typedef struct {
 	bool    fx_param_show;    /* a parameter is being moved right now */
 	uint8_t fx_param_value;   /* 0..20 */
 
+	/* ---- THE TARGET ACKNOWLEDGEMENT (st73) ------------------------------
+	 * A FUNCTION + Track hold has just committed stem `fx_ack_stem` as the
+	 * FX target, `fx_ack_ms` milliseconds ago (main.c's clock; this module
+	 * still has none). Drawn on that Track LED over everything else for
+	 * ST_LED_ACK_TOTAL_MS, then not at all. main.c raises it once per
+	 * committed hold and never for a latch, a reverse or a target walk. */
+	bool     fx_ack_on;
+	uint8_t  fx_ack_stem;     /* 0..3 */
+	uint32_t fx_ack_ms;
+
 	/* ---- MASTER SCRATCH (st72) -----------------------------------------
 	 * A hand is on the tape (FUNCTION + rocker, st_scratch.h). What is
 	 * shown is what the AUDIO ENGINE says the tape is doing -- published
@@ -259,6 +292,18 @@ typedef struct {
 	 *     forward, scrub      . . # #
 	 *     backward            . # . .
 	 *     backward, scrub     # # . .
+	 *
+	 * st73: WITH AN EFFECT'S LIGHT ON S2 OR S3 (overlay shut, an effect
+	 * latched or ringing) the hand takes only the two OUTER LEDs and the
+	 * effects keep the middle two -- st72 replaced the whole row, so a
+	 * latched effect's light vanished for as long as the tape was being
+	 * scratched, which is exactly when it is most worth watching:
+	 *
+	 *     held still          r fx fx r    (r = ST_LED_SCR_REST)
+	 *     forward             . fx fx #
+	 *     forward, scrub      r fx fx #
+	 *     backward            # fx fx .
+	 *     backward, scrub     # fx fx r
 	 *
 	 * Static patterns: this layer owns no clock either. The TRACK row is
 	 * not touched -- the meters, the effects and the loop chase carry on,

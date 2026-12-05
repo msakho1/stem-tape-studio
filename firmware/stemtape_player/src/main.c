@@ -3059,6 +3059,16 @@ static uint8_t   s_fx_macro[ST_FX_COUNT] = {
 static st_fx_ctl_t g_stem_fx_ctl;
 static st_fx_out_t g_stem_fx_out;
 
+/* st73: THE FX TARGET ACKNOWLEDGEMENT (st_led_mvp.h, ST_LED_ACK_*). Set by
+ * the control pass on the one pass a FUNCTION + Track hold commits a target
+ * (st_fx_out_t.target_ack); read by led_service(), which turns the clock
+ * into an elapsed time and drops it when the 280 ms are up. Control thread
+ * only -- both ends are in the main loop -- so these are plain words. It
+ * costs no ADC read, no sleep and nothing on the audio thread. */
+static bool     s_fx_ack_live;
+static uint8_t  s_fx_ack_stem;
+static uint32_t s_fx_ack_ms0;
+
 /* st72: master scratch's gesture (st_scratch.h), control thread only, and
  * what the gesture did since boot ("STSCR", with the audio thread's half in
  * g_stem_scr_diag). */
@@ -9726,6 +9736,18 @@ static void led_service(void)
 	in.fx_target    = g_stem_fx_out.target_stem;
 	in.fx_momentary = g_stem_fx_out.momentary_mask;
 	in.fx_latched   = g_stem_fx_out.latch_mask;
+	/* st73: the target acknowledgement, while its 280 ms last. */
+	if (s_fx_ack_live) {
+		const uint32_t el = (uint32_t)k_uptime_get() - s_fx_ack_ms0;
+
+		if (el < ST_LED_ACK_TOTAL_MS) {
+			in.fx_ack_on   = true;
+			in.fx_ack_stem = s_fx_ack_stem;
+			in.fx_ack_ms   = el;
+		} else {
+			s_fx_ack_live = false;
+		}
+	}
 	/* st70: WHAT EACH EFFECT IS DOING TO THE SOUND, as the audio thread
 	 * measured it from the rack this block (st_fx_visual(), published as
 	 * one word). Replaces a 1/16-note flash that every active effect
@@ -11243,6 +11265,11 @@ int main(void)
 			st_vraw = st_ctl_pass_route(&stem_pass, &pi);
 			stem_fx_diag_note(&g_stem_fx_out, &g_stem_ctl_out);
 			stem_scr_diag_note(&g_stem_scr_out);
+			if (g_stem_fx_out.target_ack) {
+				s_fx_ack_stem = g_stem_fx_out.target_stem;
+				s_fx_ack_ms0  = pi.now_ms;
+				s_fx_ack_live = true;
+			}
 
 			/* PUBLISH THE HAND TO THE AUDIO THREAD (st72): one word,
 			 * stored only when it changes. The audio thread reads it

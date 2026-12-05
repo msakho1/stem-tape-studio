@@ -547,12 +547,15 @@ static uint8_t fx_light_expect3(uint8_t level, uint8_t floor, uint8_t cap)
 	if (x > ST_LED_FX_LEVEL_SPAN) {
 		x = ST_LED_FX_LEVEL_SPAN;
 	}
-	return (uint8_t)(floor + (((uint32_t)cap - floor) * x) / ST_LED_FX_LEVEL_SPAN);
+	/* st73: the square of the level (st_led_mvp.c, fx_level_to_light()) */
+	return (uint8_t)(floor + (((uint32_t)cap - floor) * x * x) /
+			 (ST_LED_FX_LEVEL_SPAN * ST_LED_FX_LEVEL_SPAN));
 }
 
+/* On the Track row with no loop chase on it: the whole range (st73). */
 static uint8_t fx_light_expect(uint8_t level, uint8_t floor)
 {
-	return fx_light_expect3(level, floor, ST_LED_FX_MAX);
+	return fx_light_expect3(level, floor, ST_LED_FX_TRACK_MAX);
 }
 
 static void case_fx_overlay(void)
@@ -605,8 +608,32 @@ static void case_fx_overlay(void)
 			}
 		}
 		CHECK(mono && moved, "louder is never dimmer, and the light does move");
-		CHECK(prev == ST_LED_FX_MAX && ST_LED_FX_MAX < ST_LED_MAX,
-		      "full scale is the FX cap (%u), below full brightness", prev);
+		CHECK(prev == ST_LED_FX_TRACK_MAX,
+		      "with no loop chase on the row, full scale is the whole range (%u)",
+		      prev);
+		/* and under a loop chase it stays under the chase's ceiling */
+		in.loop_state = ST_LED_LOOP_LATCHED;
+		in.fx_level_filter = 16u;
+		st_led_mvp_decide(&in, &f);
+		{
+			/* plain unsigned on purpose: the mutation that makes the
+			 * effects' cap 255 must COMPILE to be caught */
+			const unsigned fxcap = ST_LED_FX_MAX, full = ST_LED_MAX;
+			unsigned mx = 0u, chase;
+			int q;
+
+			for (q = 0; q < 4; q++) {
+				if ((uint8_t)q != in.beat.beat_index && f.level[q] > mx) {
+					mx = f.level[q];
+				}
+			}
+			chase = f.level[in.beat.beat_index];
+			CHECK(mx <= fxcap && fxcap < full && chase > fxcap,
+			      "with a loop chase on the row an effect's light is capped at "
+			      "%u (saw %u) and the chase LED is still the brightest (%u)",
+			      fxcap, mx, chase);
+		}
+		in.loop_state = ST_LED_LOOP_NONE;
 	}
 
 	/* DISTORTION and ECHO read their own levels, not each other's. */
@@ -649,7 +676,7 @@ static void case_fx_overlay(void)
 		for (ph = 0u; ph < 16u; ph++) {
 			in.fx_stutter_phase = ph;
 			st_led_mvp_decide(&in, &f);
-			if (f.level[3] == ST_LED_FX_MAX && ph < 8u) on++;
+			if (f.level[3] == ST_LED_FX_TRACK_MAX && ph < 8u) on++;
 			if (f.level[3] == 0u && ph >= 8u) off++;
 		}
 		CHECK(on == 8 && off == 8,
@@ -658,7 +685,7 @@ static void case_fx_overlay(void)
 		in.fx_stutter_state = ST_LED_STUT_FIRST;
 		in.fx_stutter_phase = 12u;
 		st_led_mvp_decide(&in, &f);
-		CHECK(f.level[3] == ST_LED_FX_MAX, "during the first, live pass it is on throughout");
+		CHECK(f.level[3] == ST_LED_FX_TRACK_MAX, "during the first, live pass it is on throughout");
 		in.fx_live = 0u;
 		in.fx_stutter_state = ST_LED_STUT_IDLE;
 		st_led_mvp_decide(&in, &f);
@@ -895,7 +922,7 @@ static void case_fx_overlay(void)
 				if (f.level[j] > worst_fx) worst_fx = f.level[j];
 			}
 		}
-		CHECK(worst_fx == ST_LED_FX_MAX,
+		CHECK(worst_fx == ST_LED_FX_TRACK_MAX,
 		      "20000 random rack states, levels beyond full scale included: no "
 		      "effect light ever exceeds the cap (worst %u)", (unsigned)worst_fx);
 	}
@@ -1412,6 +1439,268 @@ static void case_scratch(void)
 	      "the shutdown animation is not drawn over by the scratch layer");
 }
 
+/* ---- st73: contrast, the stutter on a shared LED, effects under the hand,
+ * and the FX target acknowledgement ------------------------------------- */
+static void case_st73(void)
+{
+	st_led_inputs_t in;
+	st_led_frame_t f, plain;
+	const uint32_t fpb = 24000u;
+	const uint32_t between = 1u * fpb + (fpb * 3u) / 4u;
+	unsigned i;
+
+	g_cases++;
+	printf("\n-- st73: effect lights with real contrast; the stutter is not hidden by "
+	       "the echo; effects stay lit under the hand; two flashes acknowledge an FX "
+	       "target\n");
+
+	/* ---- CONTRAST. The echo's tail, each repeat 6 dB under the last. */
+	{
+		uint8_t lv[5];
+
+		make_playing(&in, between, 0u);
+		in.fx_open = true;
+		in.fx_live = 1u << 1;
+		for (i = 0; i < 5u; i++) {
+			in.fx_level_echo = (uint8_t)(16u - 4u * i);
+			st_led_mvp_decide(&in, &f);
+			lv[i] = f.level[1];
+		}
+		printf("    echo repeats at 0 / -6 / -12 / -18 / -24 dB: %u %u %u %u %u\n", lv[0],
+		       lv[1], lv[2], lv[3], lv[4]);
+		CHECK(lv[0] == ST_LED_FX_TRACK_MAX && lv[4] == 0u,
+		      "the loudest repeat is full (%u) and the bottom of the window dark (%u)",
+		      lv[0], lv[4]);
+		CHECK(lv[0] >= lv[1] + 60u && lv[1] >= lv[2] + 40u && lv[2] > lv[3] && lv[3] > lv[4],
+		      "each repeat is visibly dimmer than the one before (%u %u %u %u %u)",
+		      lv[0], lv[1], lv[2], lv[3], lv[4]);
+		CHECK((unsigned)lv[0] >= 3u * lv[2],
+		      "a repeat 12 dB down is under a third of the brightness (%u vs %u) -- "
+		      "st72 drew it at half", lv[2], lv[0]);
+	}
+	/* a transient stands clear of the sustain: engaged, floor included */
+	{
+		uint8_t sustain, hit;
+
+		make_playing(&in, between, 0u);
+		in.fx_open = true;
+		in.fx_latched = 1u << 2;
+		in.fx_live = 1u << 2;
+		in.fx_level_dirt = 8u;                   /* a steady driven signal (st_fx.c) */
+		st_led_mvp_decide(&in, &f);
+		sustain = f.level[2];
+		in.fx_level_dirt = 16u;                  /* a note arriving */
+		st_led_mvp_decide(&in, &f);
+		hit = f.level[2];
+		CHECK(sustain > ST_LED_FX_FLOOR && sustain < 120u && hit == ST_LED_FX_TRACK_MAX &&
+		      (unsigned)hit >= 2u * sustain,
+		      "distortion: a steady signal is %u, an arriving note %u -- at least "
+		      "twice as bright", sustain, hit);
+	}
+
+	/* ---- THE STUTTER ON S3, with the echo sounding too (overlay shut). */
+	make_playing(&in, between, 0u);
+	in.fx_latched = (1u << 1) | (1u << 3);
+	in.fx_live = (1u << 1) | (1u << 3);
+	in.fx_level_echo = 16u;
+	in.fx_stutter_state = ST_LED_STUT_REPEAT;
+	in.fx_stutter_phase = 3u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_S3] == ST_LED_FX_SIDE_MAX, "stutter flash on: S3 full (%u)",
+	      f.level[ST_LED_S3]);
+	in.fx_stutter_phase = 11u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_S3] == 0u,
+	      "stutter flash off with the echo at full level: S3 is DARK (%u) -- the "
+	      "echo may not fill the gap between two retriggers", f.level[ST_LED_S3]);
+	in.fx_stutter_state = ST_LED_STUT_IDLE;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_S3] == ST_LED_FX_SIDE_MAX,
+	      "with the stutter not repeating S3 is the echo's again (%u)",
+	      f.level[ST_LED_S3]);
+
+	/* ---- EFFECTS UNDER THE HAND (overlay shut): S2/S3 stay the effects'. */
+	{
+		static const struct {
+			int8_t dir;
+			bool scrub;
+			uint8_t s1, s4;
+			const char *what;
+		} pat[] = {
+			{  0, false, ST_LED_SCR_REST, ST_LED_SCR_REST, "held still" },
+			{  1, false, 0u, ST_LED_SCR_MOVE,              "forward" },
+			{  1, true,  ST_LED_SCR_REST, ST_LED_SCR_MOVE, "forward, scrub" },
+			{ -1, false, ST_LED_SCR_MOVE, 0u,              "backward" },
+			{ -1, true,  ST_LED_SCR_MOVE, ST_LED_SCR_REST, "backward, scrub" },
+		};
+		st_led_frame_t fr[5];
+		unsigned a, b, same = 0;
+
+		make_playing(&in, between, 120u);
+		in.loop_state = ST_LED_LOOP_LATCHED;
+		in.fx_latched = (1u << 0) | (1u << 1);
+		in.fx_live = (1u << 0) | (1u << 1);
+		in.fx_level_filter = 11u;
+		in.fx_level_echo = 14u;
+		st_led_mvp_decide(&in, &plain);
+		CHECK(plain.level[ST_LED_S2] != 0u && plain.level[ST_LED_S3] != 0u,
+		      "setup: the effects are on S2 and S3 (%u, %u)", plain.level[ST_LED_S2],
+		      plain.level[ST_LED_S3]);
+		for (i = 0; i < 5u; i++) {
+			in.scr_on = true;
+			in.scr_dir = pat[i].dir;
+			in.scr_scrub = pat[i].scrub;
+			st_led_mvp_decide(&in, &fr[i]);
+			show(pat[i].what, &fr[i]);
+			CHECK(fr[i].level[ST_LED_S2] == plain.level[ST_LED_S2] &&
+			      fr[i].level[ST_LED_S3] == plain.level[ST_LED_S3],
+			      "%s with effects latched: S2/S3 are still the effects' (%u %u, "
+			      "were %u %u)", pat[i].what, fr[i].level[ST_LED_S2],
+			      fr[i].level[ST_LED_S3], plain.level[ST_LED_S2],
+			      plain.level[ST_LED_S3]);
+			CHECK(fr[i].level[ST_LED_S1] == pat[i].s1 && fr[i].level[ST_LED_S4] == pat[i].s4,
+			      "%s with effects latched: the hand is the outer LEDs (%u . . %u)",
+			      pat[i].what, fr[i].level[ST_LED_S1], fr[i].level[ST_LED_S4]);
+			CHECK(memcmp(fr[i].level, plain.level, ST_LED_TRACK_COUNT) == 0,
+			      "%s with effects latched: the Track row is what it was",
+			      pat[i].what);
+		}
+		for (a = 0; a < 5u; a++) {
+			for (b = a + 1u; b < 5u; b++) {
+				if (memcmp(&fr[a], &fr[b], sizeof(fr[a])) == 0) {
+					same++;
+				}
+			}
+		}
+		CHECK(same == 0u, "the five states are still five pictures (%u pairs alike)",
+		      same);
+		/* and the effect's light still MOVES under the hand */
+		in.fx_level_echo = 4u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[ST_LED_S3] < fr[4].level[ST_LED_S3],
+		      "under the hand a quieter repeat is still a dimmer S3 (%u < %u)",
+		      f.level[ST_LED_S3], fr[4].level[ST_LED_S3]);
+	}
+
+	/* ---- THE FX TARGET ACKNOWLEDGEMENT. */
+	{
+		unsigned ctx, stem;
+
+		for (ctx = 0; ctx < 4u; ctx++) {
+			for (stem = 0; stem < 4u; stem++) {
+				unsigned t, rises = 0, falls = 0, on_ms = 0, others_bad = 0;
+				unsigned full_bad = 0, first_on = 0, gap_ms = 0;
+				uint8_t prev;
+				bool seen_first = false, in_gap = false;
+
+				make_playing(&in, (ctx & 1u) ? stem * fpb + fpb / 2u : between, 150u);
+				in.fx_open = true;
+				in.fx_target = (uint8_t)stem;
+				if (ctx & 1u) {
+					/* a loop, and the chase sitting ON this LED */
+					in.loop_state = ST_LED_LOOP_LATCHED;
+				}
+				if (ctx >= 2u) {
+					/* and this LED's own effect latched at full level */
+					in.fx_latched = 0xFu;
+					in.fx_live = 0xFu;
+					in.fx_level_filter = in.fx_level_echo = in.fx_level_dirt = 16u;
+					in.fx_stutter_state = ST_LED_STUT_FIRST;
+				}
+				st_led_mvp_decide(&in, &plain);
+				if (ctx == 1u) {
+					CHECK(plain.level[stem] == ST_LED_MAX,
+					      "setup: the chase is on Track %u at full", stem + 1u);
+				}
+				in.fx_ack_on = true;
+				in.fx_ack_stem = (uint8_t)stem;
+				/* the frame before the acknowledgement is `plain` */
+				prev = plain.level[stem];
+				for (t = 0; t < ST_LED_ACK_TOTAL_MS + 40u; t++) {
+					unsigned j;
+					uint8_t lv;
+
+					in.fx_ack_ms = t;
+					st_led_mvp_decide(&in, &f);
+					lv = f.level[stem];
+					for (j = 0; j < ST_LED_COUNT; j++) {
+						if (j != stem && f.level[j] != plain.level[j]) {
+							others_bad++;
+						}
+					}
+					if (t < ST_LED_ACK_TOTAL_MS) {
+						if (lv != 0u && lv != ST_LED_MAX) {
+							full_bad++;
+						}
+						if (lv == ST_LED_MAX && prev == 0u && t > 0u) {
+							rises++;
+							if (!seen_first) {
+								seen_first = true;
+								first_on = t;
+							}
+							in_gap = false;
+						}
+						if (lv == 0u && prev == ST_LED_MAX && t > 0u) {
+							falls++;
+							if (rises == 1u) {
+								in_gap = true;
+							}
+						}
+						if (lv == ST_LED_MAX) {
+							on_ms++;
+						} else if (in_gap) {
+							gap_ms++;
+						}
+					} else if (lv != plain.level[stem]) {
+						full_bad++;
+					}
+					prev = lv;
+				}
+				CHECK(rises == 2u && falls == 2u,
+				      "context %u, Track %u: %u flashes, %u ends (want exactly "
+				      "two, each starting from dark and ending in dark)", ctx,
+				      stem + 1u, rises, falls);
+				CHECK(on_ms == 2u * ST_LED_ACK_ON_MS && gap_ms == ST_LED_ACK_GAP_MS &&
+				      first_on == ST_LED_ACK_GUARD_MS,
+				      "context %u, Track %u: on for %u ms in all, %u ms dark "
+				      "between, first at %u ms", ctx, stem + 1u, on_ms, gap_ms,
+				      first_on);
+				CHECK(full_bad == 0u,
+				      "context %u, Track %u: %u frames were neither full, dark, "
+				      "nor (afterwards) the ordinary frame", ctx, stem + 1u,
+				      full_bad);
+				CHECK(others_bad == 0u,
+				      "context %u, Track %u: the acknowledgement changed %u other "
+				      "LED frames", ctx, stem + 1u, others_bad);
+			}
+		}
+		_Static_assert(ST_LED_ACK_ON_MS >= 60u && ST_LED_ACK_ON_MS <= 80u &&
+			       ST_LED_ACK_GAP_MS >= 50u && ST_LED_ACK_GAP_MS <= 70u &&
+			       ST_LED_ACK_TOTAL_MS <= 300u,
+			       "approximately 70 on / 60 off / 70 on, and short");
+		/* with the flag down the elapsed time means nothing */
+		make_playing(&in, between, 150u);
+		in.fx_open = true;
+		st_led_mvp_decide(&in, &plain);
+		in.fx_ack_on = false;
+		in.fx_ack_ms = ST_LED_ACK_GUARD_MS + 5u;
+		in.fx_ack_stem = 1u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+		      "no acknowledgement raised: nothing is drawn, whatever the stale "
+		      "fields say");
+		/* and it yields to shutdown */
+		in.fx_ack_on = true;
+		in.sequence = ST_LED_SEQ_SHUTDOWN;
+		in.sequence_ms = 20u;
+		st_led_mvp_decide(&in, &f);
+		in.fx_ack_on = false;
+		st_led_mvp_decide(&in, &plain);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+		      "the shutdown animation is not drawn over");
+	}
+}
+
 int main(void)
 {
 	printf("STEM TAPE LED ACCEPTANCE MATRIX (st13 behaviour)\n");
@@ -1429,6 +1718,7 @@ int main(void)
 	case_loop_chase();
 	case_fx_overlay();
 	case_scratch();
+	case_st73();
 	case_solo();
 	case_solo_chords();
 	case_charging();

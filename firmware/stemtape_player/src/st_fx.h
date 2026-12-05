@@ -250,6 +250,12 @@ void st_fx_reset(st_fx_t *fx);
  * Under an absolute floor (-66 dBFS) the answer is 0: silence is dark, not
  * "as loud as it has recently been".
  *
+ * st73: THE DISTORTION'S LEVEL IS RELATIVE TO ITS RUNNING AVERAGE INSTEAD
+ * (vis_crest() in the .c): a driven signal is flattened by construction and
+ * sat at the top of a peak-relative window, so its light was nearly static
+ * on the device. A steady signal now reads at the middle of the range, an
+ * arriving note above it and a dying one below.
+ *
  * The peak holds fall 3 dB per block for the echo (the gap between two
  * repeats must be dark) and 1.5 dB per two blocks for the filter and the
  * distortion (a light that follows the envelope, not the waveform).
@@ -272,7 +278,8 @@ void st_fx_reset(st_fx_t *fx);
 
 typedef struct {
 	uint8_t hold[3];                 /* filter, echo, dirt: fast peak hold */
-	uint8_t ref[3];                  /* ...and each one's slow reference */
+	uint8_t ref[3];                  /* ...and each one's slow reference
+					  * (the distortion's: its average) */
 	uint8_t tick;                    /* block counter for the slow decays */
 } st_fx_vis_t;
 

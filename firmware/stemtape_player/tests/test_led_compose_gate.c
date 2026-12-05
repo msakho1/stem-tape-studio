@@ -242,7 +242,7 @@ static void case_echo_flashes_on_its_repeats(void)
 	}
 	printf("\n");
 	CHECK(peaks >= 4u, "at least four distinct flashes from one burst (%u)", (unsigned)peaks);
-	CHECK(peaks >= 1u && peak_lvl[0] == ST_LED_FX_MAX,
+	CHECK(peaks >= 1u && peak_lvl[0] == ST_LED_FX_TRACK_MAX,
 	      "the first repeat is the full effect brightness (%u) whatever the level -- "
 	      "the light is ranged on the repeats themselves", peaks ? peak_lvl[0] : 0u);
 
@@ -366,7 +366,7 @@ static void case_stutter_flashes_on_its_retriggers(void)
 	      "flashes at the block rate", (unsigned)FX.s_len);
 
 	for (b = engage_at + 1u; b < release_at; b++) {
-		const bool rise = B[b].light[T4] == ST_LED_FX_MAX && B[b - 1u].light[T4] == 0u;
+		const bool rise = B[b].light[T4] == ST_LED_FX_TRACK_MAX && B[b - 1u].light[T4] == 0u;
 		const bool trig = B[b].repeats != B[b - 1u].repeats;
 
 		if (B[b].stut_state == ST_FX_STUT_REPEAT) {
@@ -374,10 +374,10 @@ static void case_stutter_flashes_on_its_retriggers(void)
 			if (first_rep == 0u) {
 				first_rep = b;
 			}
-			if (B[b].light[T4] == ST_LED_FX_MAX) {
+			if (B[b].light[T4] == ST_LED_FX_TRACK_MAX) {
 				on_blocks++;
 			}
-			CHECK(B[b].light[T4] == ST_LED_FX_MAX || B[b].light[T4] == 0u,
+			CHECK(B[b].light[T4] == ST_LED_FX_TRACK_MAX || B[b].light[T4] == 0u,
 			      "block %u: while repeating the light is full or dark (%u)",
 			      (unsigned)b, B[b].light[T4]);
 		}
@@ -419,8 +419,8 @@ static void case_stutter_flashes_on_its_retriggers(void)
 	      "on for half of each fragment (%u of %u blocks)", (unsigned)on_blocks,
 	      (unsigned)rep_blocks);
 	/* the first pass is heard live: lit throughout, no flash yet */
-	CHECK(first_rep > engage_at + 4u && B[engage_at + 3u].light[T4] == ST_LED_FX_MAX &&
-	      B[first_rep - 2u].light[T4] == ST_LED_FX_MAX,
+	CHECK(first_rep > engage_at + 4u && B[engage_at + 3u].light[T4] == ST_LED_FX_TRACK_MAX &&
+	      B[first_rep - 2u].light[T4] == ST_LED_FX_TRACK_MAX,
 	      "during the first, live pass the light is on throughout");
 	/* released: the stutter stops, and so does the light */
 	for (b = release_at + 12u; b < total; b++) {
@@ -467,7 +467,7 @@ static void case_stutter_at_its_fastest(void)
 	CHECK(FX.s_play < ST_FX_VIS_FLASH_MIN, "setup: the fragment (%u frames) is shorter than "
 	      "a visible flash", (unsigned)FX.s_play);
 	for (b = engage_at + 30u; b < total; b++) {
-		const bool rise = B[b].light[T4] == ST_LED_FX_MAX && B[b - 1u].light[T4] == 0u;
+		const bool rise = B[b].light[T4] == ST_LED_FX_TRACK_MAX && B[b - 1u].light[T4] == 0u;
 
 		if (B[b].repeats != B[b - 1u].repeats) {
 			retrig += B[b].repeats - B[b - 1u].repeats;
@@ -539,9 +539,20 @@ static void level_light_case(uint8_t fx, const char *name)
 	       lo, hi, r);
 	CHECK(r > 0.8, "%s: light against rendered level in dB over 2.7 s of tremolo: "
 	      "correlation %.2f", name, r);
-	CHECK(hi == ST_LED_FX_MAX && (unsigned)(hi - lo) >= 60u,
-	      "%s: the swell reaches the full effect brightness and the light moves through "
-	      "%u levels (%u..%u)", name, hi - lo, lo, hi);
+	/* The filter's light is ranged on its recent PEAK, so a swell tops out
+	 * at the cap. The distortion's (st73) is ranged on its running AVERAGE
+	 * -- a driven signal is flattened and sat at the top of a peak window
+	 * -- so a slow swell rides above the middle without reaching the cap,
+	 * which is kept for a note arriving (see the accent case below). */
+	if (fx == ST_FX_DIRT) {
+		CHECK(hi >= 160u && (unsigned)(hi - lo) >= 100u,
+		      "%s: the swell lifts the light well above the middle and it moves "
+		      "through %u levels (%u..%u)", name, hi - lo, lo, hi);
+	} else {
+		CHECK(hi == ST_LED_FX_TRACK_MAX && (unsigned)(hi - lo) >= 60u,
+		      "%s: the swell reaches the full effect brightness and the light moves "
+		      "through %u levels (%u..%u)", name, hi - lo, lo, hi);
+	}
 
 	/* 2. THE SAME TREMOLO 26 dB QUIETER: the light moves just as far. This
 	 * is what st70's fixed -33..-3 dBFS window could not do. */
@@ -567,7 +578,8 @@ static void level_light_case(uint8_t fx, const char *name)
 		}
 	}
 	printf("     %s, the same 26 dB quieter: light %u..%u\n", name, lo, hi);
-	CHECK(hi == ST_LED_FX_MAX && (unsigned)(hi - lo) >= 60u,
+	CHECK((fx == ST_FX_DIRT ? hi >= 160u : hi == ST_LED_FX_TRACK_MAX) &&
+	      (unsigned)(hi - lo) >= 60u,
 	      "%s: a stem 26 dB quieter still moves the light through %u levels (%u..%u)",
 	      name, hi - lo, lo, hi);
 
@@ -594,9 +606,21 @@ static void level_light_case(uint8_t fx, const char *name)
 	}
 	var = sqrt(var / 300.0);
 	printf("     %s, steady tone: light %.0f, deviation %.1f\n", name, mean, var);
-	CHECK(mean >= ST_LED_FX_MAX - 30.0 && var <= 10.0,
-	      "%s: a steady signal is a steady light near the top (mean %.0f, deviation "
-	      "%.1f) -- no flicker the sound does not have", name, mean, var);
+	/* The deviation bound is one step of the rack's level at the top of the
+	 * squared light map (st73): 255 against 231. */
+	if (fx == ST_FX_DIRT) {
+		const double mid = ST_LED_FX_FLOOR + (ST_LED_FX_TRACK_MAX - ST_LED_FX_FLOOR) / 4.0;
+
+		CHECK(mean >= mid - 30.0 && mean <= mid + 30.0 && var <= 16.0,
+		      "%s: a steady signal is a steady light in the MIDDLE of the range "
+		      "(mean %.0f, want about %.0f, deviation %.1f) -- the top is for a note "
+		      "arriving", name, mean, mid, var);
+	} else {
+		CHECK(mean >= ST_LED_FX_TRACK_MAX - 30.0 && var <= 16.0,
+		      "%s: a steady signal is a steady light near the top (mean %.0f, "
+		      "deviation %.1f) -- no flicker the sound does not have", name, mean,
+		      var);
+	}
 
 	/* 4. then silence, still engaged: the floor */
 	for (b = 500u; b < 800u; b++) {
@@ -663,6 +687,72 @@ static void case_distortion_light_follows_the_driven_signal(void)
 	CASE("DISTORTION: the light is the driven signal -- it follows the envelope at any "
 	     "level and does not flicker on a steady one");
 	level_light_case(ST_FX_DIRT, "distortion");
+}
+
+/* st73: THE DISTORTION ANSWERS A NOTE ARRIVING. A steady driven tone with a
+ * +10 dB accent every 400 ms -- which is what a played part looks like after
+ * distortion has flattened it: the level barely changes, the arrivals are
+ * all there is. The light must flash on each accent, to half as much again as it
+ * rests at, and come back to the middle between them. st72's peak-relative level sat near the top
+ * throughout, and the device reported the light as nearly static. */
+static void case_distortion_light_answers_an_arriving_note(void)
+{
+	const uint8_t T3 = ST_LED_TRACK_FIRST + ST_FX_DIRT;
+	int32_t io[2u * N];
+	uint32_t b, k, accents = 0u, caught = 0u, lo = 255u, hi = 0u, rest_n = 0u;
+	uint32_t acc_max = 0u;
+	double ph = 0.0, rest_sum = 0.0;
+
+	CASE("DISTORTION (st73): a steady driven tone reads in the middle and each "
+	     "arriving note flashes the light well clear of it");
+	rack_reset();
+	for (b = 0; b < 1100u; b++) {
+		/* 75 blocks = 400 ms; the accent is the first 6 blocks (32 ms) */
+		const bool accent = b >= 300u && ((b - 300u) % 75u) < 6u;
+
+		for (k = 0; k < N; k++) {
+			int32_t x;
+
+			ph += 2.0 * M_PI * 220.0 / 48000.0;
+			x = (int32_t)(sin(ph) * (accent ? 0.19 : 0.06) * Q23_ONE);
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
+		}
+		block(b, io, ST_FX_BIT(ST_FX_DIRT), true);
+		if (b < 300u) {
+			continue;
+		}
+		if (B[b].light[T3] < lo) lo = B[b].light[T3];
+		if (B[b].light[T3] > hi) hi = B[b].light[T3];
+		if ((b - 300u) % 75u == 0u) {
+			accents++;
+		}
+		/* the drive flattens a +10 dB accent to 6 or 7 at its output,
+		 * so "the cap" is not the claim: half as bright again as it rests is */
+		if ((b - 300u) % 75u < 6u && B[b].light[T3] > acc_max) {
+			acc_max = B[b].light[T3];
+		}
+		if ((b - 300u) % 75u == 5u) {
+			if (acc_max >= 165u) {
+				caught++;
+			}
+			acc_max = 0u;
+		}
+		if ((b - 300u) % 75u >= 60u) {
+			rest_sum += B[b].light[T3];
+			rest_n++;
+		}
+	}
+	printf("     steady tone with a +10 dB accent every 400 ms: light %u..%u, %.0f between "
+	       "accents, %u of %u accents flashed\n", (unsigned)lo, (unsigned)hi,
+	       rest_sum / rest_n, (unsigned)caught, (unsigned)accents);
+	CHECK(accents >= 10u && caught == accents,
+	      "%u of %u accents took the light to 165 or more -- half as bright again as it rests", (unsigned)caught,
+	      (unsigned)accents);
+	CHECK(rest_sum / rest_n <= 150.0 && rest_sum / rest_n >= ST_LED_FX_FLOOR,
+	      "between accents the light is back in the middle (%.0f)", rest_sum / rest_n);
+	CHECK(hi - lo >= 110u, "the light moves through %u levels (%u..%u)",
+	      (unsigned)(hi - lo), (unsigned)lo, (unsigned)hi);
 }
 
 static void case_latched_effects_with_the_overlay_shut(void)
@@ -778,6 +868,7 @@ int main(void)
 	case_stutter_at_its_fastest();
 	case_filter_light_follows_the_filtered_signal();
 	case_distortion_light_follows_the_driven_signal();
+	case_distortion_light_answers_an_arriving_note();
 	case_latched_effects_with_the_overlay_shut();
 	case_the_lights_do_not_touch_the_audio();
 

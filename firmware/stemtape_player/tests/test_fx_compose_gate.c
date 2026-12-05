@@ -162,6 +162,8 @@ typedef struct {
 					   * stem song: no storage, no audio) */
 	int            pitch_up, pitch_down;
 	int            opens, closes, target_changes;
+	int            target_acks;      /* st73: committed FUNCTION + Track holds */
+	int            target_ack_stem;  /* ... and the stem the last one named */
 	int            macro_steps[ST_FX_COUNT];
 	uint8_t        solo_seen;    /* any Track bit that reached the mixer */
 	/* per-pass observation hooks */
@@ -239,6 +241,10 @@ static void pass(rig_t *r)
 	if (r->fxo.opened)         r->opens++;
 	if (r->fxo.closed)         r->closes++;
 	if (r->fxo.target_changed) r->target_changes++;
+	if (r->fxo.target_ack) {
+		r->target_acks++;
+		r->target_ack_stem = (int)r->fxo.target_stem;
+	}
 	for (e = 0; e < ST_FX_COUNT; e++) {
 		if ((r->fxo.macro_stepped & ST_FX_BIT(e)) != 0u) {
 			r->macro_steps[e]++;
@@ -583,6 +589,9 @@ static void case_target_walk_without_a_loop(void)
 	CHECK(r.target_changes == 2 && r.fxo.target_stem == 2u,
 	      "two presses, two stems (changes=%d target=%u)", r.target_changes,
 	      (unsigned)r.fxo.target_stem);
+	CHECK(r.target_acks == 0,
+	      "the Volume walk is not the hold gesture and raises no acknowledgement "
+	      "(acks=%d)", r.target_acks);
 	CHECK(r.resizes == 0 && r.master_events == 0,
 	      "no resize, no master step (%d, %d)", r.resizes, r.master_events);
 	CHECK(r.macro_steps[ST_FX_FILTER] == 0 &&
@@ -1157,13 +1166,34 @@ static void case_target_walk_in_a_loop(void)
 	CHECK(r.fxo.latch_mask == latch0 && r.reversed == 0u && r.reverse_toggles == 0,
 	      "and it latched nothing and reversed nothing (latch 0x%x, reversed 0x%x)",
 	      r.fxo.latch_mask, r.reversed);
+	/* st73: AND IT IS ACKNOWLEDGED -- once, for that stem. */
+	CHECK(r.target_acks == 1 && r.target_ack_stem == 2,
+	      "the committed hold raised the acknowledgement %d time(s), for stem %d",
+	      r.target_acks, r.target_ack_stem + 1);
 	target_gesture(&r, 2u, 700u);
 	CHECK(r.target_changes == 1, "the same stem again changes nothing (changes=%d)",
 	      r.target_changes);
-	target_gesture(&r, 0u, 900u);
+	CHECK(r.target_acks == 2 && r.target_ack_stem == 2,
+	      "but the gesture is still answered: it was a committed selection (acks=%d)",
+	      r.target_acks);
+	/* held, and held on: nothing until the button comes up, then once */
+	r.fn = true;
+	run(&r, 80u);
+	r.ain0 = T_BTN[0];
+	run(&r, 2000u);
+	CHECK(r.target_acks == 2 && r.target_changes == 1,
+	      "two seconds into the hold nothing has been acknowledged yet, and nothing "
+	      "repeats while it is down (acks=%d)", r.target_acks);
+	r.ain0 = T_IDLE;
+	run(&r, 100u);
+	r.fn = false;
+	run(&r, 400u);
 	CHECK(r.target_changes == 2 && r.fxo.target_stem == 0u,
 	      "FUNCTION + Track 1 held: back to stem 1 (target=%u)",
 	      (unsigned)r.fxo.target_stem);
+	CHECK(r.target_acks == 3 && r.target_ack_stem == 0,
+	      "acknowledged once on the release, for stem 1 (acks=%d stem=%d)",
+	      r.target_acks, r.target_ack_stem + 1);
 	CHECK(r.fxo.latch_mask == latch0,
 	      "still no latch from a hold -- Track 1 is the filter's own button (0x%x)",
 	      r.fxo.latch_mask);
@@ -1179,6 +1209,9 @@ static void case_target_walk_in_a_loop(void)
 	CHECK(r.reversed == 0x8u && r.target_changes == 2,
 	      "two taps are still a reverse, and move no target (0x%x)", r.reversed);
 	reverse_gesture(&r, 3u);
+	CHECK(r.target_acks == 3,
+	      "a latch, an unlatch and two reverses acknowledged nothing (acks=%d)",
+	      r.target_acks);
 
 	r.fn = true;
 	run(&r, 100u);
@@ -1186,6 +1219,8 @@ static void case_target_walk_in_a_loop(void)
 	CHECK(r.resizes == 1 && r.ctl.loop.length_index + 1u == idx0,
 	      "FUNCTION + Vol- : the loop halves, once (resizes=%d)", r.resizes);
 	CHECK(r.target_changes == 2, "and the target does not move with it");
+	CHECK(r.target_acks == 3, "nor is a resize acknowledged as a target (acks=%d)",
+	      r.target_acks);
 
 	/* FUNCTION + rocker, in the same hold: a hand on the tape. FUNCTION is
 	 * then let go while the rocker is still down. */
@@ -1227,6 +1262,8 @@ static void case_target_walk_in_a_loop(void)
 	run(&r, 200u);
 	target_gesture(&r, 2u, 700u);
 	rocker_click(&r, A_RUP);
+	CHECK(r.target_acks == 0, "GLOBAL scope: nothing to acknowledge (acks=%d)",
+	      r.target_acks);
 	CHECK(r.fxo.scope == ST_FX_SCOPE_GLOBAL && r.pitch_up == 1 && r.target_changes == 0,
 	      "GLOBAL scope: a held FUNCTION + Track names nothing, the bare rocker is "
 	      "still pitch (up=%d changes=%d)", r.pitch_up, r.target_changes);
@@ -1234,8 +1271,9 @@ static void case_target_walk_in_a_loop(void)
 	/* overlay shut: a long FUNCTION + Track press is what it was before st72 */
 	rig_init(&r);
 	target_gesture(&r, 1u, 700u);
-	CHECK(r.target_changes == 0 && r.fxo.latch_mask == 0u,
-	      "overlay shut: a held FUNCTION + Track is not a target and not a latch");
+	CHECK(r.target_changes == 0 && r.fxo.latch_mask == 0u && r.target_acks == 0,
+	      "overlay shut: a held FUNCTION + Track is not a target, not a latch, and "
+	      "not acknowledged");
 	r.fn = true;
 	run(&r, 80u);
 	r.ain0 = T_BTN[1];

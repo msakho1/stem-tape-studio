@@ -223,6 +223,7 @@ static void target_service(st_fx_ctl_t *s, const st_fx_in_t *in, st_fx_out_t *ou
 			s->target_stem = k;
 			out->target_changed = true;
 		}
+		out->target_ack = true;
 	}
 
 	if (!here) {

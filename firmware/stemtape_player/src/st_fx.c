@@ -1130,6 +1130,56 @@ static uint32_t vis_rel(uint8_t *hold, uint8_t *ref, uint8_t now, uint8_t fall, 
 	return (uint32_t)(h + ST_FX_VIS_REL_MAX - r);
 }
 
+/*
+ * st73: THE DISTORTION'S LEVEL IS RELATIVE TO ITS OWN RUNNING AVERAGE, not to
+ * its recent peak.
+ *
+ * Distortion flattens dynamics -- that is what it is -- so the driven signal
+ * sits within a few dB of its recent peak for as long as anything is
+ * playing, and "where the level stands below its recent peak" was the top of
+ * the window, all the time. On the device the light was reported as nearly
+ * static. What still moves in a driven signal is each note's ARRIVAL, so the
+ * reference here is a slow average (`avg`, one step every eight blocks,
+ * 35 dB/s, either way, and never more than half the window from the hold):
+ * a signal holding steady reads at the MIDDLE of the range, a transient
+ * reads above it for as long as it takes the average to catch up -- about a
+ * third of a second for 12 dB -- and a note dying away reads below it.
+ *
+ * Still 0..ST_FX_VIS_REL_MAX, still 0 under the absolute floor, still read
+ * out of the kernel's own state and nothing else.
+ */
+static uint32_t vis_crest(uint8_t *hold, uint8_t *avg, uint8_t now, uint8_t fall, bool slow)
+{
+	const uint8_t half_win = (uint8_t)(ST_FX_VIS_REL_MAX / 2u);
+	uint8_t h = *hold;
+	uint8_t a = *avg;
+	uint32_t rel;
+
+	h = (h > fall) ? (uint8_t)(h - fall) : 0u;      /* the same hold as vis_rel() */
+	if (now > h) {
+		h = now;
+	}
+	if (slow) {
+		if (a < h) {
+			a++;
+		} else if (a > h) {
+			a--;
+		}
+	}
+	if (h > (uint8_t)(a + half_win)) {
+		a = (uint8_t)(h - half_win);
+	} else if (a > (uint8_t)(h + half_win)) {
+		a = (uint8_t)(h + half_win);
+	}
+	*hold = h;
+	*avg = a;
+	if (h < ST_FX_VIS_LEVEL_FLOOR) {
+		return 0u;                      /* silence is dark here too */
+	}
+	rel = (uint32_t)half_win + h - a;        /* 0 .. REL_MAX by the clamp above */
+	return (rel == 0u) ? 1u : rel;
+}
+
 uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 {
 	const uint8_t live = fx->live;
@@ -1211,6 +1261,6 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 
 	w |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);
 	w |= vis_rel(&v->hold[1], &v->ref[1], le, 2u, slow) << 5;
-	w |= vis_rel(&v->hold[2], &v->ref[2], ld, half ? 1u : 0u, slow) << 10;
+	w |= vis_crest(&v->hold[2], &v->ref[2], ld, half ? 1u : 0u, (v->tick & 7u) == 0u) << 10;
 	return w;
 }

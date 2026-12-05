@@ -160,6 +160,12 @@ typedef struct {
 	bool          opened;
 	bool          closed;
 	bool          target_changed;
+	/* st73: a FUNCTION + Track HOLD committed a target on this pass --
+	 * whether or not it is a different stem from the one before. One pass,
+	 * once per hold (the verdict arrives on the button's release). Never
+	 * set by a latch tap, a reverse, or the FUNCTION + Volume walk: it is
+	 * what the lights acknowledge. */
+	bool          target_ack;
 
 	/* CONSUMPTION. When true, the named input has been claimed by the
 	 * overlay and no normal-mode handler may act on it this pass. */
