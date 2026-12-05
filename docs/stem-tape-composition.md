@@ -476,3 +476,40 @@ tests, including power-off, idle-off and recovery.
 * Brightness constants (floor 36, cap 200, reverse 150, GLOBAL 110, the
   −33…−3 dBFS window) are first values, chosen on a host.
 * Scratch (master and per-stem) is the next stage and is untouched.
+
+---
+
+## 11. st70 hardware result — a partial checkpoint
+
+**st70 (`0731bad`, 128,060 bytes, SHA-256
+`8512f46e3616cb829fb5ca46e784948bb693f10034eb81c386b8287ed0e0d2b7`) was tested
+on the device. It is a recoverable PARTIAL checkpoint, not a validated
+release.**
+
+Confirmed on the device:
+
+* FX with no loop — the overlay opens in ordinary playback; all four effects
+  work, latch, and work in GLOBAL scope and per stem. Finding A of §1 is
+  narrowed by this: ordinary playback and latched loops work; what does not
+  is FX during a **momentary** (PLAY-held) loop.
+* Reverse in FX mode — all seven tests: engages, is audibly genuine, releases
+  without leaving FX mode, switches stems, coexists with a latch on the same
+  button, no longer cuts the other stems, and the reverse light is accurate.
+* FX inside a latched loop; a loop engaged while FX is active; loop
+  shortening with a reversed stem; the loop chase inside FX mode, following
+  resize and pitch; four-stem sync; no stray volume or pitch; clean full-range
+  pitch, pitched loops and pitched reverse; loop release keeping position; FX
+  sound unchanged; latching responsive; power-off and recovery.
+
+Failed on the device, and the subject of st71 (`docs/stem-tape-loop-st71.md`):
+
+* **Lengthening a loop with a stem reversed** — a severe feedback-like sound,
+  then playback stops and PLAY has to be pressed again.
+* **Ordinary loop resizing** — lengthening sounds like the loop moving to a
+  later part of the track; after resizing, the original four-step indication
+  cannot be recovered.
+* **FX during a momentary loop** cannot be engaged.
+* **Effect-specific lights** (§9 D, items 17–22) other than the loop chase.
+
+Recoverable checkpoints: st70 `0731bad` (partial), st69 `3f00538` (FX DSP),
+st68 `a4901aa` (transport).
