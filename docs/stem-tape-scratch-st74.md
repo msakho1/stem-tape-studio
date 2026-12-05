@@ -1058,7 +1058,7 @@ rather pull them on your word than on my arithmetic.
 | st71 | `d034401` | **hardware-validated baseline, 50/50** |
 | st72 | `ec50d57` | master scratch — partial, 61/64 |
 | st73 | `7db38e3` | master scratch corrected — partial, 36/54, scratch 2/10 |
-| st74 | `f950cd4` | awaiting hardware |
+| st74 | `f950cd4` | **hardware-validated non-scratch checkpoint**, 37/47 — scratch 0/10 (§21) |
 
 None of the earlier binaries or tags was touched.
 
@@ -1135,3 +1135,62 @@ in §4.
 CI artifact `stemtape-player-audit`, `audit/scratch-render/`: 24 WAVs, 24
 traces, 24 gesture files, `report.md`, `baby.svg`, `README.txt`. The same
 files were sent as `stemtape-st74-scratch-renders.zip`.
+
+---
+
+## 21. Hardware result
+
+**st74 is the hardware-validated non-scratch checkpoint. Master scratch is
+not musically accepted.** Recorded as reported by the owner after physical
+testing; nothing in this section was measured by me.
+
+| | |
+|---|---|
+| Build | st74, commit `f950cd40f32d579848f576ea1dad6205bfb98888` |
+| Binary | 137,676 B, SHA-256 `d8a4bbeb104c1a722190190afffdcc08ab4fc8512f1345b2455c0c59212c1059` |
+| Checklist | **37 of 47** |
+| Subjective scratch quality | **0 / 10** |
+| Serial diagnostics | **not collected** |
+
+| Category | Result |
+|---|---|
+| Classic vinyl scratch | **0 / 10** |
+| Scrub and loop | 9 / 9 |
+| FX interaction | 9 / 9 |
+| Musical LEDs | 8 / 8 |
+| Regression and safety | 11 / 11 |
+
+### What held
+
+Everything that is not the scratch: the 750 ms hold into a ~1.5× scrub, the
+clean backward scrub, traversal of the whole loop at every loop length, the
+scratch-to-scrub transition, FX targeting and its acknowledgements, the
+musical effect lights, transport, pitch, loop, independent reverse, power
+handling and control responsiveness. These are the behaviours later builds
+must not disturb.
+
+### What did not
+
+> It does not sound like scratching a vinyl record. It simply sounds like
+> the track moving backward and forward faster.
+
+That is an accurate description of what st74 was built to do — a held
+direction at one steady speed, 19/16 of the song's — and it is the third
+velocity model in a row (st72 the song's own speed, st73 a thrown and
+decaying speed, st74 a steady one) to pass every gate and fail by ear. §18's
+list of what I did not know began with whether a steady speed would read as
+a scratch at all. It does not.
+
+Two further observations from the same test:
+
+- **Forward scrub sounded better in st73.** st74 entered the scrub from a
+  1.19× stroke by a 43 ms climb; st73 entered it from a 0.75× drag in one
+  block.
+- **Leaving FX mode is not acknowledged.** Entry flashes all eight LEDs
+  twice; exit said nothing.
+
+### What follows
+
+st75 stops treating the rocker as a speed control: a press plays a
+programmed stroke with a crossfader cut. See
+`docs/stem-tape-scratch-st75.md`.
