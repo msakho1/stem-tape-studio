@@ -289,7 +289,10 @@ static void decide_solo_tracks(const st_led_inputs_t *in, st_led_frame_t *out)
  * COMPOSITION IS max(), never a sum, so two layers on one LED cannot exceed
  * full brightness, and the FX layer is capped below it (ST_LED_FX_MAX) so the
  * loop chase's full-brightness LED is still the brightest thing on its row
- * when it shares the row with four effects.
+ * when it shares the row with four effects. The ONE place it is not max() is
+ * an effect on the chase's own LED (st71): max() hid that effect for as long
+ * as the chase sat there, so it is drawn as a bounded dip in the chase LED
+ * instead (layer_fx()).
  */
 
 static void lift(st_led_frame_t *out, uint8_t led, uint8_t level)
@@ -299,14 +302,15 @@ static void lift(st_led_frame_t *out, uint8_t led, uint8_t level)
 	}
 }
 
-/* A rack level (0..63, 1.5 dB steps) as light above `floor`, up to
- * ST_LED_FX_MAX. The bottom of the window is -33 dBFS, the top -3 dBFS: thirty
- * decibels across the LED's range, the span st_stem_meter.h's curve also
- * covers, so an effect's light and its stem's meter agree about "loud". */
-static uint8_t fx_level_to_light(uint8_t level, uint8_t floor)
+/* The rack's relative level (0..ST_LED_FX_LEVEL_SPAN) as light between
+ * `floor` and `cap`. The rack has already put the level in the 24 dB below
+ * that effect's own recent peak (st_fx.h), so the whole of the range is used
+ * whatever the stem's absolute level -- which st70's fixed dBFS window did
+ * not do, and a quiet stem's effect light barely moved. */
+static uint8_t fx_level_to_light(uint8_t level, uint8_t floor, uint8_t cap)
 {
-	const uint32_t span = (uint32_t)ST_LED_FX_MAX - floor;
-	uint32_t x = (level > ST_LED_FX_LEVEL_LO) ? (uint32_t)(level - ST_LED_FX_LEVEL_LO) : 0u;
+	const uint32_t span = (uint32_t)cap - floor;
+	uint32_t x = level;
 
 	if (x > ST_LED_FX_LEVEL_SPAN) {
 		x = ST_LED_FX_LEVEL_SPAN;
@@ -315,49 +319,49 @@ static uint8_t fx_level_to_light(uint8_t level, uint8_t floor)
 }
 
 /*
- * WHAT ONE EFFECT'S LIGHT IS RIGHT NOW. `on` = engaged (held or latched);
- * `live` = the rack still has work to do for it (an echo ringing out after
- * release is live and not on).
+ * WHAT ONE EFFECT'S LIGHT IS RIGHT NOW, between `floor` and `cap`. `on` =
+ * engaged (held or latched); `live` = the rack still has work to do for it
+ * (an echo ringing out after release is live and not on).
  *
  *   FILTER      the filtered signal's level. Sweep the cutoff down on a
  *               bright source and the light falls with the sound.
  *   ECHO        the repeats being read off the delay line: a flash as each
  *               one arrives, each dimmer than the last as the feedback
  *               decays, through the tail, dark when it has rung out.
- *   DISTORTION  the driven signal's level -- more drive, more light, on the
- *               same input.
- *   STUTTER     on for the first half of every retriggered fragment, off for
- *               the second: one flash per retrigger, at the retrigger.
+ *   DISTORTION  the driven signal's level.
+ *   STUTTER     on for the first half of every flash period, off for the
+ *               second -- a period being one retrigger, or 2, 4 or 8 of them
+ *               when a single one is too short to see (st_fx.h).
  *
  * An engaged effect never goes fully dark (the floor), so "it is on, the
  * stem is just silent" and "it is off" do not look the same. The echo's tail
  * and the stutter's off-phase are the exceptions, and are the point.
  */
-static uint8_t fx_light(const st_led_inputs_t *in, uint8_t e)
+static uint8_t fx_light(const st_led_inputs_t *in, uint8_t e, uint8_t floor_on, uint8_t cap)
 {
 	const uint8_t bit = (uint8_t)(1u << e);
 	const bool on = ((in->fx_momentary | in->fx_latched) & bit) != 0u;
 	const bool live = (in->fx_live & bit) != 0u;
-	const uint8_t floor = on ? ST_LED_FX_FLOOR : 0u;
+	const uint8_t floor = on ? floor_on : 0u;
 
 	if (!on && !live) {
 		return 0u;
 	}
 	switch (e) {
 	case 0: /* filter */
-		return fx_level_to_light(live ? in->fx_level_filter : 0u, floor);
+		return fx_level_to_light(live ? in->fx_level_filter : 0u, floor, cap);
 	case 1: /* echo */
-		return fx_level_to_light(live ? in->fx_level_echo : 0u, floor);
+		return fx_level_to_light(live ? in->fx_level_echo : 0u, floor, cap);
 	case 2: /* distortion */
-		return fx_level_to_light(live ? in->fx_level_dirt : 0u, floor);
+		return fx_level_to_light(live ? in->fx_level_dirt : 0u, floor, cap);
 	default: /* stutter */
 		if (!live || in->fx_stutter_state == ST_LED_STUT_IDLE) {
 			return floor;        /* engaged, nothing captured (no tempo) */
 		}
 		if (in->fx_stutter_state == ST_LED_STUT_FIRST) {
-			return ST_LED_FX_MAX; /* the first pass: heard live */
+			return cap;          /* the first pass: heard live */
 		}
-		return (in->fx_stutter_phase < 8u) ? ST_LED_FX_MAX : 0u;
+		return (in->fx_stutter_phase < 8u) ? cap : 0u;
 	}
 }
 
@@ -376,7 +380,21 @@ static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_c
 			}
 		}
 		for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
-			lift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), fx_light(in, i));
+			const uint8_t l = fx_light(in, i, ST_LED_FX_FLOOR, ST_LED_FX_MAX);
+
+			if (loop_chase && i == in->beat.beat_index && l != 0u) {
+				/* st71: THIS EFFECT'S LED IS THE CHASE LED RIGHT NOW.
+				 * max() would show the chase and nothing of the
+				 * effect -- for the whole of a short loop. Drawn
+				 * as a dip in the chase LED instead: full, less
+				 * the effect's light scaled into ST_LED_FX_DIP.
+				 * An engaged, silent effect barely dims it; a
+				 * flash pulls it most of the way down. */
+				out->level[ST_LED_TRACK_FIRST + i] = (uint8_t)(ST_LED_MAX -
+					((uint32_t)l * ST_LED_FX_DIP) / ST_LED_FX_MAX);
+			} else {
+				lift(out, (uint8_t)(ST_LED_TRACK_FIRST + i), l);
+			}
 		}
 
 		/* THE SIDE ROW IS THE FOUR STEMS: where the rack is. It takes
@@ -416,13 +434,13 @@ static void layer_fx(const st_led_inputs_t *in, st_led_frame_t *out, bool loop_c
 	 * the brighter of its pair, with the same per-effect behaviour as
 	 * above. Only while playing: stopped, the side row is the battery. */
 	if (in->playing && in->song_selected) {
-		const uint8_t tone = fx_light(in, 0u) > fx_light(in, 2u) ? fx_light(in, 0u)
-									 : fx_light(in, 2u);
-		const uint8_t time = fx_light(in, 1u) > fx_light(in, 3u) ? fx_light(in, 1u)
-									 : fx_light(in, 3u);
+		const uint8_t f = fx_light(in, 0u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);
+		const uint8_t d = fx_light(in, 2u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);
+		const uint8_t e = fx_light(in, 1u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);
+		const uint8_t t = fx_light(in, 3u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX);
 
-		lift(out, ST_LED_S2, tone);
-		lift(out, ST_LED_S3, time);
+		lift(out, ST_LED_S2, f > d ? f : d);
+		lift(out, ST_LED_S3, e > t ? e : t);
 	}
 }
 

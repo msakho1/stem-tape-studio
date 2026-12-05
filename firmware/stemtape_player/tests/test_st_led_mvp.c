@@ -540,14 +540,19 @@ static void case_loop_chase(void)
  * decision's own rules, with hand-set inputs; test_led_compose_gate.c feeds
  * the same decision from the real rack and the real control pass.
  */
-static uint8_t fx_light_expect(uint8_t level, uint8_t floor)
+static uint8_t fx_light_expect3(uint8_t level, uint8_t floor, uint8_t cap)
 {
-	uint32_t x = (level > ST_LED_FX_LEVEL_LO) ? (uint32_t)(level - ST_LED_FX_LEVEL_LO) : 0u;
+	uint32_t x = level;
 
 	if (x > ST_LED_FX_LEVEL_SPAN) {
 		x = ST_LED_FX_LEVEL_SPAN;
 	}
-	return (uint8_t)(floor + ((ST_LED_FX_MAX - floor) * x) / ST_LED_FX_LEVEL_SPAN);
+	return (uint8_t)(floor + (((uint32_t)cap - floor) * x) / ST_LED_FX_LEVEL_SPAN);
+}
+
+static uint8_t fx_light_expect(uint8_t level, uint8_t floor)
+{
+	return fx_light_expect3(level, floor, ST_LED_FX_MAX);
 }
 
 static void case_fx_overlay(void)
@@ -567,10 +572,10 @@ static void case_fx_overlay(void)
 	in.fx_target = 2u;                       /* Bass */
 	in.fx_latched = 1u << 0;
 	in.fx_live = 1u << 0;
-	in.fx_level_filter = 55u;
+	in.fx_level_filter = 10u;
 	st_led_mvp_decide(&in, &f);
-	show("FX open, STEM scope, Filter latched at level 55, target Bass", &f);
-	CHECK(f.level[0] == fx_light_expect(55u, ST_LED_FX_FLOOR) && f.level[0] > ST_LED_FX_FLOOR,
+	show("FX open, STEM scope, Filter latched at relative level 10, target Bass", &f);
+	CHECK(f.level[0] == fx_light_expect(10u, ST_LED_FX_FLOOR) && f.level[0] > ST_LED_FX_FLOOR,
 	      "T1 shows the filtered signal's level (%u)", f.level[0]);
 	CHECK(f.level[1] == 0u && f.level[2] == 0u && f.level[3] == 0u,
 	      "the other three effects are dark -- and so are their stems' meters, "
@@ -587,7 +592,7 @@ static void case_fx_overlay(void)
 		uint8_t prev = 0u, lv;
 		bool mono = true, moved = false;
 
-		for (lv = 0u; lv <= 63u; lv++) {
+		for (lv = 0u; lv <= 24u; lv++) {
 			in.fx_level_filter = lv;
 			st_led_mvp_decide(&in, &f);
 			if (f.level[0] < prev) mono = false;
@@ -609,12 +614,12 @@ static void case_fx_overlay(void)
 	in.fx_open = true;
 	in.fx_momentary = (1u << 1) | (1u << 2);
 	in.fx_live = (1u << 1) | (1u << 2);
-	in.fx_level_echo = 45u;
-	in.fx_level_dirt = 59u;
-	in.fx_level_filter = 63u;                /* not engaged, not live: ignored */
+	in.fx_level_echo = 5u;
+	in.fx_level_dirt = 14u;
+	in.fx_level_filter = 16u;                /* not engaged, not live: ignored */
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == fx_light_expect(45u, ST_LED_FX_FLOOR) &&
-	      f.level[2] == fx_light_expect(59u, ST_LED_FX_FLOOR) && f.level[2] > f.level[1],
+	CHECK(f.level[1] == fx_light_expect(5u, ST_LED_FX_FLOOR) &&
+	      f.level[2] == fx_light_expect(14u, ST_LED_FX_FLOOR) && f.level[2] > f.level[1],
 	      "T2 is the echo's level, T3 the distortion's (%u, %u)", f.level[1], f.level[2]);
 	CHECK(f.level[0] == 0u, "and an effect that is neither engaged nor live is dark");
 
@@ -623,13 +628,13 @@ static void case_fx_overlay(void)
 	make_playing(&in, between, 0u);
 	in.fx_open = true;
 	in.fx_live = 1u << 1;
-	in.fx_level_echo = 53u;
+	in.fx_level_echo = 9u;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == fx_light_expect(53u, 0u) && f.level[1] > 0u,
+	CHECK(f.level[1] == fx_light_expect(9u, 0u) && f.level[1] > 0u,
 	      "a released echo still ringing is still lit (%u)", f.level[1]);
-	in.fx_level_echo = 35u;
+	in.fx_level_echo = 0u;
 	st_led_mvp_decide(&in, &f);
-	CHECK(f.level[1] == 0u, "and dark once the tail has decayed below the window");
+	CHECK(f.level[1] == 0u, "and dark once the tail has decayed to silence");
 
 	/* THE STUTTER: one flash per retrigger, at the retrigger. */
 	{
@@ -661,12 +666,14 @@ static void case_fx_overlay(void)
 		      "engaged with nothing to repeat (no tempo): the floor, not a flash");
 	}
 
-	/* ---- THE LOOP CHASE IS STILL THERE, and where it would have been ---- */
+	/* ---- THE LOOP CHASE IS STILL THERE, and where it would have been ----
+	 * st71: and the effect whose LED the chase is on is still visible there,
+	 * as a dip -- while the chase LED stays the brightest on the row. */
 	{
 		uint32_t k;
 
 		for (k = 0; k < 4u; k++) {
-			st_led_frame_t open_f, shut_f;
+			st_led_frame_t open_f, shut_f, quiet_f, off_f;
 			const uint32_t fr = 8u * fpb + k * fpb + fpb / 2u;
 			unsigned j;
 
@@ -674,27 +681,54 @@ static void case_fx_overlay(void)
 			in.loop_state = ST_LED_LOOP_LATCHED;
 			st_led_mvp_decide(&in, &shut_f);
 
+			/* all four effects at full */
 			in.fx_open = true;
 			in.fx_latched = 0x0Fu;
 			in.fx_live = 0x0Fu;
-			in.fx_level_filter = 63u;
-			in.fx_level_echo = 63u;
-			in.fx_level_dirt = 63u;
+			in.fx_level_filter = 16u;
+			in.fx_level_echo = 16u;
+			in.fx_level_dirt = 16u;
 			in.fx_stutter_state = ST_LED_STUT_REPEAT;
 			in.fx_stutter_phase = 0u;
 			st_led_mvp_decide(&in, &open_f);
 			if (k == 1u) show("loop latched + all four effects at full, beat 2", &open_f);
+			/* the same, every effect silent / in its off phase */
+			in.fx_level_filter = 0u;
+			in.fx_level_echo = 0u;
+			in.fx_level_dirt = 0u;
+			in.fx_stutter_phase = 12u;
+			st_led_mvp_decide(&in, &quiet_f);
+			/* and with no effect on the chase's own button */
+			in.fx_latched = (uint8_t)(0x0Fu & ~(1u << k));
+			in.fx_live = in.fx_latched;
+			st_led_mvp_decide(&in, &off_f);
 
-			CHECK(shut_f.level[k] == ST_LED_MAX && open_f.level[k] == ST_LED_MAX,
-			      "beat %u: the chase LED is T%u at full, overlay open or shut", k + 1u,
-			      k + 1u);
+			CHECK(shut_f.level[k] == ST_LED_MAX, "beat %u: overlay shut, T%u is the "
+			      "chase at full", k + 1u, k + 1u);
+			CHECK(off_f.level[k] == ST_LED_MAX, "beat %u: overlay open, no effect on "
+			      "T%u: the chase at full", k + 1u, k + 1u);
+			CHECK(open_f.level[k] == ST_LED_MAX - ST_LED_FX_DIP,
+			      "beat %u: T%u's effect at full shows on the chase LED as a dip to "
+			      "%u (got %u)", k + 1u, k + 1u, ST_LED_MAX - ST_LED_FX_DIP,
+			      open_f.level[k]);
+			CHECK(quiet_f.level[k] > open_f.level[k] + 50u,
+			      "beat %u: and the dip moves with the effect: %u quiet, %u loud",
+			      k + 1u, quiet_f.level[k], open_f.level[k]);
 			for (j = 0; j < 4u; j++) {
 				if (j == k) continue;
 				CHECK(open_f.level[j] == ST_LED_FX_MAX,
-				      "beat %u: T%u carries its effect, capped below the chase "
-				      "(%u)", k + 1u, j + 1u, open_f.level[j]);
+				      "beat %u: T%u carries its effect, capped at %u (%u)", k + 1u,
+				      j + 1u, ST_LED_FX_MAX, open_f.level[j]);
+				CHECK(open_f.level[k] > open_f.level[j] &&
+				      quiet_f.level[k] > quiet_f.level[j],
+				      "beat %u: the chase LED is brighter than T%u, loud (%u > %u) "
+				      "and quiet (%u > %u)", k + 1u, j + 1u, open_f.level[k],
+				      open_f.level[j], quiet_f.level[k], quiet_f.level[j]);
 			}
 		}
+		CHECK(ST_LED_MAX - ST_LED_FX_DIP > ST_LED_FX_MAX,
+		      "the dipped chase LED (%u) is above the effects' cap (%u)",
+		      ST_LED_MAX - ST_LED_FX_DIP, ST_LED_FX_MAX);
 	}
 
 	/* GLOBAL scope lights the whole side row, lower than one selected stem. */
@@ -817,7 +851,7 @@ static void case_fx_overlay(void)
 
 		in.fx_latched = (1u << 0) | (1u << 3);
 		in.fx_live = (1u << 0) | (1u << 3);
-		in.fx_level_filter = 59u;
+		in.fx_level_filter = 12u;
 		in.fx_stutter_state = ST_LED_STUT_REPEAT;
 		in.fx_stutter_phase = 2u;
 		st_led_mvp_decide(&in, &latched_f);
@@ -827,10 +861,10 @@ static void case_fx_overlay(void)
 		      latched_f.level[ST_LED_S4] == never_f.level[ST_LED_S4],
 		      "shut with effects latched: the Track row, the loop marker and the "
 		      "beat are untouched");
-		CHECK(latched_f.level[ST_LED_S2] == fx_light_expect(59u, ST_LED_FX_FLOOR),
+		CHECK(latched_f.level[ST_LED_S2] == fx_light_expect3(12u, ST_LED_FX_SIDE_FLOOR, ST_LED_FX_SIDE_MAX),
 		      "S2 carries the tone effects -- here the filter's level (%u)",
 		      latched_f.level[ST_LED_S2]);
-		CHECK(latched_f.level[ST_LED_S3] == ST_LED_FX_MAX,
+		CHECK(latched_f.level[ST_LED_S3] == ST_LED_FX_SIDE_MAX,
 		      "S3 the time effects -- here the stutter's flash (%u)",
 		      latched_f.level[ST_LED_S3]);
 		in.fx_stutter_phase = 10u;
@@ -851,9 +885,9 @@ static void case_fx_overlay(void)
 			in.fx_momentary = (uint8_t)(seed >> 8) & 0xFu;
 			in.fx_latched = (uint8_t)(seed >> 12) & 0xFu;
 			in.fx_live = (uint8_t)(seed >> 16) & 0xFu;
-			in.fx_level_filter = (uint8_t)((seed >> 20) % 80u);
-			in.fx_level_echo = (uint8_t)((seed >> 3) % 80u);
-			in.fx_level_dirt = (uint8_t)((seed >> 7) % 80u);
+			in.fx_level_filter = (uint8_t)((seed >> 20) % 40u);
+			in.fx_level_echo = (uint8_t)((seed >> 3) % 40u);
+			in.fx_level_dirt = (uint8_t)((seed >> 7) % 40u);
 			in.fx_stutter_state = (uint8_t)((seed >> 26) & 3u);
 			in.fx_stutter_phase = (uint8_t)((seed >> 28) & 15u);
 			st_led_mvp_decide(&in, &f);

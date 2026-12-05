@@ -25,6 +25,13 @@
     "block); the ratchet is 2. The kernels' own figures above are unchanged",
     "-- st70 does not touch them.",
     "",
+    "st71 raises that one ratchet to 3. The read now keeps a slow reference",
+    "per level and takes the stutter's phase over a visible flash period (one",
+    "divide): 1.99 per frame, 509 cycles a block, in the same local build --",
+    "0.15 % of the core, 167 cycles a block more than st70. What the audio",
+    "thread gets for it: effect lights that use their whole range on a stem",
+    "at any level, which st70's absolute levels did not (hardware report).",
+    "",
     "What this is NOT: a measurement on the device, the cost of the rest of",
     "the audio block, or a statement that the total fits beside the streamer."
   ],
@@ -39,6 +46,6 @@
     "all_four_dirt_hardest": 350,
     "worst_block": 590,
     "worst_prepare_per_frame": 6,
-    "worst_visual_per_frame": 2
+    "worst_visual_per_frame": 3
   }
 }

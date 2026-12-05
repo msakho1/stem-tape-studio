@@ -446,7 +446,7 @@ static void case_engage_inside_a_latched_loop(void)
 		unsigned chase = 0, stray = 0;
 
 		for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
-			if (led.level[i] == ST_LED_MAX) {
+			if (led.level[i] >= ST_LED_MAX - ST_LED_FX_DIP) {
 				chase++;
 			} else if (i != ST_FX_FILTER && led.level[i] != 0u) {
 				stray++;
@@ -1352,9 +1352,12 @@ static void chase_run(bool with_fx, int8_t *chase, uint8_t *open_at, uint32_t *p
 		}
 		pass(&r);
 		led_frame(&r, &led);
+		/* THE CHASE LED: at or above ST_LED_MAX - ST_LED_FX_DIP (full,
+		 * or full less the dip of an effect sharing it -- st71), which
+		 * no effect's own light can reach. */
 		chase[i] = -1;
 		for (k = 0; k < 4; k++) {
-			if (led.level[k] == ST_LED_MAX) {
+			if (led.level[k] >= ST_LED_MAX - ST_LED_FX_DIP) {
 				chase[i] = (chase[i] < 0) ? (int8_t)k : (int8_t)-2;
 			}
 		}
@@ -1393,8 +1396,8 @@ static void case_loop_chase_through_fx_mode(void)
 	      first_bad >= 0 ? chase_a[first_bad] : 0, first_bad >= 0 ? chase_b[first_bad] : 0);
 	CHECK(none == 0, "there is a chase LED on every pass, overlay open or shut (%d "
 	      "without)", none);
-	CHECK(multi == 0, "and exactly one LED is at full brightness: the effects' lights "
-	      "stay under it (%d passes with two)", multi);
+	CHECK(multi == 0, "and exactly one LED is in the chase's brightness range: the "
+	      "effects' lights stay under it (%d passes with two)", multi);
 }
 
 /*

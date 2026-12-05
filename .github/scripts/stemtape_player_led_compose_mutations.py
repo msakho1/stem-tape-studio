@@ -45,17 +45,17 @@ MUTATIONS = [
      "The tail rings on and the light is dark (st69)."),
 
     ("LM-3 the echo's light is not the echo's level", LED,
-     "\t\treturn fx_level_to_light(live ? in->fx_level_echo : 0u, floor);\n",
-     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor);\n", [],
+     "\t\treturn fx_level_to_light(live ? in->fx_level_echo : 0u, floor, cap);\n",
+     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor, cap);\n", [],
      "Its flashes follow some other signal, not the repeats."),
 
     ("LM-4 the stutter's light ignores the retrigger phase", LED,
-     "\t\treturn (in->fx_stutter_phase < 8u) ? ST_LED_FX_MAX : 0u;\n",
-     "\t\treturn ST_LED_FX_MAX;\n", [],
+     "\t\treturn (in->fx_stutter_phase < 8u) ? cap : 0u;\n",
+     "\t\treturn cap;\n", [],
      "Steady while repeating: no flash per retrigger."),
 
     ("LM-5 the rack's level hold never decays", FX,
-     "\theld = (held > 2u) ? (uint8_t)(held - 2u) : 0u;\n", "", [],
+     "\tuint8_t h = (*hold > fall) ? (uint8_t)(*hold - fall) : 0u;\n", "\tuint8_t h = (uint8_t)(*hold + (fall & 0u));\n", [],
      "A light that reached a level stays there: no flash, no decay, no dark tail."),
 
     ("LM-6 the echo's level is not read from the delay line", FX,
@@ -78,29 +78,54 @@ MUTATIONS = [
      "An effect at full level is as bright as the loop chase LED."),
 
     ("LM-10 the filter's light ignores the filtered signal", LED,
-     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor);\n",
-     "\t\treturn fx_level_to_light(0u, floor);\n", [],
+     "\t\treturn fx_level_to_light(live ? in->fx_level_filter : 0u, floor, cap);\n",
+     "\t\treturn fx_level_to_light(0u, floor, cap);\n", [],
      "Engaged = one fixed brightness, whatever the filter is doing."),
 
     ("LM-11 the distortion's light ignores the driven signal", LED,
-     "\t\treturn fx_level_to_light(live ? in->fx_level_dirt : 0u, floor);\n",
-     "\t\treturn fx_level_to_light(0u, floor);\n", [],
+     "\t\treturn fx_level_to_light(live ? in->fx_level_dirt : 0u, floor, cap);\n",
+     "\t\treturn fx_level_to_light(0u, floor, cap);\n", [],
      "Same, for the distortion."),
 
     ("LM-12 latched effects vanish when the overlay is shut", LED,
-     "\t\tlift(out, ST_LED_S2, tone);\n\t\tlift(out, ST_LED_S3, time);\n",
-     "\t\t(void)tone;\n\t\t(void)time;\n", [],
+     "\t\tlift(out, ST_LED_S2, f > d ? f : d);\n\t\tlift(out, ST_LED_S3, e > t ? e : t);\n",
+     "\t\t(void)f; (void)d; (void)e; (void)t;\n", [],
      "No indication that an effect is still sounding after leaving FX mode."),
 
     ("LM-13 the stutter's phase is not the playhead's position in the fragment", FX,
-     "\t\t\tphase = (fx->s_pos * 16u) / fx->s_play;\n",
-     "\t\t\tphase = (fx->s_fill * 16u) / fx->s_play;\n", [],
+     "\t\t\tphase = ((((fx->s_repeats & ((1u << sh) - 1u)) * fx->s_play) + fx->s_pos)\n",
+     "\t\t\tphase = ((((fx->s_repeats & ((1u << sh) - 1u)) * fx->s_play) + fx->s_fill)\n", [],
      "The flash is no longer in step with the retriggers."),
 
     ("LM-14 solo draws over the effects while the overlay is open", LED,
      "\tif (!in->fx_open && (in->solo_mask & ST_LED_TRACK_MASK_ALL) != 0u) {\n",
      "\tif ((in->solo_mask & ST_LED_TRACK_MASK_ALL) != 0u) {\n", [],
      "A solo mask would replace the effects' lights in FX mode."),
+
+    ("LM-16 an effect on the chase's own LED is hidden by it (st70's max())", LED,
+     "\t\t\tif (loop_chase && i == in->beat.beat_index && l != 0u) {\n",
+     "\t\t\tif (loop_chase && i == in->beat.beat_index && l != 0u && l == 0u) {\n", [],
+     "MASKED: with a quarter- or eighth-bar loop the chase never leaves one "
+     "LED, and that effect's light is invisible for as long as the loop runs."),
+
+    ("LM-17 the levels are absolute again (st70's fixed dBFS window)", FX,
+     "\treturn (uint32_t)(h + ST_FX_VIS_REL_MAX - r);\n",
+     "\treturn (h > 45u) ? (uint32_t)(h - 45u) : 1u;\n", [],
+     "TOO SUBTLE: a quiet stem's effect light barely moves."),
+
+    ("LM-18 the stutter flashes on every retrigger however short", FX,
+     "\t\t\twhile (sh < 3u && (fx->s_play << sh) < ST_FX_VIS_FLASH_MIN) {\n",
+     "\t\t\twhile (sh < 3u && (fx->s_play << sh) < 1u) {\n", [],
+     "At the shortest fragment the light flickers at 32 Hz: a blur, not a flash."),
+
+    ("LM-19 the filter's reference falls as fast as a sweep", FX,
+     "\tw |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);\n",
+     "\tw |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, (v->tick & 7u) == 0u || slow_f);\n", [],
+     "Sweeping the cutoff with the Volume button leaves the light where it was."),
+
+    ("LM-20 silence is shown as loud as the effect recently was", FX,
+     "\tif (h < ST_FX_VIS_LEVEL_FLOOR) {\n\t\treturn 0u;\n\t}\n", "", [],
+     "An effect on a silent stem never returns to its floor."),
 
     ("LM-15 the parameter bar is not drawn", LED,
      "\t\tif (in->fx_param_show) {\n", "\t\tif (in->fx_param_show && !in->fx_open) {\n", [],

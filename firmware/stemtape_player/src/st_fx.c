@@ -1099,13 +1099,35 @@ uint8_t st_fx_vis_level(int32_t x)
 	return (uint8_t)(l - 28u);
 }
 
-/* Peak hold: down two steps (3 dB) a block, about 560 dB/s -- slow enough that
- * a one-block transient is still there for the LED thread's next 8 ms look,
- * fast enough that the gap between two echo repeats is dark. */
-static uint8_t vis_hold(uint8_t held, uint8_t now)
+/*
+ * One level's peak hold, slow reference, and where the hold stands in the
+ * 24 dB below the reference (0..ST_FX_VIS_REL_MAX). `fall` is the hold's
+ * decay in steps this block; `slow` is true on the blocks the reference
+ * falls one step.
+ */
+static uint32_t vis_rel(uint8_t *hold, uint8_t *ref, uint8_t now, uint8_t fall, bool slow)
 {
-	held = (held > 2u) ? (uint8_t)(held - 2u) : 0u;
-	return (now > held) ? now : held;
+	uint8_t h = (*hold > fall) ? (uint8_t)(*hold - fall) : 0u;
+	uint8_t r = *ref;
+
+	if (now > h) {
+		h = now;
+	}
+	if (slow && r != 0u) {
+		r--;
+	}
+	if (h > r) {
+		r = h;
+	}
+	*hold = h;
+	*ref = r;
+	if (h < ST_FX_VIS_LEVEL_FLOOR) {
+		return 0u;
+	}
+	if (h + ST_FX_VIS_REL_MAX <= r) {
+		return 1u;                    /* sounding, at the bottom of the window */
+	}
+	return (uint32_t)(h + ST_FX_VIS_REL_MAX - r);
 }
 
 uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
@@ -1113,27 +1135,35 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 	const uint8_t live = fx->live;
 	uint32_t w = 0u;
 	uint8_t lf = 0u, le = 0u, ld = 0u;
+	bool slow, slow_f, half;
 
 	if (live == 0u) {
-		v->hold[0] = 0u;
-		v->hold[1] = 0u;
-		v->hold[2] = 0u;
+		memset(v, 0, sizeof(*v));
 		return 0u;
 	}
+	v->tick++;
+	slow = (v->tick & 31u) == 0u;
+	/* THE FILTER'S REFERENCE FALLS FOUR TIMES SLOWER (about 2 dB/s). A
+	 * held Volume button sweeps the cutoff one step every 120 ms -- about
+	 * 8 dB/s of level on a bright source -- and a reference that fell as
+	 * fast as the sweep would hold the light still through the one
+	 * gesture it most needs to show. */
+	slow_f = (v->tick & 127u) == 0u;
+	half = (v->tick & 1u) == 0u;
 
 	if ((live & ST_FX_LIVE_FILTER) != 0u) {
 		const int32_t l = fx->f_ic2[0] >> 5, r = fx->f_ic2[1] >> 5;
 		const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
 
 		lf = st_fx_vis_level(al > ar ? al : ar);
-		w |= 1u << (24u + ST_FX_FILTER);
+		w |= 1u << (21u + ST_FX_FILTER);
 	}
 	if ((live & ST_FX_LIVE_DIRT) != 0u) {
 		const int32_t l = fx->d_lp2[0], r = fx->d_lp2[1];
 		const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
 
 		ld = st_fx_vis_level(al > ar ? al : ar);
-		w |= 1u << (24u + ST_FX_DIRT);
+		w |= 1u << (21u + ST_FX_DIRT);
 	}
 	if ((live & ST_FX_LIVE_ECHO) != 0u) {
 		const int32_t rep = fx->e_lp - fx->e_hp;
@@ -1156,26 +1186,31 @@ uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v)
 			}
 		}
 		le = st_fx_vis_level(peak);
-		w |= 1u << (24u + ST_FX_ECHO);
+		w |= 1u << (21u + ST_FX_ECHO);
 	}
 	if ((live & ST_FX_LIVE_STUTTER) != 0u) {
-		uint32_t phase = 0u;
+		uint32_t phase = 0u, sh = 0u;
 
 		if (fx->s_play != 0u) {
-			phase = (fx->s_pos * 16u) / fx->s_play;
+			/* retriggers per flash: the fewest that make it visible */
+			while (sh < 3u && (fx->s_play << sh) < ST_FX_VIS_FLASH_MIN) {
+				sh++;
+			}
+			phase = ((((fx->s_repeats & ((1u << sh) - 1u)) * fx->s_play) + fx->s_pos)
+				 * 16u) / (fx->s_play << sh);
 			if (phase > 15u) {
 				phase = 15u;
 			}
 		}
-		w |= phase << 18;
-		w |= ((uint32_t)fx->s_state & 0x3u) << 22;
-		w |= (fx->s_repeats & 0xFu) << 28;
-		w |= 1u << (24u + ST_FX_STUTTER);
+		w |= phase << 15;
+		w |= ((uint32_t)fx->s_state & 0x3u) << 19;
+		w |= (fx->s_repeats & 0xFu) << 25;
+		w |= sh << 29;
+		w |= 1u << (21u + ST_FX_STUTTER);
 	}
 
-	v->hold[0] = vis_hold(v->hold[0], lf);
-	v->hold[1] = vis_hold(v->hold[1], le);
-	v->hold[2] = vis_hold(v->hold[2], ld);
-	w |= (uint32_t)v->hold[0] | ((uint32_t)v->hold[1] << 6) | ((uint32_t)v->hold[2] << 12);
+	w |= vis_rel(&v->hold[0], &v->ref[0], lf, half ? 1u : 0u, slow_f);
+	w |= vis_rel(&v->hold[1], &v->ref[1], le, 2u, slow) << 5;
+	w |= vis_rel(&v->hold[2], &v->ref[2], ld, half ? 1u : 0u, slow) << 10;
 	return w;
 }

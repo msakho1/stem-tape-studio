@@ -48,22 +48,38 @@
 
 #define ST_LED_MAX 255u
 
-/* ---- the FX and reverse layers (st70) ---------------------------------- */
-/* The brightest an effect's light gets: below ST_LED_MAX, so the loop
- * chase's LED is still the brightest thing on a row it shares with effects. */
-#ifdef ST_LED_FX_MAX_OVERRIDE        /* mutation testing only (FC-25) */
+/* ---- the FX and reverse layers (st70; levels and sharing redone in st71) - */
+/* The brightest an effect's light gets on a Track LED: below ST_LED_MAX, so
+ * the loop chase's LED is still the brightest thing on a row it shares. */
+#ifdef ST_LED_FX_MAX_OVERRIDE        /* mutation testing only */
 #define ST_LED_FX_MAX        ST_LED_FX_MAX_OVERRIDE
 #else
-#define ST_LED_FX_MAX        200u
+#define ST_LED_FX_MAX        150u
 #endif
-/* An engaged effect whose signal is silent: on, visibly, but only just. */
-#define ST_LED_FX_FLOOR      36u
+/* An engaged effect whose signal is silent: on, visibly. (st70 used 36, and
+ * on the device "engaged" was not told from "off".) */
+#define ST_LED_FX_FLOOR      56u
 /* GLOBAL scope: all four stems, lower than one selected stem. */
 #define ST_LED_FX_GLOBAL     110u
-/* The window of rack levels (1.5 dB steps, 63 = full scale) mapped onto the
- * light: 41 = -33 dBFS at the bottom, 20 steps = 30 dB to the top (-3 dBFS). */
-#define ST_LED_FX_LEVEL_LO   41u
-#define ST_LED_FX_LEVEL_SPAN 20u
+/* The rack's published level: 0 (silence) .. 16 (as loud as that effect's
+ * signal has recently been), 1.5 dB a step -- st_fx.h, ST_FX_VIS_REL_MAX. */
+#define ST_LED_FX_LEVEL_SPAN 16u
+/*
+ * st71: AN EFFECT ON THE LOOP CHASE'S OWN LED. Composition by max() meant
+ * that LED was simply full brightness for the whole beat the chase sat on it
+ * -- and with a quarter- or eighth-bar loop the chase never leaves one LED,
+ * so that effect's light was masked for as long as the loop ran. There the
+ * effect is drawn as a DIP instead: the chase LED comes down from full by up
+ * to this much as the effect's light goes up. It never falls below
+ * ST_LED_MAX - ST_LED_FX_DIP = 160, which is above ST_LED_FX_MAX: the chase
+ * LED is the brightest LED on the row at every instant, with or without an
+ * effect on it, and the effect's flashes are visible on it as dips.
+ */
+#define ST_LED_FX_DIP        95u
+/* Overlay shut: S2 / S3 carry the effects still sounding. Nothing shares
+ * those LEDs, so they use the whole range and a higher floor. */
+#define ST_LED_FX_SIDE_MAX   255u
+#define ST_LED_FX_SIDE_FLOOR 72u
 /* A reversed stem between beats. */
 #define ST_LED_REVERSE       150u
 /* fx_stutter_state: st_fx.h's st_fx_stut_state_t, restated so this header
@@ -217,7 +233,7 @@ typedef struct {
 	uint8_t fx_latched;     /* bit per effect, button order */
 	uint8_t fx_live;        /* bit per effect: the rack has work to do for
 				 * it -- includes an echo ringing after release */
-	uint8_t fx_level_filter;  /* 0..63, 1.5 dB steps: the filtered signal */
+	uint8_t fx_level_filter;  /* 0..16, relative (st_fx.h): the filtered signal */
 	uint8_t fx_level_echo;    /* the repeats coming off the delay line */
 	uint8_t fx_level_dirt;    /* the driven signal */
 	uint8_t fx_stutter_state; /* ST_LED_STUT_* */

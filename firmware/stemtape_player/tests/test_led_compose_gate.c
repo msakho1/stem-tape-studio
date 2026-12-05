@@ -186,7 +186,7 @@ static void case_echo_flashes_on_its_repeats(void)
 	uint32_t peak_blk[32];
 	uint8_t peak_lvl[32];
 	bool decreasing = true, on_time = true, with_audio = true;
-	uint32_t dead_at = 0;
+	uint32_t dead_at = 0, last_m = 0;
 
 	CASE("ECHO: one flash per repeat, at the repeat, each dimmer, through the tail, "
 	     "then dark");
@@ -217,9 +217,10 @@ static void case_echo_flashes_on_its_repeats(void)
 	CHECK(B[burst_at - 5u].light[T2] == ST_LED_FX_FLOOR,
 	      "engaged with nothing in the line: the floor (%u)", B[burst_at - 5u].light[T2]);
 
+
 	/* find the flashes: local maxima well above the floor */
 	for (b = burst_at + 4u; b + 6u < total && peaks < 32u; b++) {
-		bool is_peak = B[b].light[T2] >= 20u;
+		bool is_peak = B[b].light[T2] >= 24u;
 		int d;
 
 		for (d = -6; d <= 6 && is_peak; d++) {
@@ -241,20 +242,28 @@ static void case_echo_flashes_on_its_repeats(void)
 	}
 	printf("\n");
 	CHECK(peaks >= 4u, "at least four distinct flashes from one burst (%u)", (unsigned)peaks);
+	CHECK(peaks >= 1u && peak_lvl[0] == ST_LED_FX_MAX,
+	      "the first repeat is the full effect brightness (%u) whatever the level -- "
+	      "the light is ranged on the repeats themselves", peaks ? peak_lvl[0] : 0u);
 
 	for (k = 0; k < peaks; k++) {
-		/* the k-th repeat is read off the line k+1 delays after the burst */
-		const double expect = (double)burst_at * N + (double)(k + 1u) * FX.e_len;
-		const double got = (double)peak_blk[k] * N;
-		uint32_t wb = peak_blk[k], j;
+		/* which repeat is this flash? the m-th is read off the line m
+		 * delays after the burst */
+		const double got = (double)peak_blk[k] * N - (double)burst_at * N;
+		const uint32_t m = (uint32_t)(got / FX.e_len + 0.5);
+		const double expect = (double)m * FX.e_len;
+		uint32_t j;
 		double best = 0.0;
 
-		if (fabs(got - expect) > 3.0 * N) {
+		if (m == 0u || m <= last_m || fabs(got - expect) > 3.0 * N) {
 			on_time = false;
-			printf("     flash %u at frame %.0f, repeat %u is at %.0f\n", (unsigned)k,
-			       got, (unsigned)(k + 1u), expect);
+			printf("     flash %u at +%.0f frames is not on a repeat (nearest: "
+			       "repeat %u at +%.0f)\n", (unsigned)k, got, (unsigned)m, expect);
 		}
-		if (k > 0u && peak_lvl[k] >= peak_lvl[k - 1u]) {
+		last_m = m;
+		/* dimmer as the feedback decays -- to within the 1.5 dB steps
+		 * and eight-samples-a-block the level is taken at */
+		if (k > 0u && peak_lvl[k] > peak_lvl[k - 1u] + 14u) {
 			decreasing = false;
 		}
 		/* and the AUDIO has a repeat there: the wet signal peaks within
@@ -262,11 +271,9 @@ static void case_echo_flashes_on_its_repeats(void)
 		for (j = peak_blk[k] - 3u; j <= peak_blk[k] + 3u; j++) {
 			if (B[j].wet_rms > best) {
 				best = B[j].wet_rms;
-				wb = j;
 			}
 		}
-		(void)wb;
-		if (best < 1e-4 || B[peak_blk[k] - 12u].wet_rms > best * 0.5) {
+		if (best < 1e-5 || B[peak_blk[k] - 12u].wet_rms > best * 0.5) {
 			with_audio = false;
 			printf("     flash %u at block %u has no repeat in the audio under it "
 			       "(wet %.5f there, %.5f twelve blocks earlier)\n", (unsigned)k,
@@ -277,11 +284,14 @@ static void case_echo_flashes_on_its_repeats(void)
 		}
 		last_peak = peak_blk[k];
 	}
-	CHECK(on_time, "every flash is within 3 blocks (16 ms) of its repeat's arrival, "
-	      "burst + k x the rack's own delay length");
+	CHECK(peaks >= 4u && peak_lvl[0] >= peak_lvl[peaks - 1u] + 60u,
+	      "the first flash (%u) is much brighter than the last (%u)", peak_lvl[0],
+	      peaks ? peak_lvl[peaks - 1u] : 0u);
+	CHECK(on_time, "every flash is within 3 blocks (16 ms) of a repeat's arrival, burst + "
+	      "m x the rack's own delay length, each on a later repeat than the last");
 	CHECK(with_audio, "and under every flash the rendered audio has a repeat that was "
 	      "not there 64 ms before");
-	CHECK(decreasing, "each flash is dimmer than the one before: the feedback decaying");
+	CHECK(decreasing, "no flash is brighter than the one before it: the feedback decaying");
 
 	/* between repeats, while engaged: back to the floor */
 	if (peaks >= 2u) {
@@ -317,7 +327,7 @@ static void case_echo_flashes_on_its_repeats(void)
 		uint32_t lit_silent = 0;
 
 		for (b = release_at + 40u; b < dead_at; b++) {
-			if (B[b].wet_rms < 1e-5 && B[b].light[T2] > 24u) {
+			if (B[b].wet_rms < 1e-6 && B[b].light[T2] > 24u) {
 				lit_silent++;
 			}
 		}
@@ -422,135 +432,237 @@ static void case_stutter_flashes_on_its_retriggers(void)
 	      "after release there are no more retriggers and no more flashes");
 }
 
-static void run_steady(uint8_t fx_bit, double amp, bool tone, uint32_t blocks,
-		       double *led_mean, double *out_mean, uint8_t led)
+/* THE SHORTEST FRAGMENT. Its retriggers come faster than a light can be seen
+ * to flash, so the flash spans 2, 4 or 8 of them -- but it still starts ON a
+ * retrigger, and it is still slower for a longer fragment. */
+static void case_stutter_at_its_fastest(void)
 {
+	const uint8_t T4 = ST_LED_TRACK_FIRST + ST_FX_STUTTER;
+	const uint32_t engage_at = 40u, total = 700u;
 	int32_t io[2u * N];
-	uint32_t b, k;
-	static double ph;
-	double sl = 0, so = 0;
-	uint32_t n = 0;
+	uint32_t b, k, rises = 0, aligned = 0, last_rise = 0, retrig = 0, periods = 0;
+	double period_sum = 0.0;
+	uint32_t group;
 
-	for (b = 0; b < blocks; b++) {
+	CASE("STUTTER at its shortest fragment: flashes slow enough to see, each starting "
+	     "on a retrigger");
+	rack_reset();
+	MACRO[ST_FX_STUTTER] = ST_FX_MACRO_MAX;
+	for (b = 0; b < total; b++) {
 		for (k = 0; k < N; k++) {
-			int32_t s;
+			const int32_t x = noise_q23(0.3);
 
-			if (tone) {
-				ph += 2.0 * M_PI * 220.0 / 48000.0;
-				s = (int32_t)(sin(ph) * amp * Q23_ONE);
-			} else {
-				s = noise_q23(amp);
-			}
-			io[2u * k] = s;
-			io[2u * k + 1u] = s;
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
 		}
-		block(b, io, fx_bit, true);
-		if (b >= blocks / 2u) {
-			sl += B[b].light[led];
-			so += B[b].out_rms;
-			n++;
+		block(b, io, (b >= engage_at) ? ST_FX_BIT(ST_FX_STUTTER) : 0u, true);
+	}
+	group = 1u;
+	while (group < 8u && FX.s_play * group < ST_FX_VIS_FLASH_MIN) {
+		group *= 2u;
+	}
+	printf("     fragment %u frames (%.1f ms): one flash per %u retriggers = %.0f ms\n",
+	       (unsigned)FX.s_play, FX.s_play / 48.0, (unsigned)group,
+	       FX.s_play * group / 48.0);
+	CHECK(FX.s_play < ST_FX_VIS_FLASH_MIN, "setup: the fragment (%u frames) is shorter than "
+	      "a visible flash", (unsigned)FX.s_play);
+	for (b = engage_at + 30u; b < total; b++) {
+		const bool rise = B[b].light[T4] == ST_LED_FX_MAX && B[b - 1u].light[T4] == 0u;
+
+		if (B[b].repeats != B[b - 1u].repeats) {
+			retrig += B[b].repeats - B[b - 1u].repeats;
+		}
+		if (rise) {
+			rises++;
+			if (B[b].repeats != B[b - 1u].repeats ||
+			    B[b - 1u].repeats != B[b - 2u].repeats) {
+				aligned++;
+			}
+			if (last_rise != 0u) {
+				period_sum += (double)(b - last_rise);
+				periods++;
+			}
+			last_rise = b;
 		}
 	}
-	*led_mean = sl / n;
-	*out_mean = so / n;
+	CHECK(rises >= 6u && aligned == rises,
+	      "every flash starts within one block of a retrigger (%u of %u)", (unsigned)aligned,
+	      (unsigned)rises);
+	if (periods != 0u) {
+		const double period = period_sum / periods * N;
+
+		CHECK(fabs(period - (double)(FX.s_play * group)) <= 0.03 * FX.s_play * group + 64.0,
+		      "the flash period is %u retriggers: %.0f frames against %u", (unsigned)group,
+		      period, (unsigned)(FX.s_play * group));
+		CHECK(period >= ST_FX_VIS_FLASH_MIN - 256.0,
+		      "and no shorter than a flash can be seen: %.0f ms", period / 48.0);
+	}
+	CHECK(retrig >= rises * group - group && retrig <= rises * group + 2u * group,
+	      "%u retriggers under %u flashes", (unsigned)retrig, (unsigned)rises);
+}
+
+/* A level-following light, checked the same way for the filter and the
+ * distortion: it is ranged on the effect's own output, follows its envelope,
+ * does not flicker on a steady signal, and sits at the floor in silence. */
+static void level_light_case(uint8_t fx, const char *name)
+{
+	const uint8_t led = (uint8_t)(ST_LED_TRACK_FIRST + fx);
+	static double ls[1400], os[1400];
+	int32_t io[2u * N];
+	uint32_t b, k;
+	double ph = 0.0, r, mean = 0.0, var = 0.0, quiet_mean = 0.0;
+	uint8_t lo = 255u, hi = 0u;
+
+	/* 1. a 220 Hz tone under a 2 Hz tremolo, 20 dB deep */
+	rack_reset();
+	for (b = 0; b < 700u; b++) {
+		for (k = 0; k < N; k++) {
+			const double t = ((double)b * N + k) / 48000.0;
+			const double env = 0.02 + 0.18 * (0.5 + 0.5 * sin(2.0 * M_PI * 2.0 * t));
+			int32_t x;
+
+			ph += 2.0 * M_PI * 220.0 / 48000.0;
+			x = (int32_t)(sin(ph) * env * Q23_ONE);
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
+		}
+		block(b, io, ST_FX_BIT(fx), true);
+		ls[b] = B[b].light[led];
+		os[b] = 20.0 * log10(B[b].out_rms + 1e-9);
+		if (b >= 200u) {
+			if (B[b].light[led] < lo) lo = B[b].light[led];
+			if (B[b].light[led] > hi) hi = B[b].light[led];
+		}
+	}
+	r = corr(ls + 200, os + 200, 500);
+	printf("     %s, tremolo: light %u..%u, correlation with the rendered level %.2f\n", name,
+	       lo, hi, r);
+	CHECK(r > 0.8, "%s: light against rendered level in dB over 2.7 s of tremolo: "
+	      "correlation %.2f", name, r);
+	CHECK(hi == ST_LED_FX_MAX && (unsigned)(hi - lo) >= 60u,
+	      "%s: the swell reaches the full effect brightness and the light moves through "
+	      "%u levels (%u..%u)", name, hi - lo, lo, hi);
+
+	/* 2. THE SAME TREMOLO 26 dB QUIETER: the light moves just as far. This
+	 * is what st70's fixed -33..-3 dBFS window could not do. */
+	rack_reset();
+	lo = 255u;
+	hi = 0u;
+	ph = 0.0;
+	for (b = 0; b < 700u; b++) {
+		for (k = 0; k < N; k++) {
+			const double t = ((double)b * N + k) / 48000.0;
+			const double env = 0.001 + 0.009 * (0.5 + 0.5 * sin(2.0 * M_PI * 2.0 * t));
+			int32_t x;
+
+			ph += 2.0 * M_PI * 220.0 / 48000.0;
+			x = (int32_t)(sin(ph) * env * Q23_ONE);
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
+		}
+		block(b, io, ST_FX_BIT(fx), true);
+		if (b >= 200u) {
+			if (B[b].light[led] < lo) lo = B[b].light[led];
+			if (B[b].light[led] > hi) hi = B[b].light[led];
+		}
+	}
+	printf("     %s, the same 26 dB quieter: light %u..%u\n", name, lo, hi);
+	CHECK(hi == ST_LED_FX_MAX && (unsigned)(hi - lo) >= 60u,
+	      "%s: a stem 26 dB quieter still moves the light through %u levels (%u..%u)",
+	      name, hi - lo, lo, hi);
+
+	/* 3. a steady tone: a steady light, near the top -- not a flicker */
+	rack_reset();
+	ph = 0.0;
+	for (b = 0; b < 500u; b++) {
+		for (k = 0; k < N; k++) {
+			int32_t x;
+
+			ph += 2.0 * M_PI * 220.0 / 48000.0;
+			x = (int32_t)(sin(ph) * 0.1 * Q23_ONE);
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
+		}
+		block(b, io, ST_FX_BIT(fx), true);
+		if (b >= 200u) {
+			mean += B[b].light[led];
+		}
+	}
+	mean /= 300.0;
+	for (b = 200u; b < 500u; b++) {
+		var += (B[b].light[led] - mean) * (B[b].light[led] - mean);
+	}
+	var = sqrt(var / 300.0);
+	printf("     %s, steady tone: light %.0f, deviation %.1f\n", name, mean, var);
+	CHECK(mean >= ST_LED_FX_MAX - 30.0 && var <= 10.0,
+	      "%s: a steady signal is a steady light near the top (mean %.0f, deviation "
+	      "%.1f) -- no flicker the sound does not have", name, mean, var);
+
+	/* 4. then silence, still engaged: the floor */
+	for (b = 500u; b < 800u; b++) {
+		memset(io, 0, sizeof(io));
+		block(b, io, ST_FX_BIT(fx), true);
+		if (b >= 700u) {
+			quiet_mean += B[b].light[led];
+		}
+	}
+	CHECK(quiet_mean / 100.0 <= ST_LED_FX_FLOOR + 0.5 &&
+	      quiet_mean / 100.0 >= ST_LED_FX_FLOOR - 0.5,
+	      "%s: silent but engaged: the floor (%.0f), neither dark nor lit", name,
+	      quiet_mean / 100.0);
 }
 
 static void case_filter_light_follows_the_filtered_signal(void)
 {
 	const uint8_t T1 = ST_LED_TRACK_FIRST + ST_FX_FILTER;
-	static const uint8_t pos[] = { 0u, 4u, 8u, 12u, 16u, 20u };
-	double led[6], out[6];
-	unsigned i, inversions = 0;
-	double lo = 1e9, hi = 0;
 	int32_t io[2u * N];
 	uint32_t b, k;
+	double before = 0.0, just_after = 0.0, later = 0.0;
 
-	CASE("FILTER: the light is the filtered signal -- it moves with the parameter "
-	     "exactly as the output level does, and falls to the floor in silence");
-	for (i = 0; i < 6u; i++) {
-		rack_reset();
-		MACRO[ST_FX_FILTER] = pos[i];
-		run_steady(ST_FX_BIT(ST_FX_FILTER), 0.25, false, 300u, &led[i], &out[i], T1);
-		printf("     parameter %2u: output %.4f rms, light %.1f\n", pos[i], out[i], led[i]);
-		if (led[i] < lo) lo = led[i];
-		if (led[i] > hi) hi = led[i];
-	}
-	for (i = 0; i + 1u < 6u; i++) {
-		/* wherever the audio got clearly louder or quieter, so did the light */
-		if (out[i + 1u] > out[i] * 1.25 && led[i + 1u] <= led[i]) inversions++;
-		if (out[i + 1u] < out[i] * 0.80 && led[i + 1u] >= led[i]) inversions++;
-	}
-	CHECK(inversions == 0u, "across the parameter's range the light never moves against "
-	      "the rendered level (%u inversions)", inversions);
-	CHECK(hi - lo >= 40.0, "and the sweep is visible: %.0f levels between the dimmest and "
-	      "brightest position", hi - lo);
+	CASE("FILTER: the light is the filtered signal -- it follows the envelope at any "
+	     "level, and closing the filter is seen at once");
+	level_light_case(ST_FX_FILTER, "filter");
 
-	/* the same position, loud then silent */
+	/* THE SWEEP: noise, the filter wide open, then the parameter taken to
+	 * the other end. The rack glides it there at the rate a held Volume
+	 * button does (one step per 114 ms: 2.3 s end to end). */
 	rack_reset();
-	for (b = 0; b < 400u; b++) {
+	MACRO[ST_FX_FILTER] = 0u;
+	for (b = 0; b < 2390u; b++) {
+		if (b == 400u) {
+			MACRO[ST_FX_FILTER] = ST_FX_MACRO_MAX;
+		}
 		for (k = 0; k < N; k++) {
-			const int32_t s = (b < 200u) ? noise_q23(0.25) : 0;
+			const int32_t x = noise_q23(0.25);
 
-			io[2u * k] = s;
-			io[2u * k + 1u] = s;
+			io[2u * k] = x;
+			io[2u * k + 1u] = x;
 		}
 		block(b, io, ST_FX_BIT(ST_FX_FILTER), true);
+		if (b >= 300u && b < 400u) before += B[b].light[T1];
+		if (b >= 830u && b < 930u) just_after += B[b].light[T1];
+		if (b >= 2290u) later += B[b].light[T1];
 	}
-	CHECK(B[190].light[T1] > ST_LED_FX_FLOOR + 30u, "sounding: well above the floor (%u)",
-	      B[190].light[T1]);
-	CHECK(B[260].light[T1] == ST_LED_FX_FLOOR,
-	      "320 ms into silence, still engaged: the floor (%u)", B[260].light[T1]);
+	before /= 100.0;
+	just_after /= 100.0;
+	later /= 100.0;
+	printf("     filter swept shut over 2.3 s: output %.4f -> %.4f rms; light %.0f before, "
+	       "%.0f as the sweep ends, %.0f eight seconds later\n", B[390].out_rms,
+	       B[900].out_rms, before, just_after, later);
+	CHECK(B[900].out_rms < B[390].out_rms * 0.25, "setup: the sweep is audible");
+	CHECK(just_after <= before - 40.0,
+	      "the light falls with the sound as the filter closes (%.0f -> %.0f)", before,
+	      just_after);
+	CHECK(later >= just_after + 30.0,
+	      "and finds its range again on the filtered signal (%.0f -> %.0f)", just_after,
+	      later);
 }
 
 static void case_distortion_light_follows_the_driven_signal(void)
 {
-	const uint8_t T3 = ST_LED_TRACK_FIRST + ST_FX_DIRT;
-	static const uint8_t pos[] = { 0u, 5u, 10u, 15u, 20u };
-	double led[5], out[5];
-	double lseries[600], oseries[600];
-	int32_t io[2u * N];
-	unsigned i, inversions = 0;
-	uint32_t b, k;
-	double ph = 0.0, r;
-
-	CASE("DISTORTION: the light is the driven signal -- it rises with the drive on the "
-	     "same input, and tracks the input's own envelope");
-	for (i = 0; i < 5u; i++) {
-		rack_reset();
-		MACRO[ST_FX_DIRT] = pos[i];
-		run_steady(ST_FX_BIT(ST_FX_DIRT), 0.03, true, 300u, &led[i], &out[i], T3);
-		printf("     parameter %2u: output %.4f rms, light %.1f\n", pos[i], out[i], led[i]);
-	}
-	for (i = 0; i + 1u < 5u; i++) {
-		if (out[i + 1u] > out[i] * 1.25 && led[i + 1u] <= led[i]) inversions++;
-		if (out[i + 1u] < out[i] * 0.80 && led[i + 1u] >= led[i]) inversions++;
-	}
-	CHECK(inversions == 0u, "the light never moves against the rendered level (%u)",
-	      inversions);
-	CHECK(out[4] > out[0] * 2.0 && led[4] >= led[0] + 30.0,
-	      "a quiet input driven hard is louder (x%.1f) and visibly brighter (%.0f -> %.0f)",
-	      out[4] / out[0], led[0], led[4]);
-
-	/* a 220 Hz tone under a 2 Hz tremolo: the light is the envelope */
-	rack_reset();
-	for (b = 0; b < 600u; b++) {
-		for (k = 0; k < N; k++) {
-			const double t = ((double)b * N + k) / 48000.0;
-			const double env = 0.02 + 0.2 * (0.5 + 0.5 * sin(2.0 * M_PI * 2.0 * t));
-			int32_t s;
-
-			ph += 2.0 * M_PI * 220.0 / 48000.0;
-			s = (int32_t)(sin(ph) * env * Q23_ONE);
-			io[2u * k] = s;
-			io[2u * k + 1u] = s;
-		}
-		block(b, io, ST_FX_BIT(ST_FX_DIRT), true);
-		lseries[b] = B[b].light[T3];
-		oseries[b] = 20.0 * log10(B[b].out_rms + 1e-9);
-	}
-	r = corr(lseries + 100, oseries + 100, 500);
-	CHECK(r > 0.8, "light against rendered level in dB over 2.7 s of tremolo: "
-	      "correlation %.2f", r);
+	CASE("DISTORTION: the light is the driven signal -- it follows the envelope at any "
+	     "level and does not flicker on a steady one");
+	level_light_case(ST_FX_DIRT, "distortion");
 }
 
 static void case_latched_effects_with_the_overlay_shut(void)
@@ -573,14 +685,14 @@ static void case_latched_effects_with_the_overlay_shut(void)
 		block(b, io, ST_FX_BIT(ST_FX_FILTER) | ST_FX_BIT(ST_FX_STUTTER), false);
 		if (b >= 250u) {
 			s2 += B[b].light[ST_LED_S2];
-			if (B[b].light[ST_LED_S3] == ST_LED_FX_MAX) s3_lit++;
+			if (B[b].light[ST_LED_S3] == ST_LED_FX_SIDE_MAX) s3_lit++;
 			if (B[b].light[ST_LED_S3] == 0u) s3_dark++;
 			for (k = 0; k < ST_LED_TRACK_COUNT; k++) {
 				if (B[b].light[k] != 0u) t_row_lit++;
 			}
 		}
 	}
-	CHECK(s2 / 250.0 > ST_LED_FX_FLOOR + 20.0, "S2 shows the filter's level (mean %.0f)",
+	CHECK(s2 / 250.0 > ST_LED_FX_SIDE_FLOOR + 20.0, "S2 shows the filter's level (mean %.0f)",
 	      s2 / 250.0);
 	CHECK(s3_lit > 60u && s3_dark > 60u,
 	      "S3 flashes with the stutter (%u blocks on, %u off)", (unsigned)s3_lit,
@@ -663,6 +775,7 @@ int main(void)
 	printf("== effect lights against the rendered audio ==\n");
 	case_echo_flashes_on_its_repeats();
 	case_stutter_flashes_on_its_retriggers();
+	case_stutter_at_its_fastest();
 	case_filter_light_follows_the_filtered_signal();
 	case_distortion_light_follows_the_driven_signal();
 	case_latched_effects_with_the_overlay_shut();

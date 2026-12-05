@@ -214,60 +214,89 @@ typedef struct {
 void st_fx_reset(st_fx_t *fx);
 
 /*
- * ---- WHAT THE RACK IS DOING, FOR THE LIGHTS (st70) ----------------------
+ * ---- WHAT THE RACK IS DOING, FOR THE LIGHTS (st70, re-ranged in st71) ----
  *
  * One 32-bit word per audio block, read out of state the kernels already
  * keep. Nothing here feeds back into the audio: st_fx_visual() takes the rack
  * const, and a rack that is never asked for it processes every sample exactly
  * as before.
  *
- * What each field is MEASURED from, which is the whole point -- the lights
- * are to follow what is heard, not a timer that started with the button:
+ * What each field is MEASURED from -- the lights are to follow what is heard,
+ * not a timer that started with the button:
  *
- *   FILTER   the lowpass's own output state (f_ic2), i.e. the filtered
- *            signal. Close the filter on a bright source and this falls.
+ *   FILTER   the lowpass's own output state (f_ic2): the filtered signal.
  *   ECHO     the repeats being read back off the delay line during this
  *            block (the taps the kernel read, sampled every 32 frames) and
- *            the last repeat sample it produced. It rises when a repeat
- *            arrives, falls between repeats, shrinks as the feedback decays,
- *            and keeps going after release for exactly as long as the tail.
+ *            the last repeat sample it produced.
  *   DIRT     the distortion's own output state (d_lp2): the driven signal.
- *   STUTTER  the retrigger state machine: which pass it is in and how far
- *            through the fragment the playhead is.
+ *   STUTTER  the retrigger state machine: which pass it is in, how far
+ *            through the fragment the playhead is, and how many retriggers
+ *            there have been.
  *
- * LEVELS are in 1.5 dB steps, 0 (below -96 dBFS) to 63 (Q23 full scale),
- * peak-held with a decay of two steps per block (about 560 dB/s): a repeat
- * one block long is still there when the LED thread next looks, 8 ms later,
- * and the gap between two repeats is dark.
+ * st71: THE THREE LEVELS ARE RELATIVE, 0..ST_FX_VIS_REL_MAX.
  *
- * COST: one call per block -- eleven loads, a few compares, three CLZ -- and
- * no memory beyond the three hold bytes. Nothing per sample.
+ * st70 published absolute levels and the LED code mapped a fixed -33..-3 dBFS
+ * window onto the light. On the device the effect lights were reported as
+ * failing: a stem that sits at -25 dBFS moved its light through a fifth of
+ * the range, and a quiet one not at all. So each level now carries its own
+ * slow reference -- the loudest it has recently been, falling 1.5 dB every 32
+ * blocks (about 9 dB/s; every 128 blocks, about 2 dB/s, for the filter, so a
+ * parameter sweep outruns it) -- and what is published is where it stands in
+ * the 24 dB below that reference. The loudest recent moment is always full
+ * brightness, whatever the stem's absolute level; a repeat 10 dB down is 58 %;
+ * closing the filter drops the light at once and it finds its range again
+ * over the next second or two.
+ *
+ * Under an absolute floor (-66 dBFS) the answer is 0: silence is dark, not
+ * "as loud as it has recently been".
+ *
+ * The peak holds fall 3 dB per block for the echo (the gap between two
+ * repeats must be dark) and 1.5 dB per two blocks for the filter and the
+ * distortion (a light that follows the envelope, not the waveform).
+ *
+ * st71: THE STUTTER'S PHASE SPANS A VISIBLE FLASH. A fragment shorter than
+ * about 100 ms retriggers faster than a light can be seen to flash (a 1/64
+ * note at 120 BPM is 31 ms), so the phase is taken over 2, 4 or 8 retriggers
+ * -- the smallest count that makes one flash at least 100 ms. The flash still
+ * starts ON a retrigger and its rate still halves and doubles with the
+ * parameter; it is every second or fourth retrigger rather than a blur.
+ *
+ * COST: one call per block -- eleven loads, a few compares, three CLZ, one
+ * divide for the stutter -- and eight bytes of state. Nothing per sample.
  */
-#define ST_FX_VIS_LEVEL_MAX 63u
+#define ST_FX_VIS_LEVEL_MAX 63u      /* st_fx_vis_level(): 1.5 dB steps */
+#define ST_FX_VIS_REL_MAX   16u      /* the published window: 24 dB */
+#define ST_FX_VIS_LEVEL_FLOOR 20u    /* -66 dBFS: below this is silence */
+/* the shortest visible flash period, in output frames (100 ms) */
+#define ST_FX_VIS_FLASH_MIN 4800u
 
 typedef struct {
-	uint8_t hold[3];                 /* filter, echo, dirt */
+	uint8_t hold[3];                 /* filter, echo, dirt: fast peak hold */
+	uint8_t ref[3];                  /* ...and each one's slow reference */
+	uint8_t tick;                    /* block counter for the slow decays */
 } st_fx_vis_t;
 
-/* The packed word. */
-#define ST_FX_VIS_FILTER(w)     ((uint8_t)((w) & 0x3Fu))
-#define ST_FX_VIS_ECHO(w)       ((uint8_t)(((w) >> 6) & 0x3Fu))
-#define ST_FX_VIS_DIRT(w)       ((uint8_t)(((w) >> 12) & 0x3Fu))
-/* how far through the fragment the stutter is, in sixteenths */
-#define ST_FX_VIS_STUT_PHASE(w) ((uint8_t)(((w) >> 18) & 0xFu))
+/* The packed word. Levels are 0..ST_FX_VIS_REL_MAX. */
+#define ST_FX_VIS_FILTER(w)     ((uint8_t)((w) & 0x1Fu))
+#define ST_FX_VIS_ECHO(w)       ((uint8_t)(((w) >> 5) & 0x1Fu))
+#define ST_FX_VIS_DIRT(w)       ((uint8_t)(((w) >> 10) & 0x1Fu))
+/* how far through one visible flash the stutter is, in sixteenths */
+#define ST_FX_VIS_STUT_PHASE(w) ((uint8_t)(((w) >> 15) & 0xFu))
 /* st_fx_stut_state_t */
-#define ST_FX_VIS_STUT_STATE(w) ((uint8_t)(((w) >> 22) & 0x3u))
+#define ST_FX_VIS_STUT_STATE(w) ((uint8_t)(((w) >> 19) & 0x3u))
 /* which effects have work to do, in BUTTON order (bit ST_FX_FILTER, ...) --
  * an echo still ringing after release is live here and nowhere else */
-#define ST_FX_VIS_LIVE(w)       ((uint8_t)(((w) >> 24) & 0xFu))
+#define ST_FX_VIS_LIVE(w)       ((uint8_t)(((w) >> 21) & 0xFu))
 /* completed retriggers, low four bits */
-#define ST_FX_VIS_STUT_COUNT(w) ((uint8_t)(((w) >> 28) & 0xFu))
+#define ST_FX_VIS_STUT_COUNT(w) ((uint8_t)(((w) >> 25) & 0xFu))
+/* retriggers per visible flash: 1, 2, 4 or 8, as a shift */
+#define ST_FX_VIS_STUT_DIV(w)   ((uint8_t)(((w) >> 29) & 0x3u))
 
 /* |x| in Q23 -> 0..ST_FX_VIS_LEVEL_MAX, 1.5 dB per step (four per octave). */
 uint8_t st_fx_vis_level(int32_t x);
 
 /* Once per audio block, after the block's last st_fx_process_block(). Returns
- * 0, and clears the holds, when the rack is not running. */
+ * 0, and clears its state, when the rack is not running. */
 uint32_t st_fx_visual(const st_fx_t *fx, st_fx_vis_t *v);
 
 /*
