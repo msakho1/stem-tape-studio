@@ -34,7 +34,12 @@ export type LedSpec =
   | { k: "blink"; on: number; off: number; level?: number }
   | { k: "stutter"; periodMs: number; level?: number }
   /** Piecewise-linear [ms, level] points; holds the last level afterwards. */
-  | { k: "seq"; pts: [number, number][] };
+  | { k: "seq"; pts: [number, number][] }
+  /**
+   * Step levels [ms, level]: each level is held until the next point (no fade).
+   * Used for the st78 song-navigation confirmations, which are steps, not fades.
+   */
+  | { k: "steps"; pts: [number, number][] };
 
 export interface LedRows {
   track?: LedSpec[];
@@ -108,6 +113,14 @@ export function evalLed(spec: LedSpec | undefined, t: number): number {
       return t % (spec.on + spec.off) < spec.on ? (spec.level ?? 1) : 0;
     case "stutter":
       return t % spec.periodMs < spec.periodMs / 2 ? (spec.level ?? 1) : 0.25;
+    case "steps": {
+      let v = 0;
+      for (const [at, level] of spec.pts) {
+        if (t >= at) v = level;
+        else break;
+      }
+      return clamp01(v);
+    }
     case "seq": {
       const p = spec.pts;
       if (p.length === 0) return 0;

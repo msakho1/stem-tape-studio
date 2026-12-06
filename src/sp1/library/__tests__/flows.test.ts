@@ -10,6 +10,8 @@ import { sha256 } from "../sha256";
 import { songChecksumFromStems } from "../../pcm16";
 import { CAP_FLAG, REQUIRED_CAP_FLAGS, STEM_TAPE_FIRMWARE_ID } from "../../stemTapeFormat";
 import type { StemTapeCapabilities } from "../../compatibility";
+import { evaluate } from "../../compatibility";
+import { MockSp1 } from "../../__tests__/mockSerial";
 
 const noSleep = { sleep: async () => {} };
 
@@ -52,6 +54,13 @@ describe("capability branching (§2)", () => {
     expect(screenFor({ kind: "multi-song" }, LIB_MODE.LIBRARY)).toBe("library");
     expect(screenFor({ kind: "multi-song" }, LIB_MODE.CORRUPT)).toBe("corrupt");
     expect(screenFor({ kind: "multi-song" }, LIB_MODE.UNAVAILABLE)).toBe("unavailable");
+  });
+  it("evaluate() still refuses a library device (formatMinor 4) — single-song writer stays away", () => {
+    const real = new MockSp1({ stemTape: true }).capabilities;
+    expect(evaluate(real).writable).toBe(true);
+    const lib4 = { ...real, flags: real.flags | CAP_FLAG.MULTI_SONG, formatMinor: 4 };
+    expect(evaluate(lib4).writable).toBe(false);
+    expect(evaluate({ ...real, flags: real.flags | CAP_FLAG.MULTI_SONG }).writable).toBe(true);
   });
 });
 

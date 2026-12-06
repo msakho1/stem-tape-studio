@@ -27,6 +27,18 @@ export interface FirmwareRelease {
 
 export const FIRMWARE_RELEASES: readonly FirmwareRelease[] = [
   {
+    version: "st78",
+    buildTag: "st78",
+    status: "validation",
+    releaseDate: null,
+    fileName: "stemtape-st78.bin",
+    url: null,
+    sizeBytes: null,
+    sha256: null,
+    device: "SP-1",
+    notes: ["Song library: up to 64 songs, on-device next / previous / restart (in hardware validation)."],
+  },
+  {
     version: "st77",
     buildTag: "st77",
     status: "validation",

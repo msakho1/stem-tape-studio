@@ -1,7 +1,7 @@
 /**
  * STEM TAPE hardware (SP-1 firmware) instruction set.
  *
- * Authoritative source: stem-tape-hardware-control-reference.md (build st77).
+ * Authoritative source: stem-tape-hardware-control-reference.md (build st77) and the st78 song-library documentation for song navigation.
  * Every lesson cites the reference section it was taken from. This dataset is
  * separate from the Web guide (src/guide/lessons.web.ts) and must never borrow
  * Web-only gestures (mute, shuttle speeds, FX banks, tap tempo, song switching).
@@ -62,7 +62,33 @@ export interface HardwareLesson {
   status: HwStatus;
 }
 
-export const HW_FIRMWARE_BUILD = "st77";
+export const HW_FIRMWARE_BUILD = "st78";
+
+/* ---------- st78 song-navigation LED confirmations (Track row only) ---------- */
+/** Exact firmware frames, levels 0…255, from the st78 song-library documentation §8.2. */
+export const SONG_LED_FRAMES = {
+  next: { ms: 45, frames: [[255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 255, 0], [0, 0, 0, 255]] },
+  previous: { ms: 45, frames: [[0, 0, 0, 255], [0, 0, 255, 0], [0, 255, 0, 0], [255, 0, 0, 0]] },
+  restart: { ms: 50, frames: [[255, 255, 255, 255], [255, 255, 255, 0], [255, 255, 0, 0], [255, 0, 0, 0]] },
+  empty: { ms: 80, frames: [[255, 0, 0, 255], [0, 0, 0, 0], [255, 0, 0, 255]] },
+  failed: { ms: 50, frames: [[255, 255, 255, 255], [0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 0], [255, 255, 255, 255]] },
+} as const;
+export type SongLedEvent = keyof typeof SONG_LED_FRAMES;
+/** Lesson animations play the confirmations slowed 4× — 180 ms is too fast to study. */
+export const SONG_LED_SLOW = 4;
+export function songLedDurationMs(e: SongLedEvent, slow = SONG_LED_SLOW): number {
+  const f = SONG_LED_FRAMES[e];
+  return f.frames.length * f.ms * slow;
+}
+/** Track-row LedSpecs for one confirmation; each LED ends dark (the row then returns to its prior state). */
+export function songLedTrack(e: SongLedEvent, slow = SONG_LED_SLOW): LedSpec[] {
+  const f = SONG_LED_FRAMES[e];
+  return [0, 1, 2, 3].map((i) => ({
+    k: "steps" as const,
+    pts: [...f.frames.map((fr, n): [number, number] => [n * f.ms * slow, (fr[i] ?? 0) / 255]), [f.frames.length * f.ms * slow, 0]],
+  }));
+}
+const SONG_TIMING_NOTE = "LED confirmation slowed 4× — on the SP-1 it takes 0.18 s";
 
 const PLAYING = { track: METERS, side: PLAYING_SIDE };
 const STOPPED = { track: DARK4, side: GAUGE };
@@ -695,7 +721,7 @@ const L: HardwareLesson[] = [
     gesture: "FX mode · hold FUNCTION + VOL±",
     startState: "FX mode open, no loop owning Volume",
     controls: ["function", "volume-plus", "volume-minus"],
-    copy: ["Hold FUNCTION and press VOL+ or VOL− to step: Master → Vocals → Drums → Bass → Instrumental → Master."],
+    copy: ["Hold FUNCTION and press VOL+ or VOL− to step: Master → Vocals → Drums → Bass → Instrumental → Master.", "This applies only while FX mode is open; with FX mode closed and no loop, FUNCTION + VOL± changes the song."],
     limitations: ["Unavailable while a loop owns the Volume buttons — use the 600 ms Track hold instead."],
     firmwareRef: "§9.6",
     firmwareVersion: HW_FIRMWARE_BUILD,
@@ -884,7 +910,9 @@ const L: HardwareLesson[] = [
       "Songs are prepared and sent from the STEM TAPE companion in Chrome or Edge on a computer. Connect the SP-1 with a USB-C data cable, open the companion and follow Connect → Load Stems → Upload.",
       "During a transfer the Track lights blink about three times a second and playback stops. If the upload is interrupted, the previous song stays intact.",
     ],
-    limitations: ["The SP-1 currently holds one song. On-device song browsing and switching are not available yet."],
+    limitations: [
+      "With st78 the SP-1 holds up to 64 songs in a playlist you arrange in the companion. Switch songs on the device with FUNCTION + VOL+ / VOL− (below).",
+    ],
     firmwareRef: "§16.1, §3.2",
     firmwareVersion: HW_FIRMWARE_BUILD,
     status: "implemented",
@@ -893,6 +921,164 @@ const L: HardwareLesson[] = [
       initialLeds: { track: [0, 1, 2, 3].map(() => ({ k: "blink", on: 160, off: 160 })), side: GAUGE },
       steps: [{ at: 0, caption: "transfer in progress" }],
     },
+  },
+
+
+  {
+    id: "next-song",
+    section: "songs",
+    title: "Next song",
+    gesture: "Hold FUNCTION · tap VOL+",
+    startState: "Playing or stopped · no loop · FX mode closed",
+    controls: ["function", "volume-plus"],
+    copy: [
+      "Hold FUNCTION and tap VOL+ to go to the next song in the playlist. From the last song it wraps to the first.",
+      "While playing, the new song starts from its beginning on the normal tape spin-up. While stopped, it is selected and stays stopped.",
+      "One press is one action: a quick tap acts when released, a held press acts after 120 ms, and holding longer does nothing more. Release FUNCTION last.",
+    ],
+    firmwareRef: "st78 song library §8.1, §8.2",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 600 + songLedDurationMs("next") + 1400,
+      timingNote: SONG_TIMING_NOTE,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 300, press: ["function"], caption: "hold FUNCTION" },
+        { at: 600, press: ["volume-plus"], leds: { track: songLedTrack("next") }, caption: "Next song. From the last song it wraps to the first." },
+        { at: 700, release: ["volume-plus"] },
+        { at: 600 + songLedDurationMs("next"), leds: { track: METERS }, release: ["function"] },
+      ],
+    },
+  },
+  {
+    id: "restart-song",
+    section: "songs",
+    title: "Restart the song",
+    gesture: "Hold FUNCTION · tap VOL−",
+    startState: "Playing or stopped · no loop · FX mode closed",
+    controls: ["function", "volume-minus"],
+    copy: [
+      "Hold FUNCTION and tap VOL− to restart the current song from its beginning.",
+      "After a next, VOL− restarts the new song — it does not go back past it.",
+    ],
+    firmwareRef: "st78 song library §8.1, §8.2",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 600 + songLedDurationMs("restart") + 1400,
+      timingNote: SONG_TIMING_NOTE,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 300, press: ["function"], caption: "hold FUNCTION" },
+        { at: 600, press: ["volume-minus"], leds: { track: songLedTrack("restart") }, caption: "Restart — back to the beginning" },
+        { at: 700, release: ["volume-minus"] },
+        { at: 600 + songLedDurationMs("restart"), leds: { track: METERS }, release: ["function"] },
+      ],
+    },
+  },
+  {
+    id: "previous-song",
+    section: "songs",
+    title: "Previous song",
+    gesture: "Hold FUNCTION · VOL− · VOL− again within 2 s",
+    startState: "Playing or stopped · no loop · FX mode closed",
+    controls: ["function", "volume-minus"],
+    copy: [
+      "Hold FUNCTION and tap VOL− to restart, then tap VOL− again within 2 seconds to go to the previous song. From the first song it wraps to the last.",
+      "Each further VOL− inside 2 seconds goes back one more song; the 2-second window starts again each time.",
+      "FUNCTION can stay held between presses, or be released and pressed again within the 2 seconds.",
+    ],
+    firmwareRef: "st78 song library §8.1, §8.2",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+    timeline: (() => {
+      const r = songLedDurationMs("restart");
+      const pv = songLedDurationMs("previous");
+      const t1 = 600, t2 = t1 + r + 500, t3 = t2 + pv + 500;
+      return {
+        duration: t3 + pv + 1500,
+        timingNote: `${SONG_TIMING_NOTE}; the 2 s window is shown in the captions`,
+        initialLeds: PLAYING,
+        steps: [
+          { at: 300, press: ["function"], caption: "hold FUNCTION" },
+          { at: t1, press: ["volume-minus"], leds: { track: songLedTrack("restart") }, caption: "VOL− · restart · 2 s window opens" },
+          { at: t1 + 100, release: ["volume-minus"] },
+          { at: t1 + r, leds: { track: METERS }, caption: "2 s window ▮▮▮▯ — press again to go back" },
+          { at: t2, press: ["volume-minus"], leds: { track: songLedTrack("previous") }, caption: "VOL− again · previous song · window restarts" },
+          { at: t2 + 100, release: ["volume-minus"] },
+          { at: t2 + pv, leds: { track: METERS }, caption: "2 s window ▮▮▯▯" },
+          { at: t3, press: ["volume-minus"], leds: { track: songLedTrack("previous") }, caption: "third VOL− · back one more" },
+          { at: t3 + 100, release: ["volume-minus"] },
+          { at: t3 + pv, leds: { track: METERS }, release: ["function"], caption: "release FUNCTION last" },
+        ],
+      } satisfies HwTimeline;
+    })(),
+  },
+  {
+    id: "song-change-keeps",
+    section: "songs",
+    title: "What a song change keeps",
+    gesture: "Next · previous · restart",
+    startState: "Any song change",
+    controls: [],
+    copy: [
+      "Kept: play/stop state, master and stem volumes, latched effects and their settings, the FX target, brightness.",
+      "Reset: loop, reverse, any scratch, and the sound inside the effects (echo tail, stutter).",
+      "Pitch and half speed reset on next and previous, and are kept on restart.",
+      "At the end of a song playback stops; it does not advance by itself. The selected song is remembered when the SP-1 is switched off.",
+    ],
+    firmwareRef: "st78 song library §8.1",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+  },
+  {
+    id: "function-volume-ownership",
+    section: "songs",
+    title: "Who owns FUNCTION + Volume",
+    gesture: "Hold FUNCTION + VOL± · depends on what is active",
+    startState: "Any",
+    controls: ["function", "volume-plus", "volume-minus"],
+    copy: [
+      "Loop active → FUNCTION + VOL± resizes the loop.",
+      "FX mode open → FUNCTION + VOL± steps the FX target.",
+      "Otherwise → FUNCTION + VOL± is song navigation. A latched effect with FX mode closed does not block it.",
+      "Song navigation does not affect the 5-second FUNCTION power-off: pressing Volume pauses that countdown, and FUNCTION held alone still powers off.",
+    ],
+    firmwareRef: "st78 song library §8.1, §8.3",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+  },
+  {
+    id: "song-led-confirmations",
+    section: "songs",
+    title: "Song lights: empty, failed, loading",
+    gesture: "Shown on the Track lights after a song change",
+    startState: "Song navigation",
+    controls: [],
+    copy: [
+      "Empty playlist: Track 1 and Track 4 flash twice. Failed to load: all four flash three times. Loading: Track 2 and 3 glow dimly, only if a load takes longer than the confirmation.",
+      "Only the Track lights change; the side lights keep showing the beat while playing or the battery gauge while stopped.",
+    ],
+    firmwareRef: "st78 song library §8.2",
+    firmwareVersion: HW_FIRMWARE_BUILD,
+    status: "implemented",
+    timeline: (() => {
+      const e = songLedDurationMs("empty");
+      const f = songLedDurationMs("failed");
+      const t2 = 400 + e + 700;
+      const t3 = t2 + f + 700;
+      return {
+        duration: t3 + 2000,
+        timingNote: "LED confirmations slowed 4× — on the SP-1 they take 0.24 s and 0.25 s",
+        initialLeds: STOPPED,
+        steps: [
+          { at: 400, leds: { track: songLedTrack("empty") }, caption: "empty playlist" },
+          { at: t2, leds: { track: songLedTrack("failed") }, caption: "failed to load" },
+          { at: t3, leds: { track: [0, 110 / 255, 110 / 255, 0] }, caption: "loading (only if it outlasts the confirmation)" },
+        ],
+      } satisfies HwTimeline;
+    })(),
   },
 
   /* ---------------- 08 Device management ---------------- */

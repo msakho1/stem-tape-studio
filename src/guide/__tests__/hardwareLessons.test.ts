@@ -17,7 +17,7 @@ describe("hardware lesson definitions", () => {
     for (const l of HARDWARE_LESSONS) {
       expect(HW_SECTIONS.map((s) => s.id)).toContain(l.section);
       expect(l.firmwareRef.length).toBeGreaterThan(0);
-      expect(l.firmwareVersion).toBe("st77");
+      expect(l.firmwareVersion).toBe("st78");
       expect(l.copy.length).toBeGreaterThan(0);
     }
   });
@@ -26,7 +26,7 @@ describe("hardware lesson definitions", () => {
   });
   it("excludes Web-only, inherited and planned features", () => {
     const text = JSON.stringify(HARDWARE_LESSONS).toLowerCase();
-    for (const banned of ["tap tempo", "tap-tempo", "shuttle speed", "1.25×", "bank jump", "chop", "next song", "delete song"]) {
+    for (const banned of ["tap tempo", "tap-tempo", "shuttle speed", "1.25×", "bank jump", "chop", "delete song"]) {
       expect(text).not.toContain(banned);
     }
     expect(HW_EFFECTS.map((e) => e.name)).toEqual(["Filter", "Echo", "Distortion", "Stutter"]);

@@ -78,8 +78,12 @@ export class MockLibraryDevice implements LibraryLink {
 
   /* ---------- LibraryLink ---------- */
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    return fn();
+  private tail: Promise<unknown> = Promise.resolve();
+  /** Serializes round trips exactly like the session's CommandLock. */
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(fn, fn) as Promise<T>;
+    this.tail = next.catch(() => {});
+    return next;
   }
   drain(): void {
     this.out = new Uint8Array(0);

@@ -28,6 +28,11 @@ import {
 } from "lucide-react";
 import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
+import { SongLibraryPanel } from "@/device/SongLibraryPanel";
+import { LibraryClient, type LibraryLink } from "@/sp1/library/client";
+import { evaluateLibrary, screenFor, deviceKey as libDeviceKey, type StorageScreen } from "@/sp1/library/flows";
+import { MockLibraryDevice } from "@/sp1/library/mockDevice";
+import { browserLibrary, browserDeviceCache, browserQueue, addPreparedSong } from "@/sp1/library/localLibrary";
 
 import { Sp1Transport, Sp1Session, BAUD_RATE, type SerialLikePort } from "@/sp1/protocol";
 import { STEM_ORDER, STEM_LABEL, type StemSlotName } from "@/sp1/prepare";
@@ -163,6 +168,16 @@ function DevicePage() {
   const [result, setResult] = useState<UploadResult | null>(null);
 
   const transportRef = useRef<StemTapeTransport | null>(null);
+  /* st78 song library (flag bit 12). Null = firmware without the L verb. */
+  const [libScreen, setLibScreen] = useState<StorageScreen | null>(null);
+  const [libClient, setLibClient] = useState<LibraryClient | null>(null);
+  const [libKey, setLibKey] = useState("");
+  const [localVersion, setLocalVersion] = useState(0);
+  const libStores = useMemo(
+    () => ({ store: browserLibrary(), cache: browserDeviceCache(), queue: browserQueue() }),
+    [],
+  );
+  const libDemoRef = useRef(false);
   const abortRef = useRef({ aborted: false });
   /* bulkTransactions lives only on the live Sp1Transport/StemTapeTransport
    * instance, in memory. If the SP-1 drops the connection after a failed
@@ -223,12 +238,45 @@ function DevicePage() {
       const parsed = rawCaps ? parseCapabilities(rawCaps) : null;
       const t = new StemTapeTransport(session, parsed, { kind: injected ? "mock" : "physical" });
       transportRef.current = t;
+      // Never send 'L' unless the firmware sets flag bit 12.
+      let libMode: StorageScreen | null = null;
+      if (evaluateLibrary(parsed).kind === "multi-song") {
+        const link: LibraryLink = {
+          write: (b) => session.io.write(b),
+          read: (n, ms) => session.io.read(n, ms),
+          drain: () => session.io.drain(),
+          run: (fn) => session.lock.run(fn),
+          writeSector: (seq, dest, payload) => session.writeSectorBulk(seq, dest, payload),
+          ping: () =>
+            session.lock.run(async () => {
+              try {
+                session.io.drain();
+                await session.io.write(new Uint8Array([0x50]));
+                const tag = await session.io.read(4, 1200);
+                await session.io.read(24, 1200);
+                return String.fromCharCode(...tag) === "SP1!";
+              } catch {
+                return false;
+              }
+            }),
+        };
+        const client = new LibraryClient(link);
+        const info = await client.info();
+        libMode = screenFor({ kind: "multi-song" }, info.mode);
+        setLibClient(client);
+        setLibKey(libDeviceKey(info));
+        setLibScreen(libMode);
+        say(`Song library firmware ${info.buildTag} · storage mode ${info.mode}.`, "success");
+      } else {
+        setLibScreen(null);
+        setLibClient(null);
+      }
       setCaps(parsed);
       setVerdict(t.verdict);
       setQueryState(t.verdict.writable ? "compatible" : "unverified");
       setMockMode(!!injected);
       setReadingDevice(true);
-      await t.readIndex();
+      if (libMode === null || libMode === "v13-storage") await t.readIndex();
       setLibrary(t.library);
       setReadingDevice(false);
       const d = t.describe();
@@ -268,10 +316,42 @@ function DevicePage() {
     }
   }, [say]);
 
+  /* DEV only: a simulated st78 library device, for previewing the library UI. */
+  const connectLibraryDemo = useCallback(async () => {
+    const dev = new MockLibraryDevice({ totalBlocks: 16 * 4000, deviceBlocks: 4112 + 16 * 4000, latencyMs: 2 });
+    const client = new LibraryClient(dev);
+    libDemoRef.current = true;
+    setLibClient(client);
+    setLibKey("demo");
+    setLibScreen("library");
+    setMockMode(true);
+    setConnected(true);
+    say("Connected to a simulated st78 SP-1 (song library).", "success");
+  }, [say]);
+
+  useEffect(() => {
+    // Leave transfer mode when the page goes away.
+    const bye = () => void transportRef.current?.disconnect();
+    window.addEventListener("pagehide", bye);
+    return () => {
+      window.removeEventListener("pagehide", bye);
+      bye();
+    };
+  }, []);
+
   const disconnect = useCallback(async () => {
+    setLibScreen(null);
+    setLibClient(null);
+    if (libDemoRef.current) {
+      libDemoRef.current = false;
+      setConnected(false);
+      setMockMode(false);
+      say("Disconnected from the simulated SP-1.");
+      return;
+    }
     const t = transportRef.current;
     if (!t) return;
-    await t.disconnect();
+    await t.disconnect(); // sends X: the SP-1 loads the selected song
     transportRef.current = null;
     setConnected(false);
     setSectorsPerSong(null);
@@ -473,6 +553,12 @@ function DevicePage() {
           }));
         if (prepTokenRef.current !== token) return;
         setManifest(m);
+        void addPreparedSong(libStores.store, storage, m, prepared)
+          .then((l) => {
+            setLocalVersion((v) => v + 1);
+            say(`Saved “${l.title || "untitled"}” to your song library.`);
+          })
+          .catch((e) => say(`Could not save to your song library: ${e instanceof Error ? e.message : String(e)}`, "warning"));
         setPrepState("ready");
         setPrepFraction(1);
         setPrepDetail("Ready to upload");
@@ -515,6 +601,7 @@ function DevicePage() {
   }, [bulkCapable, caps, connected, connecting, verdict.writable]);
 
   const device = connection.status === "ready" ? connection.device : null;
+  const libActive = !!libScreen && libScreen !== "v13-storage";
   /* Every multi-song control is gated on the firmware's own capability
    * record, never on the version number: when a firmware reports
    * deleteSong/reorderSongs, this same build starts showing them. */
@@ -856,7 +943,7 @@ function DevicePage() {
                 : connection.status === "connecting"
                   ? "connecting"
                   : connection.status === "incompatible"
-                    ? "needs update"
+                    ? libActive ? "connected" : "needs update"
                     : "not connected"}
             </span>
           </div>
@@ -876,6 +963,15 @@ function DevicePage() {
                     <Usb size={16} strokeWidth={1.4} />
                     Connect SP-1
                   </button>
+                  {import.meta.env.DEV && (
+                    <button
+                      className="st-btn st-btn--quiet mt-3 block"
+                      data-testid="connect-library-demo"
+                      onClick={() => void connectLibraryDemo()}
+                    >
+                      Preview with a simulated st78 SP-1
+                    </button>
+                  )}
                 </>
               )}
 
@@ -889,7 +985,23 @@ function DevicePage() {
                 </p>
               )}
 
-              {connection.status === "incompatible" && (
+              {libActive && (
+                <div data-testid="lib-connected">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="font-mono text-[14px] text-[var(--ink)]" data-testid="status">
+                      Stem Tape SP-1 connected · song library
+                    </p>
+                    <button className="st-btn st-btn--quiet" data-testid="disconnect" onClick={() => void disconnect()}>
+                      Disconnect
+                    </button>
+                  </div>
+                  <p className="mt-2 font-mono text-[12px] text-[var(--ink-dim)]">
+                    Playback is paused on the SP-1 while it is connected here. When you disconnect, it loads the selected song.
+                  </p>
+                </div>
+              )}
+
+              {!libActive && connection.status === "incompatible" && (
                 <div data-testid="incompatible">
                   <p className="font-mono text-[14px] text-[var(--ink)]" data-testid="status">
                     This SP-1 answered, but it speaks a different song format.
@@ -948,6 +1060,32 @@ function DevicePage() {
           </div>
         </section>
 
+        {connected && libClient && libScreen && (
+          <SongLibraryPanel
+            client={libClient}
+            deviceKey={libKey}
+            screen={libScreen}
+            store={libStores.store}
+            cache={libStores.cache}
+            queue={libStores.queue}
+            localVersion={localVersion}
+            onScreenChange={(next) => {
+              setLibScreen(next);
+              setLibrary(null);
+            }}
+            onLog={say}
+            onLinkLost={() => void disconnect()}
+          />
+        )}
+
+        {connected && !libScreen && !mockMode && caps && (
+          <p className="up-card font-mono text-[12px] text-[var(--ink-dim)]" data-testid="lib-legacy-note">
+            Update the SP-1 firmware to st78 for multiple songs.
+          </p>
+        )}
+
+        {!libActive && (
+          <>
         {/* what the SP-1 is holding */}
         <section className="up-card" data-testid="library">
           <div className="up-card__head">
@@ -1105,6 +1243,9 @@ function DevicePage() {
           )}
         </section>
 
+
+          </>
+        )}
 
         {/* 2 — load stems */}
         <section
@@ -1348,6 +1489,8 @@ function DevicePage() {
           )}
         </section>
 
+        {!libActive && (
+          <>
         {/* 3 — upload */}
         <section className="up-card" data-testid="step-upload">
           <div className="up-card__head">
@@ -1536,6 +1679,9 @@ function DevicePage() {
         </section>
 
         {/* advanced — collapsed, off the normal path */}
+          </>
+        )}
+
         <details className="up-card" data-testid="advanced">
           <summary className="cursor-pointer font-mono text-[13px] uppercase tracking-[0.18em] text-[var(--ink)]">
             advanced &amp; diagnostics
