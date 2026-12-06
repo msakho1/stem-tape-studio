@@ -119,6 +119,8 @@ compete; §17 gives the full priority order.
 | FX mode: hold T*n* + VOL− / VOL+ | Overlay open, FUNCTION up | Effect *n*'s parameter | 9.5 |
 | FX mode: FUNCTION + hold T*n* 600 ms | Overlay open | FX target = stem *n* (same stem again → master) | 9.6 |
 | FX mode: FUNCTION + VOL− / VOL+ | Overlay open, no loop owning Volume | Step the FX target | 9.6 |
+| **FUNCTION + VOL+** | No loop active, FX mode closed | **Next song** (st78) | 3.2 |
+| **FUNCTION + VOL−** | No loop active, FX mode closed | **Restart the song**; again within 2 s → **previous song** (st78) | 3.2 |
 | FUNCTION + rocker | Playing | Master scratch | 10 |
 | FUNCTION + rocker held 750 ms one way | Master scratch | Scrub at 1.5× | 11 |
 | FUNCTION + move Fader *n* ≥ 48 counts | Playing | Independent stem scratch (st77) | 12 |
@@ -187,16 +189,69 @@ compete; §17 gives the full priority order.
 | Edge case | A transfer session (§16.1) stops playback. |
 | Sources | `st_ctl.c` (`play_tap`, `play_fn_chord`); `main.c` `stem_ctl_apply()`, `stem_streams_at_song_end()` / `stem_streams_rewind_to_start()`, end-of-song handling (`g_stem_eof_req`); `st_inertia.h` (`ST_INERTIA_SPINUP_MS 350`, `ST_INERTIA_SPINDOWN_MS 600`). |
 
-### 3.2 Song selection on the device — PLANNED
+### 3.2 Song navigation — IMPLEMENTED (st78, not yet hardware-tested)
 
-There is **no on-device song selection** in st77. The device holds the
-active song plus one rollback copy (A/B), chosen at boot; a new song arrives
-by USB upload (§16.1).
+The SP-1 holds a **playlist** of up to 64 songs (§16.1). One is *selected*;
+it is the one PLAY plays, and the selection survives power-off.
 
-- Next/previous song from the SP-1 is specified for v1.3 and **not
-  started** (`docs/stem-tape-v1.3-multi-song-library.md`).
-- The inherited `next_slot()` ("FUNCTION tap advances song") still exists in
-  `main.c` but is **never called**.
+| | |
+|---|---|
+| **Next song** | Hold **FUNCTION**, press **VOL+** once. |
+| **Restart the song** | Hold **FUNCTION**, press **VOL−** once. |
+| **Previous song** | Hold **FUNCTION**, press **VOL−**, then **VOL− again within 2 s**. Each further VOL− inside the window goes back one more song. |
+| Required state | No loop active, and FX mode closed (see "Ownership" below). Playing or stopped. |
+| When it acts | One press, one action. A tap acts when it is **released**; a press held longer acts **120 ms** after it began. Holding the button does nothing more. |
+| The 2 s window | Opens on a restart, restarts on each previous, measured from the press that was accepted. After it closes, VOL− is a restart again. FUNCTION may stay held between presses, or be released and pressed again inside the window. A **next** closes it. |
+| Ends of the playlist | Next from the last song goes to the first. Previous from the first goes to the last. |
+| Playing | The current song ends on a 5 ms fade (no click); the new song starts **from its beginning**, playing, all four stems together, on the normal tape spin-up (350 ms). |
+| Stopped | The new song is selected and stays stopped. A restart returns to the beginning without starting. |
+| Several quick presses | Each counts. Five fast VOL+ presses land five songs on, however long a song takes to load. |
+| One song | Next, previous and restart all restart it. |
+| No songs | Nothing changes; the "empty" lights show. |
+| End of a song | Unchanged: it **stops**. There is no automatic advance to the next song. |
+| Lights | Track row only — see §14.6. Next: a light runs T1→T4. Previous: T4→T1. Restart: all four, collapsing to T1. |
+| Power-off hold | Unaffected. A Volume press is another control down, so it stops the 5 s FUNCTION clock by itself; FUNCTION held alone afterwards still powers off after 5 s. |
+
+**What a song change keeps and resets**
+
+| | Next / Previous | Restart |
+|---|---|---|
+| Play / stop state, master volume, stem volumes, LED brightness | kept | kept |
+| Latched effects, effect parameters, FX target | kept | kept |
+| Echo tail, stutter fragment, filter state (the *sound* in the effects) | cleared | cleared |
+| Pitch and half speed | **reset** | **kept** |
+| Loop, reverse, any scratch in progress | cleared | cleared |
+| Playhead | beginning | beginning |
+
+**Ownership of FUNCTION + Volume** (see §17 rule 3a)
+
+1. A loop is active → FUNCTION + VOL± resizes the loop (§8.4).
+2. FX mode is open and no loop → FUNCTION + VOL± steps the FX target (§9.6).
+3. Neither → song navigation.
+
+A **latched effect with FX mode closed does not block navigation.** A loop
+starting, FX mode opening or a USB transfer beginning cancels a pending
+"previous": the next FUNCTION + VOL− is a restart.
+
+**Edge cases**
+
+- Release **FUNCTION last**. If FUNCTION is lifted before a quick Volume tap
+  is released, the tap is a master-volume step — the same rule as loop resize
+  and the FX target walk.
+- FUNCTION + **both** Volume buttons within 120 ms is the FX-mode chord
+  (§9.1), not a next-then-previous.
+- If the chosen song cannot be read, the previous song is loaded again from
+  its beginning and the "failed" lights show.
+- On a device still using v1.3 single-song storage the playlist is that one
+  song: all three gestures restart it.
+
+Sources: `st_songnav.h` (`st_nav_press()`, `st_fnvol_owner()`,
+`ST_NAV_BACK_WINDOW_MS 2000`, `st_nav_audio_step()`, `st_nav_fade_out()`);
+`st_fx_ctl.c` `chord_service()` (the one-per-press edge);
+`main.c` `song_nav_press()`, `song_nav_housekeeping()`, the FUNCTION branch's
+navigation block, `lib_nav_service()`, `lib_stage_song()`, the reload fence in
+`looper_audio_block()`; `docs/stem-tape-library-st78.md` §5–§6.
+Tests: `tests/test_song_nav.c` (18 cases), 28 mutations.
 
 ---
 
@@ -567,9 +622,13 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
    - S1 = loop marker (§8.6).
    - Then the FX layer (§9.7), reverse (§7), master scratch (§10–11) and
      stem scratch (§12).
-   - The **acknowledgement flash** (§9.8) is drawn last, over everything.
+   - The **acknowledgement flash** (§9.8) is drawn over all of that.
 6. **Powered on, not playing**: side row = **battery gauge**.
 7. Untrusted battery reading: side row dark (a level is never invented).
+
+**Song-navigation confirmations** (§14.6, st78) are drawn last of all, over
+whichever of 4–7 applies, on the Track row only. Shutdown, boot and transfer
+(1–3) still outrank them.
 
 The power-off countdown (§2.2) is drawn directly by the FUNCTION branch
 over the frame.
@@ -608,6 +667,48 @@ The Track row while playing shows each stem's audio level, brightness only
 is not tied to the tempo: a silent stem is dark.
 
 Source: `st_stem_meter.h`.
+
+---
+
+### 14.6 Song navigation — IMPLEMENTED (st78, not yet hardware-tested)
+
+Track row only (T1–T4). The side row is never touched: it keeps the beat
+while playing and the battery gauge while stopped. Each pattern replaces the
+Track row for its duration; the frame underneath is back on the next frame.
+"On" is full brightness (255).
+
+| Event | Pattern | Step | Total |
+|---|---|---|---|
+| Next | one light runs **T1 → T2 → T3 → T4** | 45 ms | **180 ms** |
+| Previous | one light runs **T4 → T3 → T2 → T1** | 45 ms | **180 ms** |
+| Restart | all four, then the bar collapses to T1: **T1234 → T123 → T12 → T1** | 50 ms | **200 ms** |
+| Empty playlist | **T1 + T4** on, off, on (T2, T3 dark) | 80 ms | **240 ms** |
+| Failed to load | **all four**: on, off, on, off, on | 50 ms | **250 ms** |
+| Loading | **T2 + T3** steady at level 110 (43 %) | — | from the end of the confirmation until the song is in; normally too short to see |
+
+Frame-by-frame, for an animated guide (levels T1 T2 T3 T4):
+
+```
+NEXT      0-44 ms   255   0   0   0        PREVIOUS  0-44 ms     0   0   0 255
+         45-89 ms     0 255   0   0                 45-89 ms     0   0 255   0
+        90-134 ms     0   0 255   0                90-134 ms     0 255   0   0
+       135-179 ms     0   0   0 255               135-179 ms   255   0   0   0
+
+RESTART   0-49 ms   255 255 255 255        EMPTY     0-79 ms   255   0   0 255
+         50-99 ms   255 255 255   0                80-159 ms     0   0   0   0
+       100-149 ms   255 255   0   0               160-239 ms   255   0   0 255
+       150-199 ms   255   0   0   0
+
+FAILED    0-49 ms   255 255 255 255        LOADING             0 110 110   0
+         50-99 ms     0   0   0   0
+       100-149 ms   255 255 255 255
+       150-199 ms     0   0   0   0
+       200-249 ms   255 255 255 255
+```
+
+Source: `st_led_mvp.h` (`ST_LED_NAV_*`), `st_led_mvp.c` `layer_nav()`;
+`main.c` `song_nav_show()`, `led_service()`. Tests: `tests/test_st_led_mvp.c`
+`case_song_nav` (every millisecond of every pattern, in three contexts).
 
 ---
 
@@ -650,14 +751,17 @@ recorded for stem mode**. Recommended for the public guide: **omit**
   on hardware. This is noted as a source finding (§19).
 - Source: `main.c` FUNCTION branch (`bj_cnt`, `jump_to_slot()`).
 
-### 15.4 FUNCTION + Volume / rocker → chop surface
+### 15.4 FUNCTION + Volume / rocker → chop surface — REMOVED for Volume (st78)
 
-- With no loop running and FX mode closed, FUNCTION + VOL± steps the Looper's
-  chop offset, and saves it.
-- On a stem song, FUNCTION + rocker is master scratch, so the rocker half of
-  the chop surface is unreachable there.
-- No effect on stem playback.
-- Source: `main.c` FUNCTION branch (`g_chop_div`, `g_chop_off`).
+- Through st77, with no loop running and FX mode closed, FUNCTION + VOL±
+  stepped the Looper's chop offset. It acted on a Looper recording this
+  firmware never has, and had no effect on stem playback.
+- **st78: FUNCTION + VOL± is song navigation (§3.2).** The chop offset is no
+  longer reachable from Volume.
+- FUNCTION + rocker is master scratch on a stem song, so the rocker half of
+  the chop surface is unreachable there, as before.
+- Source: `main.c` FUNCTION branch (navigation block, then `g_chop_div`,
+  `g_chop_off` for the rocker bands only).
 
 ---
 
@@ -670,9 +774,27 @@ recorded for stem mode**. Recommended for the public guide: **omit**
 | Started by | The **host** (companion app) over USB CDC, by sending the 8-byte marker `SP1XFER!`. There is no button gesture. |
 | On entry | Playback **stops**. Loop memory is released. |
 | During | **Track row blinks at about 3 Hz**; side row shows the battery gauge. Counts as activity for the idle timer. **Does not** block the 5 s power-off. |
-| Exit | Host command `X`, or automatically after **15 s** with no command. A committed upload reloads the new song after the following flush. |
-| Safety | Uploads write only to the inactive half of the A/B storage; a power loss mid-upload keeps the previous song. |
-| Sources | `main.c` `xfer_service()` (`MAGIC "SP1XFER!"`, 15 s timeout), `stem_song_post_commit_reload()`; `docs/stem-tape-transfer-v1.1.md`, `docs/stem-tape-bulk-upload-v1.md`. |
+| Exit | Host command `X`, or automatically after **15 s** with no command. If the library or the selection changed, the selected song is loaded — stopped, at its beginning. |
+| Sources | `main.c` `xfer_service()` (`MAGIC "SP1XFER!"`, 15 s timeout), `xfer_lib_command()`, `lib_xfer_exit()`, `stem_song_post_commit_reload()`. |
+
+**Two kinds of storage** — the device tells the companion which it has:
+
+| | v1.3 single-song storage | Song library (st78) |
+|---|---|---|
+| Holds | one song (plus a rollback copy) | up to 64 songs and a playlist |
+| Upload | replaces the song; written to the inactive half | adds, replaces or deletes one song at a time; reorders without re-sending audio |
+| Safety | a power loss mid-upload keeps the previous song | every change is all-or-nothing; a song is playable only after its audio has been read back and verified |
+| Reached by | every device until a companion converts it | a companion's explicit "create library" command; the existing song is kept where it is |
+| Companion | existing or new | new (an existing companion is read-only) |
+
+Installing st78 does not convert the storage; it stays v1.3 until a companion
+asks. Conversion is one-way.
+
+Specification: `docs/stem-tape-library-protocol.md` (the `L` verb);
+`docs/stem-tape-library-st78.md` (architecture, capacity, limitations);
+`docs/stem-tape-transfer-v1.1.md`, `docs/stem-tape-bulk-upload-v1.md` (v1.3).
+Status: IMPLEMENTED, not yet hardware-tested. Tests:
+`tests/test_song_library.c` (27 cases; power cut at every write), 31 mutations.
 
 ### 16.2 Firmware recovery (UF2 bootloader) — OUTSIDE THIS FIRMWARE
 
@@ -702,6 +824,13 @@ is in the named source.
    This outranks master volume, effect parameters and target stepping
    (`st_vol_route.h` rule 2, `st_fx_ctl.c` `param_service()` /
    `target_service()`).
+3a. **FUNCTION + Volume has exactly one owner** (st78, `st_songnav.h`
+   `st_fnvol_owner()`):
+   - a loop is active → the loop (rule 3);
+   - else FX mode is open → the FX target walk (§9.6);
+   - else → **song navigation** (§3.2).
+   A latched effect with FX mode closed is not FX mode being open. One press
+   is one action in all three: they share the overlay's one-per-press edge.
 4. **Track buttons**:
    - FUNCTION held → reverse / latch / target, never solo (`st_ctl.c`
      `fn_trk`);
@@ -738,7 +867,8 @@ is in the named source.
     - FUNCTION + PLAY tiers;
     - inherited bank jump;
     - FX chord;
-    - inherited chop surface;
+    - **song navigation** (FUNCTION + VOL±, st78);
+    - inherited chop surface (rocker bands only);
     - tap tempo / grid clear;
     - idle countdown.
 
@@ -746,7 +876,8 @@ is in the named source.
 
 ## 18. Known limitations and edge cases (whole system)
 
-1. **st77 is not hardware-tested** — independent stem scratch above all.
+1. **st77 and st78 are not hardware-tested** — independent stem scratch
+   (st77), and the song library and song navigation (st78).
 2. The **side-row direction** (S1 at the PLAY end) is not hardware-confirmed.
 3. The **PLAY + Track ladder voltages** are predicted, not measured. Two or
    more Track buttons under PLAY read as PLAY only.
@@ -767,8 +898,15 @@ is in the named source.
 11. **Battery gauge thresholds** are uncalibrated placeholders.
 12. The **FUNCTION + PLAY mode-toggle animation** keeps the control loop busy
     for up to about 1.4 s (audio unaffected).
-13. **No on-device song selection** (planned for v1.3).
+13. **Song navigation** (st78): no automatic advance at the end of a song; a
+    playing song starts on the 350 ms spin-up after a change (no crossfade);
+    the silent gap during a change is unmeasured; release FUNCTION last or a
+    quick tap becomes a volume step. Full list:
+    `docs/stem-tape-library-st78.md` §10.
 14. The FX "pairing" hold (≥ 2 s) does nothing.
+15. **Song library** (st78): 64 songs at most; no defragmentation; a
+    replacement needs room for both copies; an interrupted upload restarts
+    that song; the device's real storage capacity has not been measured.
 
 ---
 
@@ -808,4 +946,6 @@ authoritative**. They are recorded so the public guide does not inherit them.
 | Power | `st_pwr_hold.h/.c`, `st_pwr_idle.h/.c`; `main.c` `power_hold_service()`, `power_off()` |
 | Lights | `st_led_mvp.h/.c`, `st_stem_meter.h`; `main.c` `led_service()` |
 | Transfer | `main.c` `xfer_service()`; `st_transfer*.c`, `st_bulk_xfer.c` |
+| Song library (st78) | `st_lib.h/.c` (catalog, playlist, allocation, migration), `st_lib_proto.h/.c` (the `L` verb); `main.c` `lib_meta_write()`, `xfer_lib_command()`, boot mount |
+| Song navigation (st78) | `st_songnav.h`; `main.c` `song_nav_press()`, `song_nav_housekeeping()`, `lib_nav_service()`, `lib_stage_song()`; `st_led_mvp.c` `layer_nav()` |
 | Recovery | UF2 bootloader (separate image); `main.c` removal note |

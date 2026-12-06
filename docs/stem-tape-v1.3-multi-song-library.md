@@ -1,5 +1,15 @@
 # Stem Tape v1.3 — a true multi-song library
 
+> **Superseded by st78.** The multi-song library this document proposed is
+> implemented: see [`stem-tape-library-st78.md`](stem-tape-library-st78.md)
+> (architecture, capacity, limitations, hardware checklist) and
+> [`stem-tape-library-protocol.md`](stem-tape-library-protocol.md) (the `L`
+> verb). Where the two differ, those describe what was built. The open
+> questions below were settled as: the catalog is the atomic unit and lives in
+> the spare range below the song pool; audio extents are contiguous and are
+> never moved; the catalog is committed header-last into the non-current copy
+> and then mirrored; migration adopts the existing v1.3 extent in place.
+
 **Status: specified, deliberately not started.** v1.2 planar playback and
 per-track reverse must be proven on hardware first. Two unverified storage
 migrations in flight at once is how a device ends up with a fault nobody can
