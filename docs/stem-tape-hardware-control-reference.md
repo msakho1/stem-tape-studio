@@ -14,16 +14,24 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st77`** (boot banner `STEMTAPE BUILD st77`) |
-| Firmware source commit | `651d5c0` — *st77: independent stem scratch* |
-| Built and released at | `1e5e600d5ea2c8bf5474186661659ee508632f34` (CI run 47585740178, four jobs green) |
-| Repository tip when this was written | `bec917d` (documentation only — no firmware change after `651d5c0`) |
-| Binary | 142,364 B, SHA-256 `3998af7d6c7bcc15b01c8b4a732a6b406d06c305993719b8f69df15e2d2a0f1f` |
+| Build tag | **`st78`** (boot banner `STEMTAPE BUILD st78`) |
+| Firmware source commits | `0bd34ee` — *st78: multi-song library, playlist and song navigation*; `be3390c` (one fix) |
+| Built and released at | `be3390c3e7719675cecb88466dc26d18e51e4b8e` (CI run 47703836398, four jobs green) |
+| Binary | 153,364 B, SHA-256 `2fb66920bd1e990ef9046c0c6e2dcc692816946d54c5a3cb2e162c1183ea82cc` |
+| Previous build | `st77`, `1e5e600` — 142,364 B, SHA-256 `3998af7d6c7bcc15b01c8b4a732a6b406d06c305993719b8f69df15e2d2a0f1f` |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
-Every statement below was checked against the source at that commit. Where
-the historical documentation, or a source comment, disagrees with the code,
-**the code is described** and the disagreement is listed in §19.
+Sections 0–2 and 4–13 were verified line by line against the source at st77.
+**st78 changed**: §3.2 (song navigation, new), §14.1 and §14.6 (its lights),
+§15.4 (the inherited FUNCTION + Volume surface it replaces), §16.1 (USB
+transfer and the song library), §17 rule 3a (ownership of FUNCTION +
+Volume), and the limitations. Those were written against the st78 source.
+Nothing else in the control surface was touched: the st78 change adds one
+block to the FUNCTION branch below the scratch sessions, and every existing
+gate and its mutations still pass.
+
+Where the historical documentation, or a source comment, disagrees with the
+code, **the code is described** and the disagreement is listed in §19.
 
 ### 0.2 Status labels
 

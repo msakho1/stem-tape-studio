@@ -597,4 +597,107 @@ needs `L`; steps marked **(old companion)** use the existing build.
 
 ## 12. Build identity and verification
 
-Filled in from the CI run that built the binary — see the end of this file.
+### 12.1 The binary
+
+| | |
+|---|---|
+| Build tag | **`st78`** (boot banner `STEMTAPE BUILD st78`) |
+| Built at commit | `be3390c3e7719675cecb88466dc26d18e51e4b8e` |
+| CI run | [47703836398](https://github.com/msakho1/stem-tape-studio/actions/runs/47703836398) — four jobs green (`build` 19 steps, `stemtape-player` 89, `stemtape-m0` 24, `release-report` 4) |
+| Binary | `stemtape_player.bin`, **153,364 bytes**, in the run's `stemtape-player-audit` artifact |
+| SHA-256 | `2fb66920bd1e990ef9046c0c6e2dcc692816946d54c5a3cb2e162c1183ea82cc` |
+| Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
+
+The firmware source is `0bd34ee` (st78) plus `be3390c` (one fix to how an
+open upload is closed on the quiesce-timeout exit; see 12.4). Commits after
+`be3390c` on the branch are documentation only and build nothing.
+
+### 12.2 Resources against st77 (from the linked image — AUTOMATED)
+
+| | st77 (`1e5e600`) | st78 (`be3390c`) | Change |
+|---|---:|---:|---:|
+| Binary | 142,364 B | 153,364 B | +11,000 B |
+| Flash used | — | 153,364 B of 892 KB (16.8 %) | |
+| RAM used | 224,990 B | 226,014 B | **+1,024 B** |
+| RAM free | 37,154 B | **36,130 B** | −1,024 B |
+| RAM floor (gate) | 32,768 B | 32,768 B | unchanged; 3,362 B of headroom |
+| "stemtape" RAM category | — | 2,449 B of a 4,096 B cap | `g_lib` is 868 B of it |
+| `stem_audio_block` stack frame | 396 B | 396 B | 0 |
+| `stem_render_run` stack frame | 252 B | 252 B | 0 |
+| `st_fx_process_block` stack frame | 100 B | 100 B | 0 |
+| `ladder_read()` call sites | 10 | 10 | 0 |
+| `emmc_write_blocks()` call sites | 2 | 3 | +1 (`lib_meta_write()`) |
+
+The RAM increase is exactly the library's static state (§9). No audio buffer
+grew and none was added.
+
+### 12.3 Automated verification (CI run 47703836398)
+
+| Gate | Result |
+|---|---|
+| Song library, `tests/test_song_library.c` | 27 cases, 396 checks, 0 failures |
+| Song navigation, `tests/test_song_nav.c` | 18 cases, 111 checks, 0 failures |
+| LED acceptance matrix, `tests/test_st_led_mvp.c` | 16 cases, 566 checks, 0 failures |
+| Song-library mutations | **31 of 31** turn the gate red |
+| Song-navigation mutations | **28 of 28** turn a gate red |
+| The 15 existing mutation suites | **300 of 300** still red (12 + 11 + 5 + 11 + 8 + 6 + 25 + 7 + 36 + 6 + 12 + 55 + 39 + 38 + 29) |
+| Mutations in total | **359 across 17 suites** |
+| Every existing host gate (scratch, scrub, stem scratch, loop, reverse, FX, transport, power, LED…) | green — 52 host test programs |
+| Wiring check, including the new section N | GATE PASSED |
+| Persistence safety gate | PASS — every `emmc_write_blocks` call site is inside one of the 3 allowed adapters |
+| Symbol gate | `lib_meta_write`, `st_lib_mount`, `st_lib_get_song`, `st_lib_meta_write_allowed`, `st_lib_upload_allows`, `st_lib_proto_handle`, `st_fx_reset` present |
+| RAM inventory | PASS — 36,130 B free, floor 32,768 B |
+| Transfer-quiesce gate and its self-test | PASS — all 13 mutants caught |
+| Power liveness, declared-before-use, link closure, classic-source absence | PASS |
+
+What the power-cut sweep covers (cut points = writes × 3 failure modes):
+
+| Transaction | Writes | Cut points | Neither-before-nor-after |
+|---|---:|---:|---:|
+| upload a song | 52 | 156 | 0 |
+| replace a song | 52 | 156 | 0 |
+| delete | 2 | 6 | 0 |
+| reorder | 2 | 6 | 0 |
+| delete / upload after many generations | 2 / 52 | 6 / 156 | 0 |
+| migrate a v1.3 song | 8 | 24 | 0 |
+| first init on blank storage | 6 | 18 | 0 (one torn-header point fails closed to CORRUPT — §10.12) |
+
+### 12.4 What the gates found on the way
+
+Recorded because a gate that never fails has not shown it can.
+
+1. **The catalog header bound nothing.** It stored a CRC taken over each
+   record block. A record embeds a descriptor that ends in its own CRC, and a
+   CRC taken across data followed by that data's own CRC no longer depends on
+   the data: it was the same value for every intact record in a slot. An
+   older, well-formed record of a replaced song was accepted under a newer
+   header. `test_a_stale_record_is_not_the_library` caught it; the header now
+   holds each descriptor's own CRC. Mutation LB-2 re-introduces it.
+2. **Falling back a generation could resurrect a deleted song's extent** after
+   that extent had been reused. Review of the first sweep's design; fixed by
+   mirroring every commit and refusing to allocate until the mirror is done
+   (§2.4). `test_freed_space_is_not_reused_while_an_older_copy_claims_it`.
+3. **A damaged copy was taken for a good mirror** when its header still read.
+   Caught by the corruption test; mount now treats any copy it had to fall
+   back from as bad.
+4. **A quick tap could have been missed.** Navigation was first written on a
+   raw three-pass debounce, which sat behind the FX chord detector's 120 ms
+   hold-back. Found by reading the routing before it shipped; navigation now
+   uses the same one-per-press edge as loop resize and the FX target walk.
+5. **The side LEDs would have flashed the battery gauge mid-playback** at
+   every song change. Found by review; fixed in `led_service()`.
+6. **The first CI build failed one step**: the transfer-quiesce gate's
+   self-test removes the escape's four lines by exact text, and a call had
+   been inserted between them. The escape is back to exactly what it was.
+
+### 12.5 What is not verified
+
+- Anything on hardware: how a change sounds, the length of the gap, the look
+  of the lights, the feel of the gesture, real eMMC timing and failure
+  behaviour, upload throughput, the device's capacity, the streamer thread's
+  stack high-water mark.
+- `main.c` itself is not executed by any host test. Its half is held by the
+  wiring check (text and order) and by the gates that link the code it calls.
+- A real companion: no client for the `L` verb exists yet. The protocol was
+  exercised by the host test's own client and by the example frames in the
+  specification, which that same code generated.
