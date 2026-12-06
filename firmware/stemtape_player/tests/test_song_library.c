@@ -54,6 +54,7 @@ static bool     d_dead;            /* power is gone: everything fails */
 static uint32_t d_flushes;
 static uint32_t d_kicks;
 static uint32_t d_song_block_writes;  /* writes that landed in the song pool */
+static int32_t  d_lie_at = -1;     /* the write index that lands wrong but reports success */
 
 static bool d_read(void *ctx, uint32_t block, uint8_t *buf, uint32_t n)
 {
@@ -87,8 +88,11 @@ static bool d_write(void *ctx, uint32_t block, const uint8_t *buf, uint32_t n)
 			d_dead = true;
 			return false;
 		}
-		d_writes++;
 		memcpy(disk[block + i], buf + i * 512u, 512u);
+		if (d_lie_at >= 0 && (int32_t)d_writes == d_lie_at) {
+			disk[block + i][77] ^= 0x20u;     /* one bit, silently */
+		}
+		d_writes++;
 		if (block + i >= BASE + 16u) {
 			d_song_block_writes++;
 		}
@@ -120,6 +124,7 @@ static void arm(int32_t cut_at, int kind)
 	d_cut_at = cut_at;
 	d_cut_kind = kind;
 	d_dead = false;
+	d_lie_at = -1;
 }
 
 static void power_on(void)
@@ -325,6 +330,21 @@ static bool song_audio_ok(uint32_t song_id)
 		}
 	}
 	return false;
+}
+
+/* st_lib_reorder() takes ids as they arrive on the wire. */
+static st_lib_status_t reorder(const uint32_t *ids, uint32_t n)
+{
+	uint8_t le[4u * ST_LIB_MAX_SONGS];
+	uint32_t i;
+
+	for (i = 0; i < n && i < ST_LIB_MAX_SONGS; i++) {
+		le[4u * i] = (uint8_t)ids[i];
+		le[4u * i + 1u] = (uint8_t)(ids[i] >> 8);
+		le[4u * i + 2u] = (uint8_t)(ids[i] >> 16);
+		le[4u * i + 3u] = (uint8_t)(ids[i] >> 24);
+	}
+	return st_lib_reorder(&lib, &IO, work, le, n);
 }
 
 /* ---- snapshots: "the library is exactly this" ------------------------- */
@@ -536,7 +556,7 @@ static void test_ids_are_stable_and_never_reused(void)
 	ids[0] = id_c;
 	ids[1] = id_a;
 	ids[2] = id_b;
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_OK, "reorder");
+	CHECK(reorder(ids, 3u) == ST_LIB_OK, "reorder");
 	CHECK(st_lib_pos_of_id(&lib, id_a) == 1 && st_lib_pos_of_id(&lib, id_c) == 0,
 	      "ids follow their songs through a reorder");
 	CHECK(st_lib_delete(&lib, &IO, work, id_b) == ST_LIB_OK, "delete B");
@@ -561,7 +581,7 @@ static void test_reorder_moves_no_audio(void)
 	ids[0] = id_b;
 	ids[1] = id_c;
 	ids[2] = id_a;
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_OK, "reorder");
+	CHECK(reorder(ids, 3u) == ST_LIB_OK, "reorder");
 	CHECK(d_song_block_writes == 0u, "not one block of the song pool was written");
 	CHECK(d_writes - writes_before <= 4u, "a reorder is a handful of metadata writes: %u",
 	      (unsigned)(d_writes - writes_before));
@@ -575,33 +595,47 @@ static void test_reorder_moves_no_audio(void)
 	ids[0] = id_a;
 	ids[1] = id_a;
 	ids[2] = id_b;
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_ERR_BAD_ORDER, "a duplicate is refused");
+	CHECK(reorder(ids, 3u) == ST_LIB_ERR_BAD_ORDER, "a duplicate is refused");
 	ids[1] = 999u;
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_ERR_BAD_ORDER, "an unknown id is refused");
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 2u) == ST_LIB_ERR_BAD_ORDER, "a short list is refused");
+	CHECK(reorder(ids, 3u) == ST_LIB_ERR_BAD_ORDER, "an unknown id is refused");
+	CHECK(reorder(ids, 2u) == ST_LIB_ERR_BAD_ORDER, "a short list is refused");
 }
 
 static void test_delete_frees_space_and_best_fit_reuses_it(void)
 {
+	static const songdef_t SE = { 5u, 510u * 4u };   /* 4 sectors */
 	st_lib_space_t sp;
 	st_lib_song_t s;
-	uint32_t id_new, start_b;
+	uint32_t id_new, id_dd, id_e, start_b, start_d;
 
 	library_of_three();
+	CHECK(upload(&SD, "Delta", 0u, 0xFFFFu, &id_dd) == ST_LIB_OK, "upload D (3 sectors)");
+	CHECK(upload(&SE, "Echo", 0u, 0xFFFFu, &id_e) == ST_LIB_OK, "upload E (4 sectors)");
+	/* A[0,6) B[6,11) C[11,20) D[20,23) E[23,27) */
 	CHECK(st_lib_get_song(&lib, &IO, work, 1u, &s) == ST_LIB_OK, "B reads");
 	start_b = s.start_block;
-	CHECK(st_lib_delete(&lib, &IO, work, id_b) == ST_LIB_OK, "delete B (the middle song)");
+	CHECK(st_lib_get_song(&lib, &IO, work, 3u, &s) == ST_LIB_OK, "D reads");
+	start_d = s.start_block;
+	CHECK(st_lib_delete(&lib, &IO, work, id_b) == ST_LIB_OK, "delete B: a 5-sector hole, low");
+	CHECK(st_lib_delete(&lib, &IO, work, id_dd) == ST_LIB_OK, "delete D: a 3-sector hole, higher");
 	st_lib_space(&lib, &sp);
-	CHECK(sp.used_blocks == (6u + 9u) * 16u, "its blocks are free again");
-	CHECK(sp.largest_free_blocks == sp.total_blocks - (6u + 5u + 9u) * 16u,
-	      "largest extent is the tail, not the 5-sector hole");
-	CHECK(sp.free_blocks == sp.largest_free_blocks + 5u * 16u, "fragmented: free > largest");
-	/* A 3-sector song fits the 5-sector hole: best fit puts it there. */
-	CHECK(upload(&SD, "Delta", 0u, 0xFFFFu, &id_new) == ST_LIB_OK, "upload a 3-sector song");
-	CHECK(st_lib_get_song(&lib, &IO, work, 2u, &s) == ST_LIB_OK && s.start_block == start_b,
-	      "it went into the hole B left (best fit), not the tail");
-	CHECK(every_song_verifies(), "A, C and D verify");
+	CHECK(sp.used_blocks == (6u + 9u + 4u) * 16u, "their blocks are free again");
+	CHECK(sp.largest_free_blocks == sp.total_blocks - 27u * 16u,
+	      "largest extent is the tail, not either hole");
+	CHECK(sp.free_blocks == sp.largest_free_blocks + 8u * 16u, "fragmented: free > largest");
+	/* A 3-sector song fits both holes and the tail. First fit would take
+	 * the low 5-sector hole and leave 2 useless sectors; best fit takes the
+	 * hole it fills exactly. */
+	CHECK(upload(&SD, "Delta again", 0u, 0xFFFFu, &id_new) == ST_LIB_OK, "upload a 3-sector song");
+	CHECK(st_lib_get_song(&lib, &IO, work, (uint32_t)st_lib_pos_of_id(&lib, id_new), &s) == ST_LIB_OK &&
+	      s.start_block == start_d,
+	      "it went into the 3-sector hole (best fit), not the lower 5-sector one");
+	CHECK(s.start_block != start_b, "the 5-sector hole is still whole");
+	st_lib_space(&lib, &sp);
+	CHECK(sp.free_blocks == sp.largest_free_blocks + 5u * 16u, "one 5-sector hole left, plus the tail");
+	CHECK(every_song_verifies(), "every song verifies");
 	CHECK(st_lib_delete(&lib, &IO, work, 4242u) == ST_LIB_ERR_NOT_FOUND, "deleting nothing is refused");
+	(void)id_e;
 }
 
 static void test_full_storage_and_too_many_songs(void)
@@ -751,7 +785,7 @@ static void test_selection_persists_by_song_not_position(void)
 	ids[0] = id_c;
 	ids[1] = id_b;
 	ids[2] = id_a;
-	CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_OK, "reorder");
+	CHECK(reorder(ids, 3u) == ST_LIB_OK, "reorder");
 	CHECK(st_lib_selected_id(&lib) == id_c && lib.sel_pos == 0u, "the selection followed the song");
 	mount();
 	CHECK(st_lib_selected_id(&lib) == id_c, "and does after a power cycle");
@@ -760,6 +794,20 @@ static void test_selection_persists_by_song_not_position(void)
 	mount();
 	CHECK(st_lib_selected_id(&lib) == id_a, "the newest of several selections wins");
 	CHECK(st_lib_select(&lib, &IO, work, 3u, true) == ST_LIB_ERR_NOT_FOUND, "no position 3");
+
+	/* deleting a DIFFERENT song: the selection stays on its song */
+	CHECK(st_lib_select(&lib, &IO, work, 0u, true) == ST_LIB_OK, "select C (position 0)");
+	CHECK(st_lib_select(&lib, &IO, work, 2u, true) == ST_LIB_OK, "select A (position 2)");
+	{
+		uint32_t id_x;
+
+		CHECK(upload(&SD, "Delta", 0u, 0u, &id_x) == ST_LIB_OK, "insert D at the front");
+		CHECK(st_lib_selected_id(&lib) == id_a && lib.sel_pos == 3u,
+		      "an insert ahead of it: still A, now at position 3");
+		CHECK(st_lib_delete(&lib, &IO, work, id_x) == ST_LIB_OK, "delete D again");
+		CHECK(st_lib_selected_id(&lib) == id_a && lib.sel_pos == 2u,
+		      "a delete ahead of it: still A, back at position 2");
+	}
 
 	/* deleting the selected song selects what took its place */
 	CHECK(st_lib_delete(&lib, &IO, work, id_a) == ST_LIB_OK, "delete the selected (last) song");
@@ -810,7 +858,7 @@ static st_lib_status_t txn_reorder(void)
 {
 	uint32_t ids[3] = { id_c, id_a, id_b };
 
-	return st_lib_reorder(&lib, &IO, work, ids, 3u);
+	return reorder(ids, 3u);
 }
 
 static void test_power_cut_during_upload(void)
@@ -850,7 +898,7 @@ static void test_power_cut_across_many_generations(void)
 		ids[0] = st_lib_id_at(&lib, 1u);
 		ids[1] = st_lib_id_at(&lib, 2u);
 		ids[2] = st_lib_id_at(&lib, 0u);
-		CHECK(st_lib_reorder(&lib, &IO, work, ids, 3u) == ST_LIB_OK, "rotate %d", i);
+		CHECK(reorder(ids, 3u) == ST_LIB_OK, "rotate %d", i);
 	}
 	CHECK(st_lib_id_at(&lib, 0u) == id_c && st_lib_id_at(&lib, 1u) == id_a, "playlist is C, A, B");
 	sweep("delete after rotations", txn_delete_b);
@@ -955,6 +1003,37 @@ static void test_migration_from_either_slot(void)
 {
 	migration_from(0u);
 	migration_from(1u);
+}
+
+/* A v1.3 song the library's own rules would not accept is not adopted: the
+ * device says so and stays exactly as it was, still playing it the old way. */
+static void test_migration_refuses_what_it_could_not_hold(void)
+{
+	st_stix_record_t r;
+	uint8_t blk[512];
+	snap_t before, after;
+	uint32_t writes;
+
+	blank_device();
+	legacy_song(&SC, 0u, 4u);
+	/* a record v1.3 accepts whose checksum-of-checksums does not add up */
+	st_stix_deserialize(disk[LAYOUT.index_a_start], &r);
+	r.song_checksum ^= 0x00010000u;
+	r.crc32 = 0u;
+	st_stix_serialize(&r, blk);
+	r.crc32 = st_stix_block_crc(blk);
+	st_stix_serialize(&r, blk);
+	memcpy(disk[LAYOUT.index_a_start], blk, 512u);
+	mount();
+	CHECK(lib.mode == ST_LIB_MODE_LEGACY && lib.song_count == 1u, "it mounts as v1.3 storage with its song");
+	snap(&before);
+	writes = d_writes;
+	CHECK(st_lib_init(&lib, &IO, work, ST_LIB_INIT_ADOPT_LEGACY) == ST_LIB_ERR_LEGACY_UNSAFE,
+	      "INIT + ADOPT: LEGACY_UNSAFE");
+	CHECK(d_writes == writes, "and nothing was written");
+	mount();
+	snap(&after);
+	CHECK(snap_eq(&before, &after) && lib.mode == ST_LIB_MODE_LEGACY, "the device is exactly as it was");
 }
 
 static void test_power_cut_during_migration(void)
@@ -1069,11 +1148,12 @@ static void test_corrupt_catalog_falls_back_or_fails_closed(void)
 static void test_freed_space_is_not_reused_while_an_older_copy_claims_it(void)
 {
 	st_lib_song_t s;
-	uint32_t b_start, cur, seq;
+	uint32_t b_start, cur, seq, gen0;
 
 	library_of_three();
 	CHECK(st_lib_get_song(&lib, &IO, work, 1u, &s) == ST_LIB_OK, "B reads");
 	b_start = s.start_block;
+	gen0 = lib.generation;
 
 	/* delete B; the power goes after the commit, before the mirror */
 	arm(1, CUT_DROP);
@@ -1082,6 +1162,11 @@ static void test_freed_space_is_not_reused_while_an_older_copy_claims_it(void)
 	mount();
 	CHECK(lib.song_count == 2u && st_lib_pos_of_id(&lib, id_b) < 0, "the delete committed");
 	CHECK(lib.mirror_ok == 0u, "but the mirror did not happen");
+	/* The new catalog must be NEWER than the one it replaced, not merely
+	 * different: which of two equal generations a mount takes is nobody's
+	 * decision. */
+	CHECK(lib.generation == gen0 + 1u, "and it is one generation on (%u -> %u)", (unsigned)gen0,
+	      (unsigned)lib.generation);
 
 	/* lose the newer copy now: the older one lists B, and B is intact */
 	cur = lib.active_copy == 0u ? ST_LIB_CAT_A_BLOCK : ST_LIB_CAT_B_BLOCK;
@@ -1121,6 +1206,104 @@ static void test_freed_space_is_not_reused_while_an_older_copy_claims_it(void)
 	CHECK(st_lib_upload_begin(&lib, &up, &IO, work, 48u, 0u) == ST_LIB_ERR_IO && !up.open,
 	      "if the mirror cannot be written, BEGIN fails and allocates nothing");
 	power_on();
+}
+
+/*
+ * A WRITE THAT REPORTS SUCCESS AND LANDS WRONG. The library reads back every
+ * catalog block it writes; what it then reports must be what a cold mount
+ * finds. "OK" with the old library on the disk would be the worst outcome
+ * there is: a host told its upload committed, and a song that is not there.
+ */
+static void lie_sweep(const char *name, st_lib_status_t (*txn)(void))
+{
+	snap_t before, after, got;
+	uint32_t writes, k;
+	int bad = 0, ok_runs = 0, refused = 0;
+
+	memcpy(disk0, disk, sizeof(disk));
+	power_on();
+	mount();
+	snap(&before);
+	(void)txn();
+	writes = d_writes;
+	mount();
+	snap(&after);
+
+	for (k = 0; k < writes; k++) {
+		st_lib_status_t st;
+
+		memcpy(disk, disk0, sizeof(disk));
+		power_on();
+		mount();
+		arm(-1, CUT_NONE);
+		d_lie_at = (int32_t)k;
+		st = txn();
+		power_on();
+		mount();
+		snap(&got);
+		if (st == ST_LIB_OK) {
+			ok_runs++;
+			if (!snap_eq(&got, &after)) {
+				bad++;
+				printf("  %s: write %u lied, the transaction said OK, and a cold "
+				       "mount does not find it\n", name, (unsigned)k);
+			}
+		} else {
+			refused++;
+			if (!snap_eq(&got, &before)) {
+				bad++;
+				printf("  %s: write %u lied, the transaction failed, and the "
+				       "library changed anyway\n", name, (unsigned)k);
+			}
+		}
+		if (!every_song_verifies()) {
+			bad++;
+		}
+	}
+	CHECK(bad == 0, "%s: %d of %u lying writes left the report and the disk disagreeing", name, bad,
+	      (unsigned)writes);
+	CHECK(refused > 0, "%s: a lying catalog write is caught and the transaction refused (%d)", name, refused);
+	printf("  %s: %u lying writes, %d refused, %d reported OK and were\n", name, (unsigned)writes,
+	       refused, ok_runs);
+	memcpy(disk, disk0, sizeof(disk));
+	power_on();
+	mount();
+}
+
+static void test_a_write_that_lies_is_caught(void)
+{
+	library_of_three();
+	lie_sweep("delete", txn_delete_b);
+	lie_sweep("reorder", txn_reorder);
+}
+
+/* A record block that is whole and well formed but is NOT the one the header
+ * vouches for -- here, the previous record of a slot that has since been
+ * replaced. Only the header's own CRC of the record tells them apart. */
+static void test_a_stale_record_is_not_the_library(void)
+{
+	static uint8_t old_rec[512];
+	snap_t good, got;
+	uint32_t cur, slot;
+
+	library_of_three();
+	slot = lib.playlist[1];
+	cur = lib.active_copy == 0u ? ST_LIB_CAT_A_BLOCK : ST_LIB_CAT_B_BLOCK;
+	memcpy(old_rec, disk[cur + 1u + slot], 512u);          /* B's record, as it is now */
+	CHECK(upload(&SD, "Bravo v2", id_b, 0u, NULL) == ST_LIB_OK, "replace B");
+	mount();
+	snap(&good);
+	cur = lib.active_copy == 0u ? ST_LIB_CAT_A_BLOCK : ST_LIB_CAT_B_BLOCK;
+	memcpy(disk[cur + 1u + slot], old_rec, 512u);          /* put the old one back */
+	mount();
+	snap(&got);
+	printf("  dbg mode=%u count=%u mirror=%u gen=%u active=%u starts %u/%u sums %x/%x blocks %u/%u\n",
+	       lib.mode, lib.song_count, lib.mirror_ok, lib.generation, lib.active_copy,
+	       got.starts[1], good.starts[1], got.sums[1], good.sums[1], got.blocks[1], good.blocks[1]);
+	CHECK(lib.mode == ST_LIB_MODE_LIBRARY && snap_eq(&good, &got),
+	      "a stale record under a newer header: that copy is refused, the mirror mounts");
+	CHECK(lib.mirror_ok == 0u, "and it is known to be the only good copy");
+	CHECK(every_song_verifies(), "every song it lists is its own audio");
 }
 
 static void test_catalog_for_another_pool_is_not_mounted(void)
@@ -1358,10 +1541,13 @@ int main(void)
 	RUN(test_power_cut_during_reorder);
 	RUN(test_power_cut_across_many_generations);
 	RUN(test_migration_from_either_slot);
+	RUN(test_migration_refuses_what_it_could_not_hold);
 	RUN(test_power_cut_during_migration);
 	RUN(test_init_refusals);
 	RUN(test_corrupt_catalog_falls_back_or_fails_closed);
 	RUN(test_freed_space_is_not_reused_while_an_older_copy_claims_it);
+	RUN(test_a_write_that_lies_is_caught);
+	RUN(test_a_stale_record_is_not_the_library);
 	RUN(test_catalog_for_another_pool_is_not_mounted);
 	RUN(test_corrupt_song_data_is_caught_by_verify);
 	RUN(test_protocol_round_trip);

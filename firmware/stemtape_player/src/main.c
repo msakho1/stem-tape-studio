@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st77-VOLCAL"
+#define ST_BUILD_TAG "st78-VOLCAL"
 #else
-#define ST_BUILD_TAG "st77"
+#define ST_BUILD_TAG "st78"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -369,6 +369,9 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_loop.h"
 #include "st_stix.h"
 #include "st_v11_format.h"
+#include "st_lib.h"
+#include "st_lib_proto.h"
+#include "st_songnav.h"
 
 /* STEM TAPE: UAC2 (USB audio class) playback is REMOVED as of this change --
  * product decision: it was added earlier under the mistaken assumption that
@@ -2224,6 +2227,51 @@ static atomic_t g_stem_song_selected;
  * can ever be pending in -- confirmed by inspection, not merely assumed. */
 static st_stix_record_t g_stem_reload_pending;
 static atomic_t g_stem_reload_req;
+/* st78: the reload is the SAME song again (a restart). Written with the
+ * record, before the fence, and read by the audio thread with it: a restart
+ * keeps the pitch and half-speed the player set on this song, a different
+ * song starts at its own. */
+static uint8_t g_stem_reload_keep;
+
+/* ======================= st78: THE SONG LIBRARY ===========================
+ *
+ * g_lib is the mounted catalog (st_lib.h). The STREAMER THREAD owns it, as
+ * it owns the eMMC: mounted at boot, changed only by the 'L' verb inside a
+ * transfer and by a selection. The control thread never reads it -- what it
+ * needs (how many songs, which is selected) is published in the two atomics
+ * below.
+ *
+ * A SONG CHANGE FROM THE FRONT PANEL is three threads handing off:
+ *
+ *   control   accepts the press, moves its target, bumps g_nav_seq.
+ *   streamer  sees seq != done; raises g_nav_hold; waits for g_nav_quiet;
+ *             stages the new song through the same reload fence a commit
+ *             uses; primes the read-ahead; records the selection; lowers
+ *             the hold.
+ *   audio     under the hold: one block faded to zero (st_songnav.h), then
+ *             silence, acknowledged in g_nav_quiet -- past which it touches
+ *             no stem buffer until the hold is gone.
+ *
+ * RAM: sizeof(st_lib_t) is bounded by ST_LIB_MAX_SONGS, not by how many
+ * songs are stored, and no audio is ever held here. */
+static st_lib_t            g_lib;
+static st_lib_upload_t     g_lib_up;
+static st_lib_verify_t     g_lib_verify;
+static st_lib_xfer_stats_t g_lib_stats;
+static uint8_t             g_lib_changed;   /* a transfer changed what should be playing */
+static atomic_t g_lib_count_pub;            /* streamer -> control: songs in the playlist */
+static atomic_t g_lib_pos_pub;              /* streamer -> control: selected position */
+static atomic_t g_nav_seq;                  /* control -> streamer: bumped per accepted press */
+static atomic_t g_nav_target;               /* control -> streamer: the position wanted */
+static atomic_t g_nav_done;                 /* streamer -> control: the seq last acted on */
+static atomic_t g_nav_fail;                 /* streamer -> control: bumped per failed selection */
+static atomic_t g_nav_hold;                 /* streamer -> audio: stand the stem engine down */
+static atomic_t g_nav_quiet;                /* audio -> streamer: standing down */
+/* How long the last song change held the output, and the longest so far, in
+ * milliseconds: hold raised to hold lowered. Streamer writes, "STLIB" reads.
+ * This is the device's own measurement of the gap a listener hears. */
+static uint32_t g_nav_gap_ms_last;
+static uint32_t g_nav_gap_ms_max;
 
 /* ---- Slice 3B.1: internal runtime diagnostics (no LEDs, no user-
  * facing indication -- see this codebase's own controls_diag() USB-
@@ -5351,6 +5399,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 /* -O2 for the same reason as stem_audio_block() just above: this is its only
  * caller, it runs once per 5.333 ms block on the deadline thread, and it was
  * the last function on that path still built for size. */
+/* st78: the audio thread's half of a song change (st_songnav.h). */
+static st_nav_audio_t s_nav_audio;
+
 __attribute__((optimize("O2")))
 static void looper_audio_block(int16_t *s)
 {
@@ -5406,13 +5457,65 @@ static void looper_audio_block(int16_t *s)
 		stem_scratch_abort();
 		/* A NEW SONG STARTS AT ITS OWN PITCH. Carrying the last song's
 		 * semitone offset across a reload would silently transpose
-		 * something the player never adjusted. */
-		st_pitch_reset(&s_stem_pitch);
-		st_fnplay_reset(&s_stem_fnplay);
-		atomic_set(&g_stem_slow_req, 0);
-		s_stem_slow_q16 = ST_PITCH_ONE;
+		 * something the player never adjusted.
+		 *
+		 * st78: THE SAME SONG AGAIN IS NOT A NEW SONG. A restart
+		 * (FUNCTION + VOL-) reloads the song that was already playing,
+		 * and the pitch and half-speed on it are ones the player DID
+		 * set -- on this song. They stay. */
+		if (g_stem_reload_keep == 0u) {
+			st_pitch_reset(&s_stem_pitch);
+			st_fnplay_reset(&s_stem_fnplay);
+			atomic_set(&g_stem_slow_req, 0);
+			s_stem_slow_q16 = ST_PITCH_ONE;
+		}
+		/* st78: NO SOUND OF THE LAST SONG IN THE NEXT ONE. The echo
+		 * line, the stutter's captured fragment and the filter's state
+		 * are audio that has already happened; left in place, a latched
+		 * echo would open the new song with the old one's tail. The
+		 * rack is emptied. What is latched and where each parameter
+		 * sits are the control overlay's (s_fx_active_mask, s_fx_macro)
+		 * and are not touched: st_fx_prepare() re-primes from them on
+		 * the next block that runs the rack. */
+		st_fx_reset(&g_stem_fx);
 		atomic_set(&g_stem_song_selected, reload_ok ? 1 : 0);
 		atomic_set(&g_stem_reload_req, 0);
+	}
+
+	/*
+	 * ---- st78: A SONG CHANGE IS IN PROGRESS ---------------------------
+	 * The streamer has raised g_nav_hold: it is about to refill the stem
+	 * buffers with a different song. st_songnav.h decides this block:
+	 *
+	 *   FADE    the stem engine renders as usual and the block is ramped
+	 *           to exactly zero on its way out -- the anti-click. Once.
+	 *   SILENT  nothing is rendered. The heads are stopped and the reel
+	 *           put at rest exactly as the "no stem song playing" tail
+	 *           below does, and g_nav_quiet tells the streamer that from
+	 *           here this thread touches no stem buffer.
+	 *
+	 * After the reload fence above, so the new streams are built while
+	 * still held; the hold is released only once the read-ahead is in,
+	 * and the new song then starts as any PLAY does -- from rest, on the
+	 * reel's own spin-up, all four heads from frame 0 on the same block.
+	 */
+	const st_nav_audio_step_t nav_step =
+		st_nav_audio_step(&s_nav_audio, atomic_get(&g_nav_hold) != 0,
+				  atomic_get(&g_stem_song_selected) != 0 &&
+				  atomic_get(&g_stem_eof_req) == 0 &&
+				  (g_playing || st_inertia_moving(&s_stem_inertia)));
+	if (nav_step == ST_NAV_AUDIO_SILENT) {
+		stem_scratch_abort();
+		stem_streams_stop();
+		st_inertia_reset(&s_stem_inertia);
+		stem_rs_drop();
+		for (uint32_t sp = 0; sp < ST11_STEM_COUNT; sp++) {
+			atomic_set(&g_stem_peak_pub[sp], 0);
+		}
+		atomic_set(&g_nav_quiet, 1);
+		memset(s, 0, BLK_BYTES);
+		audio_block_epilogue();
+		return;
 	}
 
 	/*
@@ -5501,6 +5604,10 @@ static void looper_audio_block(int16_t *s)
 
 		master_vol_ramp(&m0, &md, &mv);
 		stem_audio_block(s, m0, md, mv);
+		if (nav_step == ST_NAV_AUDIO_FADE) {
+			/* st78: the last block of the song being left. */
+			st_nav_fade_out(s, BLK_FRAMES);
+		}
 		audio_block_epilogue();
 		return;
 	}
@@ -6291,6 +6398,20 @@ static void xfer_v11_refresh_session(void)
 		st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
 		return;
 	}
+	/* st78: THE v1.3 A/B WORKFLOW EXISTS ONLY ON v1.3 STORAGE. Once a
+	 * catalog has been committed the two "song regions" are one pool that
+	 * the library allocates from, and a v1.3 session -- which would write
+	 * a whole half of it -- can never open again. 'Q' reports format 1.4
+	 * for the same reason (xfer_v11_send_caps()), so a companion that only
+	 * knows this workflow stays read-only rather than be refused mid-song.
+	 * The bulk sequence is left alone while a library upload owns it. */
+	if (g_lib.mode != ST_LIB_MODE_LEGACY) {
+		memset(&g_v11_session, 0, sizeof(g_v11_session));
+		if (!g_lib_up.open) {
+			st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
+		}
+		return;
+	}
 
 	uint8_t idx_a[ST11_PHYSICAL_BLOCK_BYTES];
 	uint8_t idx_b[ST11_PHYSICAL_BLOCK_BYTES];
@@ -6376,6 +6497,26 @@ static void xfer_v11_send_caps(void)
 
 	st11_stcp_build(&g_v11_layout, g_v11_device_blocks_total, lib.active_index_slot, lib.active_song_slot,
 			lib.generation, reply);
+	/* st78: CAPABILITY DISCOVERY, inside the reply every companion already
+	 * reads. One more bit in the flags word says this firmware answers the
+	 * 'L' verb; a companion that does not know the bit tests only the ones
+	 * it does. And once a catalog exists the storage format is reported as
+	 * 1.4, which a v1.3-only companion treats as "not mine": read-only. */
+	{
+		uint8_t *const fl = reply + 4u + ST11_CAPS_OFF_FLAGS;
+		const uint32_t flags = ((uint32_t)fl[0] | ((uint32_t)fl[1] << 8) |
+					((uint32_t)fl[2] << 16) | ((uint32_t)fl[3] << 24)) |
+				       ST11_CAP_MULTI_SONG;
+
+		fl[0] = (uint8_t)flags;
+		fl[1] = (uint8_t)(flags >> 8);
+		fl[2] = (uint8_t)(flags >> 16);
+		fl[3] = (uint8_t)(flags >> 24);
+		if (g_lib.mode != ST_LIB_MODE_LEGACY) {
+			reply[4u + ST11_CAPS_OFF_FORMAT_MINOR] = (uint8_t)ST_LIBP_FORMAT_MINOR_LIBRARY;
+			reply[4u + ST11_CAPS_OFF_FORMAT_MINOR + 1u] = 0u;
+		}
+	}
 	cdc_tx(reply, sizeof reply);
 
 	uint8_t bulk_caps[ST_BULK_CAPS_BYTES];
@@ -6632,8 +6773,271 @@ static void stem_song_post_commit_reload(void)
 	 * g_playing==0, so no block ever computes stem_active=true from the
 	 * old selection during this brief window regardless. */
 	g_stem_reload_pending = lib.active;
+	g_stem_reload_keep = 0u;
 	atomic_set(&g_stem_song_selected, 0);
 	atomic_set(&g_stem_reload_req, 1);
+}
+
+/* ======================= st78: THE SONG LIBRARY ===========================
+ * (state and the three-thread handoff are described where g_lib is
+ * declared.) Everything from here to xfer_lib_command() runs on the
+ * streamer thread, the only thread that touches the eMMC.
+ */
+static uint32_t stem_prime_read_ahead(void);
+
+static bool lib_io_read(void *ctx, uint32_t block, uint8_t *buf, uint32_t n)
+{
+	ARG_UNUSED(ctx);
+	return emmc_read_blocks(block, buf, n);
+}
+
+/*
+ * THE LIBRARY'S ONE WRITE ADAPTER FOR METADATA. Every catalog, selection
+ * and migration write in this image reaches emmc_write_blocks() through
+ * here, one block at a time, and st_lib_meta_write_allowed() decides each:
+ * the catalog area at 1 MiB, or the two v1.3 index blocks and those only
+ * with zeros. It cannot name a block in the song pool at all. (Song audio
+ * goes through xfer_bulk_write_sector(), bounded by the open upload's
+ * extent.) Registered with the persistence safety gate as such.
+ */
+static int lib_meta_write(uint32_t block, const uint8_t *data)
+	__attribute__((noinline, noclone));
+static int lib_meta_write(uint32_t block, const uint8_t *data)
+{
+	if (!g_v11_layout_ready) {
+		return -1;
+	}
+	if (!st_lib_meta_write_allowed(&g_lib, block, data)) {
+		return -1;
+	}
+	if (!emmc_write_blocks(block, data, 1)) {
+		return -1;
+	}
+	return 0;
+}
+
+static bool lib_io_write(void *ctx, uint32_t block, const uint8_t *buf, uint32_t n)
+{
+	uint32_t i;
+
+	ARG_UNUSED(ctx);
+	for (i = 0; i < n; i++) {
+		if (lib_meta_write(block + i, buf + (size_t)i * ST_LIB_BLOCK_BYTES) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool lib_io_flush(void *ctx)
+{
+	ARG_UNUSED(ctx);
+	return emmc_cache_flush();
+}
+
+static void lib_io_kick(void *ctx)
+{
+	ARG_UNUSED(ctx);
+	feed_wdt();
+}
+
+static const st_lib_io_t g_lib_io = {
+	lib_io_read, lib_io_write, lib_io_flush, lib_io_kick, NULL,
+};
+
+static void lib_publish(void)
+{
+	atomic_set(&g_lib_count_pub, (atomic_val_t)g_lib.song_count);
+	atomic_set(&g_lib_pos_pub, (atomic_val_t)g_lib.sel_pos);
+}
+
+/* The seven fields playback takes from a song, in the record type the
+ * reload fence already carries. */
+static void lib_song_to_record(const st_lib_song_t *sg, st_stix_record_t *r)
+{
+	memset(r, 0, sizeof(*r));
+	r->song_start_block = sg->start_block;
+	r->song_block_count = sg->block_count;
+	r->frames           = sg->frames;
+	r->sector_count     = sg->sector_count;
+	r->sample_rate      = sg->sample_rate;
+	r->bpm_q8           = sg->bpm_q8;
+	r->downbeat_frame   = sg->downbeat_frame;
+}
+
+/* What boot selects: the library's selected song, in the shape the boot
+ * block below has always consumed. BLANK and CORRUPT select nothing. */
+static void lib_boot_state(st_stix_library_state_t *out)
+{
+	st_lib_song_t sg;
+
+	memset(out, 0, sizeof(*out));
+	out->active_index_slot = ST11_NO_SLOT;
+	out->active_song_slot = ST11_NO_SLOT;
+	out->generation = g_lib.generation;
+	if (g_lib.mode == ST_LIB_MODE_CORRUPT || g_lib.mode == ST_LIB_MODE_UNAVAILABLE) {
+		out->status = ST_STIX_LIB_CORRUPT;
+		return;
+	}
+	if (g_lib.mode == ST_LIB_MODE_LEGACY && g_lib.legacy_blank != 0u) {
+		out->status = ST_STIX_LIB_BLANK;
+		return;
+	}
+	out->status = ST_STIX_LIB_OK;
+	if (g_lib.song_count == 0u) {
+		return;
+	}
+	/* A song that is listed but whose record does not read back is not
+	 * offered: flags stays 0 and nothing is selected. */
+	if (st_lib_get_song(&g_lib, &g_lib_io, xfer_scratch(), g_lib.sel_pos, &sg) != ST_LIB_OK) {
+		return;
+	}
+	lib_song_to_record(&sg, &out->active);
+	out->active.flags = ST11_IX_FLAG_SONG_PRESENT;
+}
+
+/*
+ * STAGE THE SONG AT A PLAYLIST POSITION for the audio thread: read and
+ * re-validate its record, check the geometry the way boot does, read and
+ * validate group 0 of all four stems, then publish it through the reload
+ * fence. The audio thread must already be standing down (a transfer, or a
+ * navigation hold) -- this fills stem buffers.
+ *
+ * xfer_scratch() is the work area. It is a loop-pin buffer outside a
+ * transfer, which is why lib_nav_service() drops the pins first.
+ */
+static bool lib_stage_song(uint32_t pos, bool same_song)
+{
+	st_lib_song_t sg;
+	st_stix_record_t rec;
+	st_stream_t check;
+
+	if (st_lib_get_song(&g_lib, &g_lib_io, xfer_scratch(), pos, &sg) != ST_LIB_OK) {
+		return false;
+	}
+	lib_song_to_record(&sg, &rec);
+	if (!st_stream_init(&check, rec.song_start_block, rec.song_block_count, rec.frames,
+			     rec.sector_count, /*loop_enabled=*/false)) {
+		return false;
+	}
+	if (!stem_prime_group0(rec.song_start_block, rec.sector_count)) {
+		return false;
+	}
+	g_stem_reload_pending = rec;
+	g_stem_reload_keep = same_song ? 1u : 0u;
+	atomic_set(&g_stem_song_selected, 0);
+	atomic_set(&g_stem_reload_req, 1);
+	return true;
+}
+
+/* The audio thread rebuilds its streams the next block it runs. Bounded:
+ * 200 ms is ~37 audio blocks. */
+static bool lib_wait_reload(void)
+{
+	int i;
+
+	for (i = 0; i < 200 && atomic_get(&g_stem_reload_req) != 0; i++) {
+		k_msleep(1);
+	}
+	return atomic_get(&g_stem_reload_req) == 0 && atomic_get(&g_stem_song_selected) != 0;
+}
+
+/* A transfer changed what should be playing. The audio thread is quiesced
+ * for the whole of a transfer, so this is the same handoff a v1.3 commit
+ * makes. An empty library selects nothing. */
+static void lib_reload_selected(void)
+{
+	lib_publish();
+	if (g_lib.song_count == 0u || !lib_stage_song(g_lib.sel_pos, false)) {
+		atomic_set(&g_stem_song_selected, 0);
+	}
+}
+
+/* Leaving transfer mode, by 'X' or by timeout. An upload that was open is
+ * simply forgotten: nothing it wrote is referenced by any catalog. */
+static void lib_xfer_exit(bool reload)
+{
+	if (g_lib_up.open) {
+		st_lib_upload_abort(&g_lib_up);
+		st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
+	}
+	memset(&g_lib_verify, 0, sizeof(g_lib_verify));
+	if (reload && g_lib_changed != 0u) {
+		g_lib_changed = 0u;
+		lib_reload_selected();
+	}
+}
+
+/*
+ * A SONG CHANGE FROM THE FRONT PANEL. Called from the streamer loop when
+ * g_nav_seq has moved.
+ *
+ * Presses that land while a song is loading are folded in: the loop takes
+ * the newest target each time round, so the song that ends up selected is
+ * the one the accepted presses add up to, however many loads that took.
+ *
+ * If the wanted song cannot be staged the previous one is staged again, and
+ * the failure is reported (g_nav_fail) for the lights. If nothing can be
+ * staged at all, nothing is selected and the transport is stopped.
+ */
+static void lib_nav_service(void)
+{
+	const uint32_t old_pos = g_lib.sel_pos;
+	const bool had_song = atomic_get(&g_stem_song_selected) != 0;
+	const uint32_t t_hold = k_uptime_get_32();
+	uint32_t seq = (uint32_t)atomic_get(&g_nav_seq);
+	uint32_t pos = old_pos;
+	bool ok = false;
+	int i;
+
+	atomic_set(&g_nav_hold, 1);
+	for (i = 0; i < 200 && atomic_get(&g_nav_quiet) == 0; i++) {
+		k_msleep(1);
+	}
+	if (atomic_get(&g_nav_quiet) == 0) {
+		/* The audio thread never stood down. Change nothing. */
+		atomic_set(&g_nav_hold, 0);
+		atomic_set(&g_nav_done, (atomic_val_t)seq);
+		(void)atomic_add(&g_nav_fail, 1);
+		return;
+	}
+	/* The pins hold the song being left, and one of them is about to be
+	 * the work buffer. */
+	stem_loop_pins_drop();
+
+	for (i = 0; i < 4; i++) {
+		seq = (uint32_t)atomic_get(&g_nav_seq);
+		pos = (uint32_t)atomic_get(&g_nav_target);
+		ok = pos < g_lib.song_count &&
+		     lib_stage_song(pos, had_song && pos == old_pos) && lib_wait_reload();
+		if (!ok || (uint32_t)atomic_get(&g_nav_seq) == seq) {
+			break;
+		}
+	}
+	if (ok) {
+		(void)stem_prime_read_ahead();
+		/* Recorded while the output is still silent, so the one block
+		 * this writes cannot hold up a refill. LEGACY storage is never
+		 * written. */
+		(void)st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), pos, true);
+	} else {
+		(void)atomic_add(&g_nav_fail, 1);
+		if (had_song && old_pos < g_lib.song_count && lib_stage_song(old_pos, true) &&
+		    lib_wait_reload()) {
+			(void)stem_prime_read_ahead();
+		} else {
+			atomic_set(&g_stem_song_selected, 0);
+			g_playing = 0;
+		}
+	}
+	lib_publish();
+	g_nav_gap_ms_last = k_uptime_get_32() - t_hold;
+	if (g_nav_gap_ms_last > g_nav_gap_ms_max) {
+		g_nav_gap_ms_max = g_nav_gap_ms_last;
+	}
+	atomic_set(&g_nav_done, (atomic_val_t)seq);
+	atomic_set(&g_nav_quiet, 0);
+	atomic_set(&g_nav_hold, 0);
 }
 
 /* STEM TAPE Slice T0's throughput benchmark ('Y' command,
@@ -6779,6 +7183,12 @@ static int xfer_bulk_write_sector(void)
 
 	st_bulk_parse_header(hdr_bytes, &hdr);
 	feed_wdt();
+	/* st78: is this sector for a library upload ('L' BEGIN) rather than
+	 * the v1.3 A/B session? The two are never open together: a library
+	 * upload needs a catalog, and with a catalog no v1.3 session opens
+	 * (xfer_v11_refresh_session()). */
+	const bool lib_up = g_lib_up.open;
+	const uint32_t t_start = k_uptime_get_32();
 
 	/* From here on seq/dest_block are known -- EVERY remaining path sends
 	 * the real, structured response with them correctly echoed (see this
@@ -6787,6 +7197,7 @@ static int xfer_bulk_write_sector(void)
 	uint32_t dropped_before = (uint32_t)atomic_get(&g_cdc_rx_dropped_bytes);
 	bool payload_ok = cdc_rx(xfer_scratch(), ST_BULK_PAYLOAD_BYTES, ST_BULK_PAYLOAD_TIMEOUT_MS);
 	uint32_t dropped_after = (uint32_t)atomic_get(&g_cdc_rx_dropped_bytes);
+	const uint32_t t_rx = k_uptime_get_32();
 
 	feed_wdt();
 
@@ -6882,7 +7293,7 @@ static int xfer_bulk_write_sector(void)
 		cdc_tx(resp, sizeof resp);
 		return -1;
 	}
-	if (!g_v11_session.open || g_v11_session.closed) {
+	if (!lib_up && (!g_v11_session.open || g_v11_session.closed)) {
 		uint8_t resp[ST_BULK_RESP_BYTES];
 
 		st_bulk_build_response(g_v11_session.closed ? ST_BULK_ERR_SESSION_CLOSED : ST_BULK_ERR_NO_SESSION,
@@ -6913,7 +7324,19 @@ static int xfer_bulk_write_sector(void)
 	 * side effects on non-index blocks (verified against st_ab_session.c's
 	 * own is_frozen_song branch), so calling it 16 times per sector --
 	 * including on every retry -- is always safe. */
-	for (uint32_t k = 0; k < ST_BULK_BLOCKS_PER_SECTOR; k++) {
+	/* st78: A LIBRARY UPLOAD MAY WRITE ITS OWN EXTENT AND NOTHING ELSE. The
+	 * extent was allocated by BEGIN from space no committed catalog claims,
+	 * so this cannot touch a stored song, the catalog, or anything below
+	 * the pool. The whole sector must lie inside it. */
+	if (lib_up && !st_lib_upload_allows(&g_lib_up, hdr.dest_block, ST_BULK_BLOCKS_PER_SECTOR)) {
+		uint8_t resp[ST_BULK_RESP_BYTES];
+
+		st_bulk_build_response(ST_BULK_ERR_OUT_OF_BOUNDS, hdr.seq, hdr.dest_block, 0u, resp);
+		cdc_tx(resp, sizeof resp);
+		return -1;
+	}
+
+	for (uint32_t k = 0; !lib_up && k < ST_BULK_BLOCKS_PER_SECTOR; k++) {
 		st_ab_write_check_t chk = st_ab_session_check_write(
 			&g_v11_session, hdr.dest_block + k, xfer_scratch() + k * ST11_PHYSICAL_BLOCK_BYTES);
 
@@ -6938,6 +7361,7 @@ static int xfer_bulk_write_sector(void)
 		cdc_tx(resp, sizeof resp);
 		return -1;
 	}
+	const uint32_t t_wr = k_uptime_get_32();
 
 	feed_wdt();
 
@@ -6981,7 +7405,34 @@ static int xfer_bulk_write_sector(void)
 		 * timeout and the hardware watchdog. Same safety claim, same bytes,
 		 * same derivation; only the timing differs. See
 		 * st_ab_session_accumulate_sector()'s own doc comment. */
-		st_ab_session_accumulate_sector(&g_v11_session, hdr.seq, xfer_scratch());
+		if (lib_up) {
+			st_lib_upload_sector(&g_lib_up, hdr.seq, xfer_scratch());
+		} else {
+			st_ab_session_accumulate_sector(&g_v11_session, hdr.seq, xfer_scratch());
+		}
+	}
+	/* st78: sustained-throughput diagnostics for a library upload ('L'
+	 * STATS). Where the time of each accepted sector went: receiving it,
+	 * programming it, and reading it back and hashing it. */
+	if (lib_up) {
+		static uint32_t s_up_t0;
+		const uint32_t t_end = k_uptime_get_32();
+
+		if (g_lib_stats.sectors_ok == 0u && g_lib_stats.retries == 0u) {
+			s_up_t0 = t_start;
+		}
+		if (seqchk == ST_BULK_SEQ_NEW) {
+			g_lib_stats.sectors_ok++;
+		} else {
+			g_lib_stats.retries++;
+		}
+		g_lib_stats.rx_ms += t_rx - t_start;
+		g_lib_stats.write_ms += t_wr - t_rx;
+		g_lib_stats.verify_ms += t_end - t_wr;
+		g_lib_stats.elapsed_ms = t_end - s_up_t0;
+		if (t_end - t_start > g_lib_stats.max_sector_ms) {
+			g_lib_stats.max_sector_ms = t_end - t_start;
+		}
 	}
 
 	uint8_t resp[ST_BULK_RESP_BYTES];
@@ -7004,6 +7455,98 @@ static int xfer_bulk_write_sector(void)
  * IN transfer mode: run ONE command per call ('P'ing/'R'ead/'W'rite/'F'lush/e'X'it),
  * auto-committing + auto-exiting after 15 s with no command so a dropped page can't
  * wedge it or strand an upload in volatile cache. */
+/*
+ * st78: THE 'L' VERB -- the companion's side of the song library.
+ *
+ *   'L' op len_lo len_hi payload[len] crc32  ->  'l' op status len_lo len_hi payload[len] crc32
+ *
+ * All of the deciding and formatting is st_lib_proto.c, which a host test
+ * links; this only moves the bytes. A frame that cannot be read to its end
+ * (short, or a length no request has) is answered the way 'R' and 'W'
+ * answer one: drain and a raw 'E'. Anything that framed is answered with a
+ * framed reply carrying a status.
+ *
+ * The request and the reply live in the transfer scratch, clear of the
+ * first three blocks of it that the catalog code works in. VERIFY uses the
+ * whole scratch as its sector buffer, having read its arguments first and
+ * writing its reply after -- st_lib_proto.c's op_verify() is written to
+ * that order.
+ */
+#define XFER_LIB_REQ_OFF   (4u * ST_LIB_BLOCK_BYTES)
+#define XFER_LIB_REPLY_OFF (5u * ST_LIB_BLOCK_BYTES)
+_Static_assert(XFER_LIB_REQ_OFF >= ST_LIB_WORK_BYTES, "request must clear the catalog work area");
+_Static_assert(ST_LIBP_MAX_PAYLOAD + ST_LIBP_CRC_BYTES <= ST_LIB_BLOCK_BYTES &&
+	       ST_LIBP_REPLY_MAX <= ST_LIB_BLOCK_BYTES &&
+	       XFER_LIB_REPLY_OFF + ST_LIB_BLOCK_BYTES <= ST11_SECTOR_BYTES,
+	       "request and reply must each fit their block of the scratch");
+
+static void xfer_lib_command(void)
+{
+	uint8_t *const req = xfer_scratch() + XFER_LIB_REQ_OFF;
+	uint8_t *const out = xfer_scratch() + XFER_LIB_REPLY_OFF;
+	uint8_t head[ST_LIBP_REQ_HEAD];
+	uint32_t len, rlen = 0u, n;
+	st_lib_status_t st;
+
+	if (!cdc_rx(head, sizeof head, 1000)) {
+		xfer_resync('E');
+		return;
+	}
+	len = (uint32_t)head[1] | ((uint32_t)head[2] << 8);
+	if (len > ST_LIBP_MAX_PAYLOAD) {
+		xfer_resync('E');
+		return;
+	}
+	if (!cdc_rx(req, len + ST_LIBP_CRC_BYTES, 2000)) {
+		xfer_resync('E');
+		return;
+	}
+	feed_wdt();
+
+	if (st_libp_request_crc(head[0], req, len) !=
+	    ((uint32_t)req[len] | ((uint32_t)req[len + 1u] << 8) | ((uint32_t)req[len + 2u] << 16) |
+	     ((uint32_t)req[len + 3u] << 24))) {
+		st = ST_LIB_ERR_BAD_CRC;
+	} else if (!g_v11_layout_ready) {
+		st = ST_LIB_ERR_UNAVAILABLE;
+	} else {
+		const bool was_open = g_lib_up.open;
+		st_lib_proto_t p;
+
+		p.lib = &g_lib;
+		p.up = &g_lib_up;
+		p.verify = &g_lib_verify;
+		p.stats = &g_lib_stats;
+		p.io = &g_lib_io;
+		p.work = xfer_scratch();
+		p.device_blocks = g_v11_device_blocks_total;
+		p.build_tag = ST_BUILD_TAG;
+		p.changed = false;
+		st = st_lib_proto_handle(&p, head[0], req, len, out + ST_LIBP_REPLY_HEAD, &rlen);
+		if (p.changed) {
+			g_lib_changed = 1u;
+		}
+		/* The 'U' sequence tracker follows the upload: armed on the
+		 * extent BEGIN allocated, disarmed when the upload closes. */
+		if (head[0] == ST_LIBP_OP_BEGIN && st == ST_LIB_OK) {
+			st_bulk_seq_reset(&g_v11_bulk_seq, g_lib_up.start, g_lib_up.blocks);
+		} else if (was_open && !g_lib_up.open) {
+			st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
+		}
+		/* INIT made this a library: any v1.3 session 'Q' opened is over. */
+		if (g_lib.mode != ST_LIB_MODE_LEGACY && g_v11_session.open) {
+			memset(&g_v11_session, 0, sizeof(g_v11_session));
+			if (!g_lib_up.open) {
+				st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
+			}
+		}
+		lib_publish();
+	}
+	feed_wdt();
+	n = st_libp_build_reply(head[0], (uint8_t)st, out + ST_LIBP_REPLY_HEAD, rlen, out);
+	cdc_tx(out, n);
+}
+
 static void xfer_service(void)
 {
 	static const uint8_t MAGIC[8] = { 'S','P','1','X','F','E','R','!' };
@@ -7081,6 +7624,10 @@ static void xfer_service(void)
 		 */
 		if (k_uptime_get() - last > 1000) {
 			g_slot_switch_req = 1;
+			/* st78: an open library upload is forgotten. No reload:
+			 * the threads never acknowledged, so nothing may be
+			 * staged under them. */
+			lib_xfer_exit(false);
 			g_xfer_mode = 0;
 		}
 		return;
@@ -7093,6 +7640,7 @@ static void xfer_service(void)
 			 * that could be "stranded in cache" (the 'W' verb never writes,
 			 * see above), so there is nothing to persist on timeout either. */
 			g_slot_switch_req = 1;                 /* reload tracks for the active song (read-only) */
+			lib_xfer_exit(true);                   /* st78: forget an open upload; reload if the library changed */
 			g_xfer_mode = 0;
 		}
 		return;
@@ -7265,9 +7813,14 @@ static void xfer_service(void)
 		if (h == (uint8_t)ST11_FLUSH_ACK && g_v11_commit_pending) {
 			g_v11_commit_pending = false;
 			stem_song_post_commit_reload();
+			/* st78: a v1.3 commit changed what the one-song library
+			 * on this (still legacy) storage is. Read it again. */
+			st_lib_mount(&g_lib, &g_lib_io, xfer_scratch(), &g_v11_layout);
+			lib_publish();
 		}
 	} else if (cmd == 'X') {                               /* Phase 1: exit transfer mode -- never commits */
 		g_slot_switch_req = 1;                         /* reload tracks for the active song (read-only) */
+		lib_xfer_exit(true);                           /* st78: forget an open upload; reload if the library changed */
 		g_xfer_mode = 0;
 		uint8_t h = 'x';
 		cdc_tx(&h, 1);
@@ -7299,7 +7852,11 @@ static void xfer_service(void)
 	 * branch taken, the same fail-silent behavior this dispatcher has
 	 * always had for any command it doesn't know. */
 	} else if (cmd == ST_BULK_CMD) {
-		(void)xfer_bulk_write_sector();
+		if (xfer_bulk_write_sector() != 0 && g_lib_up.open) {
+			g_lib_stats.errors++;
+		}
+	} else if (cmd == ST_LIBP_CMD) {
+		xfer_lib_command();
 	}
 }
 #endif /* SP1_XFER_ENABLE */
@@ -7851,15 +8408,25 @@ static void streamer_thread(void *a, void *b, void *c)
 	 * left exactly as read -- 'Q' and the next real upload's session-
 	 * open are what actually act on it. */
 	if (g_v11_layout_ready && g_emmc_ready) {
-		uint8_t idx_a[ST11_PHYSICAL_BLOCK_BYTES];
-		uint8_t idx_b[ST11_PHYSICAL_BLOCK_BYTES];
+		/* st78: MOUNT THE LIBRARY. A committed catalog if there is one;
+		 * otherwise whatever the v1.3 A/B index describes, as a library
+		 * of zero or one song. Reads only -- storage a v1.3 companion
+		 * wrote is left exactly as it was until a companion asks for a
+		 * library ('L' INIT). The transfer scratch is free at boot: no
+		 * song is selected yet, so nothing is pinned in it. */
+		st_lib_mount(&g_lib, &g_lib_io, xfer_scratch(), &g_v11_layout);
+		lib_publish();
+		printk("LIB: mode=%u songs=%u sel=%u gen=%u mirror=%u pool=%u+%u\n",
+		       (unsigned)g_lib.mode, (unsigned)g_lib.song_count, (unsigned)g_lib.sel_pos,
+		       (unsigned)g_lib.generation, (unsigned)g_lib.mirror_ok,
+		       (unsigned)g_lib.pool_start, (unsigned)g_lib.pool_blocks);
 
-		if (emmc_read_blocks(g_v11_layout.index_a_start, idx_a, 1) &&
-		    emmc_read_blocks(g_v11_layout.index_b_start, idx_b, 1)) {
+		{
 			st_stix_library_state_t lib;
 
-			st_stix_read_library(idx_a, idx_b, g_v11_layout.song_a_start, g_v11_layout.song_a_blocks,
-					      g_v11_layout.song_b_start, g_v11_layout.song_b_blocks, &lib);
+			/* The selected song, in the shape this block has always
+			 * consumed -- everything below is unchanged. */
+			lib_boot_state(&lib);
 			if (lib.status == ST_STIX_LIB_OK) {
 				/* Split the 64-bit generation into two 32-bit halves for
 				 * printk -- Zephyr's default minimal printk build does
@@ -8019,8 +8586,6 @@ static void streamer_thread(void *a, void *b, void *c)
 				printk("V11 lib: %s, requires initialization\n",
 				       lib.status == ST_STIX_LIB_BLANK ? "blank" : "corrupt");
 			}
-		} else {
-			printk("V11 lib: index read failed at boot\n");
 		}
 	}
 #endif
@@ -8042,6 +8607,16 @@ static void streamer_thread(void *a, void *b, void *c)
 			k_msleep(1);
 			continue;
 		}
+#if SP1_XFER_ENABLE
+		/* st78: A SONG CHANGE FROM THE FRONT PANEL. Before any refill:
+		 * what would be refilled is the song being left. Not during a
+		 * shutdown -- the bus is about to be parked. */
+		if (!g_emmc_quiesce && !g_cache_flush_req &&
+		    (uint32_t)atomic_get(&g_nav_seq) != (uint32_t)atomic_get(&g_nav_done)) {
+			lib_nav_service();
+			continue;
+		}
+#endif
 
 		/* Power-off cache flush: program the volatile write cache to NAND so the
 		 * last take + slot index survive a power cut. Requested by stop_and_flush
@@ -9510,6 +10085,36 @@ static void controls_diag(void)
 	       (unsigned)g_stem_sscr_diag.vmax, (unsigned)g_stem_sscr_diag.rejoin_max,
 	       (unsigned)g_stem_sscr.noise_max, (unsigned)g_stem_sscr.hold_mask);
 	diag_breathe();
+	/* st78 ("STLIB"): the song library, song changes, and the last library
+	 * upload's throughput.
+	 *
+	 *   m=      storage mode: 1 v1.3 (legacy), 2 library, 3 corrupt
+	 *   n=      songs in the playlist       sel= the selected position
+	 *   gen=    catalog generation          mir= both catalog copies agree
+	 *   nav=    song changes asked for, acted on, and failed
+	 *   gap=    how long the last song change held the output, and the
+	 *           longest since boot, in ms (hold raised to hold lowered)
+	 *   up=     sectors accepted, accepted again (retries), refused
+	 *   ms=     first sector to last reply; of which receiving,
+	 *           programming, and reading back + hashing
+	 *   mx=     the slowest single sector, end to end
+	 *
+	 * Sustained rate = up[0] * 8192 * 1000 / ms[0] bytes/s. These are
+	 * the device's own measurements of a real upload, not a model. */
+	printk("STLIB m=%u n=%u sel=%u gen=%u mir=%u nav=%u,%u,%u gap=%u,%u up=%u,%u,%u "
+	       "ms=%u,%u,%u,%u mx=%u\n",
+	       (unsigned)g_lib.mode, (unsigned)g_lib.song_count,
+	       (unsigned)atomic_get(&g_lib_pos_pub), (unsigned)g_lib.generation,
+	       (unsigned)g_lib.mirror_ok,
+	       (unsigned)atomic_get(&g_nav_seq), (unsigned)atomic_get(&g_nav_done),
+	       (unsigned)atomic_get(&g_nav_fail),
+	       (unsigned)g_nav_gap_ms_last, (unsigned)g_nav_gap_ms_max,
+	       (unsigned)g_lib_stats.sectors_ok, (unsigned)g_lib_stats.retries,
+	       (unsigned)g_lib_stats.errors,
+	       (unsigned)g_lib_stats.elapsed_ms, (unsigned)g_lib_stats.rx_ms,
+	       (unsigned)g_lib_stats.write_ms, (unsigned)g_lib_stats.verify_ms,
+	       (unsigned)g_lib_stats.max_sector_ms);
+	diag_breathe();
 	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u\n",
 	       (unsigned)g_stem_scr_cdiag.in2cmd_last, (unsigned)g_stem_scr_cdiag.in2cmd_max,
 	       (unsigned)g_stem_scr_cdiag.press_min, (unsigned)g_stem_scr_cdiag.press_max,
@@ -10023,6 +10628,81 @@ static uint8_t s_fader_fn_idx;
  * governor writes. */
 #define s_pwr (s_pwr_gov.pwr)
 
+/* ---- st78: SONG NAVIGATION, control thread -------------------------------
+ *
+ *   FUNCTION + VOL+   next song
+ *   FUNCTION + VOL-   restart; again within ST_NAV_BACK_WINDOW_MS, previous
+ *
+ * The rules are st_songnav.h's; this is the glue. s_nav_pos is the TARGET
+ * position -- where the accepted presses add up to -- so a second press
+ * that lands while the first is still loading counts from where the first
+ * was going, not from the song still in the buffers.
+ */
+#if SP1_XFER_ENABLE
+static st_nav_t s_nav;
+static uint32_t s_nav_pos;
+static uint32_t s_nav_fail_seen;
+static uint8_t  s_nav_led_kind;      /* ST_LED_NAV_* */
+static uint32_t s_nav_led_t0;        /* k_uptime_get_32() when it was raised */
+
+static void song_nav_show(uint8_t kind)
+{
+	s_nav_led_kind = kind;
+	s_nav_led_t0 = k_uptime_get_32();
+}
+
+/* Every control pass, FUNCTION down or not. */
+static void song_nav_housekeeping(void)
+{
+	const uint32_t fails = (uint32_t)atomic_get(&g_nav_fail);
+
+	if (fails != s_nav_fail_seen) {
+		s_nav_fail_seen = fails;
+		song_nav_show(ST_LED_NAV_FAILED);
+	}
+	/* With nothing outstanding the target IS the selection -- which a
+	 * transfer, or a failed change, may have moved. */
+	if ((uint32_t)atomic_get(&g_nav_seq) == (uint32_t)atomic_get(&g_nav_done)) {
+		s_nav_pos = (uint32_t)atomic_get(&g_lib_pos_pub);
+	}
+	/* ANOTHER MODE HAS FUNCTION + VOLUME: a loop, the FX overlay, or a
+	 * transfer. Whatever "previous" was pending is stale, and a press
+	 * half counted is not carried into it. */
+	if (g_xfer_mode ||
+	    st_fnvol_owner(g_stem_ctl_out.loop_active, g_stem_fx_out.fx_open) != ST_FNVOL_NAV) {
+		st_nav_cancel(&s_nav);
+	}
+}
+
+/* One press: +1 VOL+, -1 VOL-. */
+static void song_nav_press(int dir)
+{
+	uint32_t np = s_nav_pos;
+	const st_nav_action_t a = st_nav_press(&s_nav, dir, k_uptime_get_32(), s_nav_pos,
+					       (uint32_t)atomic_get(&g_lib_count_pub), &np);
+
+	switch (a) {
+	case ST_NAV_NEXT:
+		song_nav_show(ST_LED_NAV_NEXT);
+		break;
+	case ST_NAV_PREV:
+		song_nav_show(ST_LED_NAV_PREV);
+		break;
+	case ST_NAV_RESTART:
+		song_nav_show(ST_LED_NAV_RESTART);
+		break;
+	case ST_NAV_EMPTY:
+		song_nav_show(ST_LED_NAV_EMPTY);
+		return;
+	default:
+		return;
+	}
+	s_nav_pos = np;
+	atomic_set(&g_nav_target, (atomic_val_t)np);
+	(void)atomic_add(&g_nav_seq, 1);
+}
+#endif /* SP1_XFER_ENABLE */
+
 static void led_service(void)
 {
 	st_led_inputs_t in;
@@ -10072,7 +10752,14 @@ static void led_service(void)
 
 	/* ---- transport / selection ---------------------------------------- */
 #if SP1_XFER_ENABLE
-	in.song_selected   = atomic_get(&g_stem_song_selected) != 0;
+	/* st78: A SONG CHANGE IN FLIGHT IS NOT "NO SONG". The selection flag
+	 * is down for the few tens of milliseconds a change takes; drawn
+	 * literally, the side row would flash the battery gauge in the middle
+	 * of playback at every skip. While a change is outstanding the frame
+	 * underneath stays the one it was, and the navigation layer draws its
+	 * confirmation over it. */
+	in.song_selected   = atomic_get(&g_stem_song_selected) != 0 ||
+			     (uint32_t)atomic_get(&g_nav_seq) != (uint32_t)atomic_get(&g_nav_done);
 	in.transfer_active = (g_xfer_mode != 0u);
 #endif
 	in.playing           = in.song_selected && (g_playing != 0);
@@ -10179,6 +10866,20 @@ static void led_service(void)
 				     : (qp & ST_SSCR_PUB_BACK) ? (int8_t)-1 : (int8_t)0;
 		}
 	}
+#if SP1_XFER_ENABLE
+	/* st78: SONG NAVIGATION -- which confirmation, how long ago, and
+	 * whether the song it asked for is still on its way. */
+	{
+		const uint32_t nav_el = k_uptime_get_32() - s_nav_led_t0;
+
+		if (s_nav_led_kind != ST_LED_NAV_NONE && nav_el > 1000u) {
+			s_nav_led_kind = ST_LED_NAV_NONE;   /* long over; never replayed by a clock wrap */
+		}
+		in.nav_kind = s_nav_led_kind;
+		in.nav_ms = nav_el;
+		in.nav_loading = (uint32_t)atomic_get(&g_nav_seq) != (uint32_t)atomic_get(&g_nav_done);
+	}
+#endif
 	/* A PARAMETER BEING MOVED shows as a bar on the side row for as long as
 	 * the Volume press is the overlay's, and for ST_LED_PARAM_LINGER_MS
 	 * after -- a tap is 60 ms, too short to read. The value is the lowest
@@ -11772,6 +12473,10 @@ int main(void)
 			}
 		}
 		stem_ctl_apply();
+		/* st78: navigation's own bookkeeping, FUNCTION down or not --
+		 * who owns FUNCTION + Volume this pass, and whether a pending
+		 * "previous" has just been made stale. */
+		song_nav_housekeeping();
 #endif
 
 		/* FUNCTION button: a SHORT tap changes song; a long HOLD powers off
@@ -12074,6 +12779,63 @@ int main(void)
 					k_msleep(25);
 					continue;
 				}
+#if SP1_XFER_ENABLE
+				/*
+				 * st78: FUNCTION + VOL+ / VOL- IS SONG NAVIGATION.
+				 *
+				 * It is the gesture that is left once the two modes
+				 * above it have had theirs, and both already have by
+				 * the time control reaches this line:
+				 *
+				 *   1. an active loop consumes the FUNCTION press
+				 *      (function_consumed), so this whole branch is
+				 *      never entered and FUNCTION + Volume resizes;
+				 *   2. the open FX overlay spends the press on its
+				 *      target walk and clears the fire flags as it
+				 *      does (st_fx_ctl.c, target_service()).
+				 *
+				 * st_fnvol_owner() states the same rule from the two
+				 * published flags and is checked again here, so that
+				 * neither of those two facts has to stay true by
+				 * accident for a song not to change under a loop.
+				 *
+				 * ONE ACTION PER PRESS: the overlay's fire edge is one
+				 * per discrete press -- on release for a tap, at the
+				 * end of the 120 ms chord window for a hold, never for
+				 * the chord and never again while the button is down.
+				 * The same edge drives the loop resize and the target
+				 * walk; nothing here counts passes or repeats.
+				 *
+				 * combo_seen: this FUNCTION press did something, so its
+				 * release is not a tap. It has no say in the shutdown,
+				 * which power_hold_service() decided at the top of this
+				 * pass from the pins -- a Volume button down is another
+				 * control down, and stops that clock by itself.
+				 */
+				{
+					const int nav_dir = g_stem_fx_out.vol_plus_fire ? 1
+							  : g_stem_fx_out.vol_minus_fire ? -1 : 0;
+
+					if (nav_dir != 0 &&
+					    st_fnvol_owner(g_stem_ctl_out.loop_active,
+							   g_stem_fx_out.fx_open) == ST_FNVOL_NAV) {
+						combo_seen = 1;
+						song_nav_press(nav_dir);
+					}
+				}
+				/* A held VOL+ / VOL- is navigation's button for as
+				 * long as it is down: the inherited window shift that
+				 * used to answer it here acted on a Looper recording
+				 * this firmware never has. The rocker bands below are
+				 * untouched. */
+				if (vb == VOL_UP || vb == VOL_DOWN) {
+					cp_cand = VOL_NONE; cp_cnt = 0;
+					midi_service();
+					led_service();
+					k_msleep(25);
+					continue;
+				}
+#endif
 				if (vb != VOL_NONE) {
 					if (vb == cp_cand) { if (cp_cnt < 1000) cp_cnt++; }
 					else { cp_cand = vb; cp_cnt = 1; }

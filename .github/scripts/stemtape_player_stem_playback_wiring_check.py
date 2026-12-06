@@ -2162,6 +2162,219 @@ def main() -> int:
                 report.append("- **MISSING/BAD**: independent stem scratch wiring: " + name)
         fail = True
 
+    # ---- N. SONG LIBRARY AND NAVIGATION (st78) -----------------------------
+    #
+    # tests/test_song_library.c and tests/test_song_nav.c link the library,
+    # the 'L' verb, the gesture and the audio thread's half of a song change,
+    # and run a model of the control pass. This section is the half they
+    # cannot see: that main.c calls them in that order, from those threads,
+    # with those guards -- and that the power service, the ADC and the
+    # write path were given nothing new.
+    report.append("")
+    report.append("## N. Song library and navigation (st_lib.h, st_songnav.h, st78)")
+    report.append("")
+    _nav = strip_c_comments(open(os.path.join(_src_dir, "st_songnav.h")).read())
+    _libh = strip_c_comments(open(os.path.join(_src_dir, "st_lib.c")).read())
+    _ng = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
+                                             "test_song_nav.c")).read())
+    lab = code_only(substrings_in_function(lines, func_of_line, "looper_audio_block"))
+    navsvc = code_only(substrings_in_function(lines, func_of_line, "lib_nav_service"))
+    stage = code_only(substrings_in_function(lines, func_of_line, "lib_stage_song"))
+    bulkw = code_only(substrings_in_function(lines, func_of_line, "xfer_bulk_write_sector"))
+    hk = code_only(substrings_in_function(lines, func_of_line, "song_nav_housekeeping"))
+    npress = code_only(substrings_in_function(lines, func_of_line, "song_nav_press"))
+    strm = code_only(substrings_in_function(lines, func_of_line, "streamer_thread"))
+    metaw = code_only(substrings_in_function(lines, func_of_line, "lib_meta_write"))
+    xsvc = code_only(substrings_in_function(lines, func_of_line, "xfer_service"))
+    xlib = code_only(substrings_in_function(lines, func_of_line, "xfer_lib_command"))
+    caps = code_only(substrings_in_function(lines, func_of_line, "xfer_v11_send_caps"))
+    refr = code_only(substrings_in_function(lines, func_of_line, "xfer_v11_refresh_session"))
+    p_hk = main_code.find("song_nav_housekeeping();")
+    p_fnb2 = main_code.find("if (pwr_pressed() && !g_stem_ctl_out.function_consumed) {")
+    p_site = main_code.find("song_nav_press(nav_dir);")
+    p_chop = main_code.find("if (vb == cp_cand) { if (cp_cnt < 1000) cp_cnt++; }")
+    p_step = lab.find("st_nav_audio_step(&s_nav_audio,")
+    p_rld = lab.find("atomic_set(&g_stem_reload_req, 0);")
+    p_sil = lab.find("if (nav_step == ST_NAV_AUDIO_SILENT) {")
+    p_quiet = lab.find("atomic_set(&g_nav_quiet, 1);")
+    p_blk = lab.find("stem_audio_block(s, m0, md, mv);")
+    p_fade = lab.find("st_nav_fade_out(s, BLK_FRAMES);")
+    p_epi = lab.find("audio_block_epilogue();", p_blk if p_blk >= 0 else 0)
+    p_xferq = lab.find("atomic_set(&g_xfer_audio_quiesced, 1);")
+    sv = [navsvc.find(k) for k in (
+        "atomic_set(&g_nav_hold, 1);",
+        "stem_loop_pins_drop();",
+        "lib_stage_song(pos, had_song && pos == old_pos) && lib_wait_reload()",
+        "stem_prime_read_ahead();",
+        "st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), pos, true);")]
+    # The three that end it: there is an early way out above (the audio
+    # thread never stood down), so these are the LAST of each.
+    sv += [navsvc.rfind(k) for k in (
+        "lib_publish();",
+        "atomic_set(&g_nav_done, (atomic_val_t)seq);",
+        "atomic_set(&g_nav_quiet, 0);",
+        "atomic_set(&g_nav_hold, 0);")]
+    N = {
+        "FUNCTION + VOL+/VOL- reaches navigation in main()'s FUNCTION branch, from "
+        "the overlay's two fire edges -- the one-per-press edge the loop resize and "
+        "the target walk use -- and only when st_fnvol_owner() says neither a loop "
+        "nor the open FX overlay owns the gesture; it spends the FUNCTION press, "
+        "sits BELOW the master-scratch and stem-scratch session blocks (a hand on "
+        "the tape or on a stem leaves by `continue` before it), and above the "
+        "inherited window shift, which no longer sees VOL+/VOL-":
+            0 <= p_fnb2 < p_site < p_chop and
+            m_scr is not None and m_sscr is not None and
+            m_scr.start() < m_sscr.start() < p_site and
+            re.search(r"const int nav_dir = g_stem_fx_out\.vol_plus_fire \? 1\s*"
+                      r": g_stem_fx_out\.vol_minus_fire \? -1 : 0;\s*"
+                      r"if \(nav_dir != 0 &&\s*"
+                      r"st_fnvol_owner\(g_stem_ctl_out\.loop_active,\s*"
+                      r"g_stem_fx_out\.fx_open\) == ST_FNVOL_NAV\) \{\s*"
+                      r"combo_seen = 1;\s*song_nav_press\(nav_dir\);", main_code) and
+            re.search(r"if \(vb == VOL_UP \|\| vb == VOL_DOWN\) \{\s*"
+                      r"cp_cand = VOL_NONE; cp_cnt = 0;\s*midi_service\(\);\s*"
+                      r"led_service\(\);\s*k_msleep\(25\);\s*continue;", main_code) and
+            len(re.findall(r"\bsong_nav_press\(", full_src)) == 2,
+        "the same rule the gate's control pass applies: its navigation block is "
+        "gated on the same owner test and takes the same two edges":
+            re.search(r"const int dir = R\.fxo\.vol_plus_fire \? 1 : "
+                      r"R\.fxo\.vol_minus_fire \? -1 : 0;\s*"
+                      r"if \(dir != 0 && st_fnvol_owner\(loop_active, R\.fxo\.fx_open\) "
+                      r"== ST_FNVOL_NAV\)", _ng) and
+            re.search(r"if \(st_fnvol_owner\(loop_active, R\.fxo\.fx_open\) != "
+                      r"ST_FNVOL_NAV\) \{\s*st_nav_cancel\(&R\.nav\);", _ng),
+        "navigation's bookkeeping runs every control pass, FUNCTION down or not, "
+        "before the FUNCTION branch: a loop, the open overlay or a transfer cancels "
+        "a pending previous, and with nothing outstanding the target is the "
+        "published selection":
+            0 <= p_apply < p_hk < p_fnb2 and
+            len(re.findall(r"\bsong_nav_housekeeping\(\);", full_src)) == 1 and
+            re.search(r"if \(g_xfer_mode \|\|\s*st_fnvol_owner\(g_stem_ctl_out\.loop_active, "
+                      r"g_stem_fx_out\.fx_open\) != ST_FNVOL_NAV\) \{\s*"
+                      r"st_nav_cancel\(&s_nav\);", hk) and
+            re.search(r"if \(\(uint32_t\)atomic_get\(&g_nav_seq\) == "
+                      r"\(uint32_t\)atomic_get\(&g_nav_done\)\) \{\s*"
+                      r"s_nav_pos = \(uint32_t\)atomic_get\(&g_lib_pos_pub\);", hk),
+        "a press moves the TARGET and bumps the sequence -- target first -- and an "
+        "empty library asks for nothing":
+            re.search(r"st_nav_press\(&s_nav, dir, k_uptime_get_32\(\), s_nav_pos,\s*"
+                      r"\(uint32_t\)atomic_get\(&g_lib_count_pub\), &np\);", npress) and
+            re.search(r"case ST_NAV_EMPTY:\s*song_nav_show\(ST_LED_NAV_EMPTY\);\s*return;",
+                      npress) and
+            re.search(r"s_nav_pos = np;\s*atomic_set\(&g_nav_target, \(atomic_val_t\)np\);\s*"
+                      r"\(void\)atomic_add\(&g_nav_seq, 1\);", npress),
+        "THE POWER SERVICE KNOWS NOTHING ABOUT NAVIGATION (postmortem E1-E4, P7): "
+        "its body names no navigation or library state, st_songnav.h names no power "
+        "state, and no ADC conversion was added -- main.c still has exactly 10 "
+        "ladder_read() call sites and st_songnav.h has none":
+            "nav" not in pwr_body and "g_lib" not in pwr_body and
+            "pwr" not in _nav and "power" not in _nav and
+            n_adc == 10 and "ladder_read" not in _nav and "adc_" not in _nav,
+        "the audio thread decides its half once a block, after the reload fence and "
+        "before the transport: SILENT stops the heads and the reel as the "
+        "no-song tail does, acknowledges in g_nav_quiet, emits silence and returns "
+        "without touching a stem buffer; it is above the transfer acknowledgement":
+            0 <= p_rld < p_step < p_sil < p_quiet < p_blk and p_quiet < p_xferq and
+            len(re.findall(r"\bst_nav_audio_step\(", full_src)) == 1 and
+            re.search(r"st_nav_audio_step\(&s_nav_audio, atomic_get\(&g_nav_hold\) != 0,\s*"
+                      r"atomic_get\(&g_stem_song_selected\) != 0 &&\s*"
+                      r"atomic_get\(&g_stem_eof_req\) == 0 &&\s*"
+                      r"\(g_playing \|\| st_inertia_moving\(&s_stem_inertia\)\)\);", lab) and
+            re.search(r"if \(nav_step == ST_NAV_AUDIO_SILENT\) \{\s*stem_scratch_abort\(\);\s*"
+                      r"stem_streams_stop\(\);\s*st_inertia_reset\(&s_stem_inertia\);\s*"
+                      r"stem_rs_drop\(\);", lab) and
+            re.search(r"atomic_set\(&g_nav_quiet, 1\);\s*memset\(s, 0, BLK_BYTES\);\s*"
+                      r"audio_block_epilogue\(\);\s*return;", lab),
+        "FADE renders the block as usual and ramps it to zero as the last thing "
+        "done to it, in the one place a stem block is emitted":
+            0 <= p_blk < p_fade < p_epi and
+            re.search(r"stem_audio_block\(s, m0, md, mv\);\s*"
+                      r"if \(nav_step == ST_NAV_AUDIO_FADE\) \{\s*"
+                      r"st_nav_fade_out\(s, BLK_FRAMES\);\s*\}\s*audio_block_epilogue\(\);", lab) and
+            len(re.findall(r"\bst_nav_fade_out\(", full_src)) == 1,
+        "a reload empties the FX rack (no echo or stutter of the last song in the "
+        "next) and resets pitch and half-speed only for a DIFFERENT song":
+            re.search(r"if \(g_stem_reload_keep == 0u\) \{\s*st_pitch_reset\(&s_stem_pitch\);\s*"
+                      r"st_fnplay_reset\(&s_stem_fnplay\);\s*atomic_set\(&g_stem_slow_req, 0\);\s*"
+                      r"s_stem_slow_q16 = ST_PITCH_ONE;\s*\}\s*st_fx_reset\(&g_stem_fx\);\s*"
+                      r"atomic_set\(&g_stem_song_selected, reload_ok \? 1 : 0\);", lab) and
+            re.search(r"g_stem_reload_pending = rec;\s*g_stem_reload_keep = same_song \? 1u : 0u;\s*"
+                      r"atomic_set\(&g_stem_song_selected, 0\);\s*"
+                      r"atomic_set\(&g_stem_reload_req, 1\);", stage),
+        "the streamer's song change is one ordered handoff: raise the hold, wait "
+        "for the audio thread, drop the pins, stage and wait for the reload, prime "
+        "the read-ahead, record the selection, report, and lower the hold LAST":
+            all(x >= 0 for x in sv) and sv == sorted(sv) and
+            re.search(r"for \(i = 0; i < 200 && atomic_get\(&g_nav_quiet\) == 0; i\+\+\) \{\s*"
+                      r"k_msleep\(1\);", navsvc) and
+            re.search(r"atomic_set\(&g_nav_quiet, 0\);\s*atomic_set\(&g_nav_hold, 0\);\s*\}?\s*$",
+                      navsvc),
+        "a song is staged only through its re-validated record, the same geometry "
+        "check boot makes, and group 0 of all four stems read and validated -- "
+        "before the fence":
+            re.search(r"st_lib_get_song\(&g_lib, &g_lib_io, xfer_scratch\(\), pos, &sg\) != "
+                      r"ST_LIB_OK\) \{\s*return false;", stage) and
+            stage.find("st_stream_init(&check,") < stage.find("stem_prime_group0(") <
+            stage.find("atomic_set(&g_stem_reload_req, 1);") and
+            stage.find("st_stream_init(&check,") >= 0,
+        "the streamer loop services a song change before any refill, never in a "
+        "transfer and never during a shutdown flush":
+            re.search(r"if \(!g_emmc_quiesce && !g_cache_flush_req &&\s*"
+                      r"\(uint32_t\)atomic_get\(&g_nav_seq\) != "
+                      r"\(uint32_t\)atomic_get\(&g_nav_done\)\) \{\s*lib_nav_service\(\);\s*"
+                      r"continue;", strm) and
+            0 <= strm.find("atomic_set(&g_xfer_stream_quiesced, 1);") <
+            strm.find("lib_nav_service();") and
+            len(re.findall(r"\blib_nav_service\(\);", full_src)) == 1,
+        "boot mounts the library before it selects anything, and selects through "
+        "the library's own record":
+            0 <= strm.find("st_lib_mount(&g_lib, &g_lib_io, xfer_scratch(), &g_v11_layout);") <
+            strm.find("lib_boot_state(&lib);") <
+            strm.find("atomic_set(&g_stem_song_selected, 1);"),
+        "THE LIBRARY HAS ONE METADATA WRITE ADAPTER, bounded by "
+        "st_lib_meta_write_allowed(), and the song pool is written only by the "
+        "bulk sector path -- inside the open upload's extent on the library branch, "
+        "through the unchanged per-block session gate on the v1.3 branch":
+            re.search(r"if \(!g_v11_layout_ready\) \{\s*return -1;\s*\}\s*"
+                      r"if \(!st_lib_meta_write_allowed\(&g_lib, block, data\)\) \{\s*"
+                      r"return -1;\s*\}\s*if \(!emmc_write_blocks\(block, data, 1\)\)", metaw) and
+            len(re.findall(r"\bemmc_write_blocks\(", full_src)) == 3 and
+            "emmc_write_blocks" not in _libh and
+            re.search(r"if \(lib_up && !st_lib_upload_allows\(&g_lib_up, hdr\.dest_block, "
+                      r"ST_BULK_BLOCKS_PER_SECTOR\)\) \{", bulkw) and
+            0 <= bulkw.find("st_lib_upload_allows(&g_lib_up,") <
+            bulkw.find("emmc_write_blocks(hdr.dest_block,") and
+            re.search(r"for \(uint32_t k = 0; !lib_up && k < ST_BULK_BLOCKS_PER_SECTOR; k\+\+\) \{\s*"
+                      r"st_ab_write_check_t chk = st_ab_session_check_write\(", bulkw) and
+            re.search(r"if \(!lib_up && \(!g_v11_session\.open \|\| g_v11_session\.closed\)\)",
+                      bulkw),
+        "a v1.3 session cannot open once a catalog exists, 'Q' says so (format "
+        "1.4) and announces the 'L' verb in the flags every companion already reads":
+            re.search(r"if \(g_lib\.mode != ST_LIB_MODE_LEGACY\) \{\s*"
+                      r"memset\(&g_v11_session, 0, sizeof\(g_v11_session\)\);", refr) and
+            refr.find("g_lib.mode != ST_LIB_MODE_LEGACY") <
+            refr.find("st_ab_session_open_replace(") and
+            "ST11_CAP_MULTI_SONG" in caps and
+            re.search(r"if \(g_lib\.mode != ST_LIB_MODE_LEGACY\) \{\s*"
+                      r"reply\[4u \+ ST11_CAPS_OFF_FORMAT_MINOR\] = "
+                      r"\(uint8_t\)ST_LIBP_FORMAT_MINOR_LIBRARY;", caps),
+        "the 'L' verb checks the request CRC before anything acts on it, and every "
+        "way out of transfer mode forgets an open upload before the mode is cleared":
+            xlib.find("st_libp_request_crc(head[0], req, len)") >= 0 and
+            xlib.find("st_libp_request_crc(head[0], req, len)") <
+            xlib.find("st_lib_proto_handle(&p,") and
+            len(re.findall(r"lib_xfer_exit\((?:true|false)\);[^\n]*\n\s*g_xfer_mode = 0;",
+                           xsvc)) == 3 and
+            len(re.findall(r"\bg_xfer_mode = 0;", xsvc)) == 3,
+    }
+    if all(N.values()):
+        report.append("- present: " + "; ".join(N.keys()))
+    else:
+        for name, ok in N.items():
+            if not ok:
+                report.append("- **MISSING/BAD**: song library / navigation wiring: " + name)
+        fail = True
+
     # K-4 (st70). THE LIGHTS ARE DRAWN FROM THE RACK AND FROM THE HEADS.
     #
     # tests/test_led_compose_gate.c feeds st_led_mvp_decide() from the real

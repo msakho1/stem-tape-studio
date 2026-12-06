@@ -108,7 +108,7 @@ _Static_assert(ST_LIB_AREA_END <= 4096u, "catalog must end below the song pool")
 #define ST_LIB_HDR_OFF_POOL_START  20u   /* u32 */
 #define ST_LIB_HDR_OFF_POOL_BLOCKS 24u   /* u32 */
 #define ST_LIB_HDR_OFF_PLAYLIST    28u   /* u8 * 64: slot per position */
-#define ST_LIB_HDR_OFF_REC_CRC     92u   /* u32 * 64: CRC-32 of each used slot's block */
+#define ST_LIB_HDR_OFF_REC_CRC     92u   /* u32 * 64: each used slot's DESCRIPTOR CRC (see write_copy()) */
 #define ST_LIB_HDR_OFF_RESERVED1   348u  /* zero to 508 */
 #define ST_LIB_HDR_OFF_CRC         508u  /* u32 over [0,508) */
 
@@ -138,7 +138,11 @@ _Static_assert(ST_LIB_AREA_END <= 4096u, "catalog must end below the song pool")
 #define ST_LIB_SONG_OFF_RESERVED   288u  /* 28 bytes, zero */
 #define ST_LIB_SONG_OFF_CRC        316u  /* u32 over [0,316) */
 
-/* ---- song record block: 8-byte prefix + descriptor + block CRC -------- */
+/* ---- song record block: 8-byte prefix + descriptor + block CRC ---------
+ * The block CRC protects the prefix and the padding. It says nothing about
+ * WHICH song this is -- a CRC across a descriptor and that descriptor's own
+ * CRC is the same for every one -- so identity is the descriptor's CRC, and
+ * that is what the catalog header records per slot. */
 #define ST_LIB_REC_OFF_MAGIC       0u    /* u32 */
 #define ST_LIB_REC_OFF_VERSION     4u    /* u16 */
 #define ST_LIB_REC_OFF_SLOT        6u    /* u8 */
@@ -308,8 +312,10 @@ st_lib_status_t st_lib_init(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work,
 st_lib_status_t st_lib_mirror(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work);
 st_lib_status_t st_lib_delete(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work,
 			      uint32_t song_id);
+/* `ids_le`: n song ids, 4 bytes each, little-endian -- as they arrive on
+ * the wire. Must be a permutation of the playlist. */
 st_lib_status_t st_lib_reorder(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work,
-			       const uint32_t *ids, uint32_t n);
+			       const uint8_t *ids_le, uint32_t n);
 /* Records the selection. With `persist` it is written to the state block
  * (LIBRARY mode only; LEGACY never writes). */
 st_lib_status_t st_lib_select(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work,

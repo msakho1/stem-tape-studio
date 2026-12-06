@@ -212,6 +212,29 @@ static bool rec_parse(const uint8_t blk[ST_LIB_BLOCK_BYTES], uint32_t slot, uint
 	return out->song_id != 0u && st_lib_song_check(out, pool_start, pool_blocks);
 }
 
+/* The identity of a record block -- which song, where -- without unpacking
+ * the whole descriptor. For carrying a record that was fully validated at
+ * mount from one copy to the other: both CRCs prove it has not changed
+ * since. Keeps 300 bytes off the stack at the deepest point of a commit. */
+static bool rec_ident(const uint8_t blk[ST_LIB_BLOCK_BYTES], uint32_t slot, st_lib_ext_t *out)
+{
+	const uint8_t *const d = blk + ST_LIB_REC_OFF_SONG;
+
+	if (g32(blk, ST_LIB_REC_OFF_MAGIC) != ST_LIB_REC_MAGIC ||
+	    g16(blk, ST_LIB_REC_OFF_VERSION) != ST_LIB_VERSION ||
+	    blk[ST_LIB_REC_OFF_SLOT] != (uint8_t)slot || blk[ST_LIB_REC_OFF_FLAGS] != 0u) {
+		return false;
+	}
+	if (st_crc32_compute(blk, ST_LIB_REC_OFF_CRC) != g32(blk, ST_LIB_REC_OFF_CRC) ||
+	    st_crc32_compute(d, ST_LIB_SONG_OFF_CRC) != g32(d, ST_LIB_SONG_OFF_CRC)) {
+		return false;
+	}
+	out->id = g32(d, ST_LIB_SONG_OFF_ID);
+	out->start = g32(d, ST_LIB_SONG_OFF_START);
+	out->blocks = g32(d, ST_LIB_SONG_OFF_BLOCKS);
+	return out->id != 0u;
+}
+
 /* ---- header block ----------------------------------------------------- */
 
 static bool hdr_plausible(const uint8_t h[ST_LIB_BLOCK_BYTES], uint32_t pool_start,
@@ -297,7 +320,7 @@ static bool load_copy(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work, uint3
 
 		kick(io);
 		if (!io->read(io->ctx, base + 1u + slot, r, 1u) ||
-		    st_crc32_compute(r, ST_LIB_BLOCK_BYTES) !=
+		    g32(r, ST_LIB_REC_OFF_SONG + ST_LIB_SONG_OFF_CRC) !=
 			    g32(h, ST_LIB_HDR_OFF_REC_CRC + 4u * slot) ||
 		    !rec_parse(r, slot, lib->pool_start, lib->pool_blocks, &s) ||
 		    s.song_id >= g32(h, ST_LIB_HDR_OFF_NEXT_ID)) {
@@ -690,7 +713,7 @@ static st_lib_status_t write_copy(const st_lib_t *lib, const st_lib_io_t *io, ui
 		if (slot == put_slot && put != NULL) {
 			rec_build(r, slot, put);
 		} else {
-			st_lib_song_t s;
+			st_lib_ext_t e;
 
 			if (src_copy == ST_LIB_NO_COPY ||
 			    !io->read(io->ctx, copy_base(src_copy) + 1u + slot, r, 1u)) {
@@ -698,9 +721,8 @@ static st_lib_status_t write_copy(const st_lib_t *lib, const st_lib_io_t *io, ui
 			}
 			/* Never carry a record forward that is not the song RAM
 			 * believes is in that slot. */
-			if (!rec_parse(r, slot, lib->pool_start, lib->pool_blocks, &s) ||
-			    s.song_id != lib->ext[slot].id || s.start_block != lib->ext[slot].start ||
-			    s.block_count != lib->ext[slot].blocks) {
+			if (!rec_ident(r, slot, &e) || e.id != lib->ext[slot].id ||
+			    e.start != lib->ext[slot].start || e.blocks != lib->ext[slot].blocks) {
 				return ST_LIB_ERR_CORRUPT;
 			}
 		}
@@ -714,7 +736,19 @@ static st_lib_status_t write_copy(const st_lib_t *lib, const st_lib_io_t *io, ui
 			}
 		}
 		h[ST_LIB_HDR_OFF_PLAYLIST + i] = (uint8_t)slot;
-		p32(h, ST_LIB_HDR_OFF_REC_CRC + 4u * slot, st_crc32_compute(r, ST_LIB_BLOCK_BYTES));
+		/* WHAT THE HEADER VOUCHES FOR IS THE DESCRIPTOR'S OWN CRC -- the
+		 * four bytes the descriptor ends with, which rec_parse() has
+		 * (or, for a carried record, rec_ident() has) just verified
+		 * against the descriptor's content.
+		 *
+		 * Not a CRC over the record block. A CRC that runs across data
+		 * followed by that data's own CRC no longer depends on the
+		 * data: it comes out the same for every intact record in a
+		 * slot, and a header holding it would accept any older record
+		 * of that slot as its own. tests/test_song_library.c found
+		 * exactly that (test_a_stale_record_is_not_the_library). */
+		p32(h, ST_LIB_HDR_OFF_REC_CRC + 4u * slot,
+		    g32(r, ST_LIB_REC_OFF_SONG + ST_LIB_SONG_OFF_CRC));
 	}
 	p32(h, ST_LIB_HDR_OFF_CRC, st_crc32_compute(h, ST_LIB_HDR_OFF_CRC));
 
@@ -974,7 +1008,7 @@ st_lib_status_t st_lib_delete(st_lib_t *lib, const st_lib_io_t *io, uint8_t *wor
 }
 
 st_lib_status_t st_lib_reorder(st_lib_t *lib, const st_lib_io_t *io, uint8_t *work,
-			       const uint32_t *ids, uint32_t n)
+			       const uint8_t *ids_le, uint32_t n)
 {
 	uint8_t playlist[ST_LIB_MAX_SONGS];
 	const uint32_t selected = st_lib_selected_id(lib);
@@ -989,13 +1023,14 @@ st_lib_status_t st_lib_reorder(st_lib_t *lib, const st_lib_io_t *io, uint8_t *wo
 		return ST_LIB_ERR_BAD_ORDER;
 	}
 	for (i = 0; i < n; i++) {
-		const int pos = st_lib_pos_of_id(lib, ids[i]);
+		const uint32_t id = g32(ids_le, 4u * i);
+		const int pos = st_lib_pos_of_id(lib, id);
 
 		if (pos < 0) {
 			return ST_LIB_ERR_BAD_ORDER;
 		}
 		for (j = 0; j < i; j++) {
-			if (ids[j] == ids[i]) {
+			if (g32(ids_le, 4u * j) == id) {
 				return ST_LIB_ERR_BAD_ORDER;
 			}
 		}

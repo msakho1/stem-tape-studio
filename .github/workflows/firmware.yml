@@ -3246,6 +3246,168 @@ jobs:
             cat audit/stem-scratch-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape SONG LIBRARY gate -- every transaction survives a power cut at every write (st78)
+        # MORE THAN ONE SONG, AND A PLAYLIST. A song is still one contiguous
+        # extent of planar v1.3 audio; what is new is a CATALOG saying which
+        # extents are songs, in what order, and which is selected
+        # (src/st_lib.c), and the 'L' verb a companion drives it with
+        # (src/st_lib_proto.c). Rearranging the playlist rewrites a header;
+        # it moves no audio.
+        #
+        # The gate links both and runs them against a RAM disk that can lose
+        # power. Every transaction -- init, migrate a v1.3 song, upload,
+        # replace, delete, reorder -- is run once per write it makes with the
+        # power cut THERE, three ways (the write never lands, lands torn,
+        # lands as garbage), and after each the disk is mounted from cold:
+        # the library must be exactly the one before or exactly the one
+        # after, and every song it lists must still hash to its record. A
+        # second sweep makes each write LIE (report success, land wrong) and
+        # requires that what the transaction reported is what a cold mount
+        # finds.
+        #
+        # It also holds the things that are not about power: unverified or
+        # incomplete audio never commits; an upload cannot write outside its
+        # extent; ids are never reused; a replacement keeps its id and its
+        # place; the selection follows the song, not the position; freed
+        # space is not handed out while an older catalog copy still claims
+        # it; a catalog for a different pool is refused; a v1.3 song is
+        # adopted where it lies and one the library could not hold is
+        # refused; and every refusal of the 'L' verb.
+        #
+        # WHAT IT CANNOT SAY: anything about the real eMMC -- how long a
+        # commit takes, how the flash actually fails, or how many songs fit.
+        # The device reports its own capacity ('L' INFO) and its own upload
+        # timing ("STLIB", 'L' STATS); those are hardware's numbers.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O1 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_stix.c \
+            firmware/stemtape_player/src/st_stcp.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_ab_session.c \
+            firmware/stemtape_player/src/st_lib.c \
+            firmware/stemtape_player/src/st_lib_proto.c \
+            firmware/stemtape_player/tests/test_song_library.c \
+            -o audit/test_song_library
+          ./audit/test_song_library | tee audit/song-library-gate.txt
+          grep -q 'SONG LIBRARY: every transaction is atomic under power loss' audit/song-library-gate.txt
+          for Q in 'test_blank_device_mounts_as_empty_legacy' \
+                   'test_init_and_store_several_songs' \
+                   'test_ids_are_stable_and_never_reused' \
+                   'test_reorder_moves_no_audio' \
+                   'test_delete_frees_space_and_best_fit_reuses_it' \
+                   'test_full_storage_and_too_many_songs' \
+                   'test_unverified_audio_never_commits' \
+                   'test_replace_keeps_id_and_position' \
+                   'test_selection_persists_by_song_not_position' \
+                   'test_power_cut_during_upload' \
+                   'test_power_cut_during_delete' \
+                   'test_power_cut_during_replace' \
+                   'test_power_cut_during_reorder' \
+                   'test_power_cut_across_many_generations' \
+                   'test_migration_from_either_slot' \
+                   'test_migration_refuses_what_it_could_not_hold' \
+                   'test_power_cut_during_migration' \
+                   'test_corrupt_catalog_falls_back_or_fails_closed' \
+                   'test_freed_space_is_not_reused_while_an_older_copy_claims_it' \
+                   'test_a_write_that_lies_is_caught' \
+                   'test_a_stale_record_is_not_the_library' \
+                   'test_catalog_for_another_pool_is_not_mounted' \
+                   'test_corrupt_song_data_is_caught_by_verify' \
+                   'test_protocol_round_trip' \
+                   'test_metadata_write_bounds'; do
+            grep -qF -- "-- $Q" audit/song-library-gate.txt || {
+              echo "::error::the song library gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_song_library_mutations.py \
+            audit/song-library-mutations.md | tee audit/song-library-mut.txt
+          grep -q 'All 31 mutations compile and turn the gate red' audit/song-library-mutations.md
+          {
+            echo '### Stem Tape song library (st78)'
+            echo '```text'
+            grep -E '^-- |cut points|lying writes|cases,|SONG LIBRARY' audit/song-library-gate.txt
+            echo '```'
+            cat audit/song-library-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape SONG NAVIGATION gate -- one action per press, and the power hold untouched (st78)
+        # FUNCTION + VOL+ is the next song. FUNCTION + VOL- restarts this
+        # one; again within two seconds it is the previous, and each further
+        # one inside the window goes back one more.
+        #
+        # The gate links the production st_songnav.h, st_fx_ctl.c and
+        # st_pwr_hold.c and runs main.c's control pass at its real 25 ms
+        # period: the power service first, from the pins; then the FX
+        # overlay's chord machine, which is where a Volume press becomes ONE
+        # fire edge -- on release for a tap, at 120 ms for a hold, never for
+        # the two-button chord, never again while the button stays down; then
+        # who owns FUNCTION + Volume (an active loop, the open FX overlay, or
+        # navigation, in that order); then the press.
+        #
+        # It holds: next / restart / previous and the 2000 ms window to the
+        # millisecond; that the window restarts on each previous and survives
+        # FUNCTION being released; wrapping at both ends; an empty and a
+        # one-song playlist; that a ten-second hold is one song and a 50 ms
+        # tap is one song; that the chord opens the FX overlay and changes no
+        # song; that a loop and the open overlay take the gesture and a
+        # latched effect with the overlay closed does not; that another mode
+        # taking over cancels a pending previous; and -- postmortem P7 -- that
+        # from every navigation state FUNCTION alone still powers the device
+        # off at the ordinary 5 s, to the millisecond it would with
+        # navigation removed, while thirty seconds of navigating never does.
+        # And the audio thread's half: one faded block, then silence, a fade
+        # that ends on exactly zero, and -- with the real FX rack -- that a
+        # latched echo does not carry the last song's tail into the next.
+        #
+        # WHAT IT CANNOT SAY: how a song change sounds, how long the real
+        # eMMC takes to bring the next song in, or how the buttons feel.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_pwr_hold.c \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_fx.c \
+            firmware/stemtape_player/tests/test_song_nav.c \
+            -o audit/test_song_nav -lm
+          ./audit/test_song_nav | tee audit/song-nav-gate.txt
+          grep -q 'SONG NAVIGATION: one action per press, and the power hold is untouched' audit/song-nav-gate.txt
+          for Q in 'test_next_restart_previous' \
+                   'test_wraps_at_both_ends' \
+                   'test_window_is_two_seconds_from_the_accepted_press' \
+                   'test_window_refreshes_on_each_previous' \
+                   'test_function_may_be_released_inside_the_window' \
+                   'test_next_closes_the_window' \
+                   'test_one_action_per_press' \
+                   'test_the_chord_is_not_two_presses' \
+                   'test_rapid_navigation_lands_on_the_right_song' \
+                   'test_empty_and_single_song' \
+                   'test_hierarchy' \
+                   'test_no_function_no_navigation' \
+                   'test_another_mode_cancels_the_pending_previous' \
+                   'test_power_off_is_never_masked' \
+                   'test_navigating_is_not_a_power_off' \
+                   'test_audio_handshake' \
+                   'test_fade_reaches_exactly_zero' \
+                   'test_fx_history_does_not_cross_a_song_change'; do
+            grep -qF -- "-- $Q" audit/song-nav-gate.txt || {
+              echo "::error::the song navigation gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_song_nav_mutations.py \
+            audit/song-nav-mutations.md | tee audit/song-nav-mut.txt
+          grep -q 'All 28 mutations compile and turn the gate red' audit/song-nav-mutations.md
+          {
+            echo '### Stem Tape song navigation (st78)'
+            echo '```text'
+            grep -E '^-- |cases,|SONG NAVIGATION' audit/song-nav-gate.txt
+            echo '```'
+            cat audit/song-nav-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape SCRATCH RENDERS -- the gestures as audio, for the ear (st74; st76)
         # FOUR HARDWARE ROUNDS WERE JUDGED BY EAR, after passing every gate
         # above -- a gate can hold a position and cannot hear. This step
@@ -4127,6 +4289,8 @@ jobs:
           grep -qF 'Master scratch (st72)' audit/led-acceptance-matrix.txt
           # st77: and the stem under a fader
           grep -qF 'Independent stem scratch (st77)' audit/led-acceptance-matrix.txt
+          # st78: and the five song-navigation confirmations
+          grep -qF 'Song navigation (st78)' audit/led-acceptance-matrix.txt
           # st73: contrast, the stutter on a shared LED, effects under the
           # hand, and the FX target acknowledgement
           grep -qF 'two flashes acknowledge an FX target' audit/led-acceptance-matrix.txt

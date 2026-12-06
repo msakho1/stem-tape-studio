@@ -117,6 +117,40 @@
 #define ST_LED_ACK_GAP_MS    60u
 #define ST_LED_ACK_TOTAL_MS  (2u * ST_LED_ACK_GUARD_MS + 2u * ST_LED_ACK_ON_MS + \
 			      ST_LED_ACK_GAP_MS)
+/* ---- song navigation (st78) ----------------------------------------------
+ *
+ * A confirmation on the TRACK ROW ONLY (T1..T4). The side row is never
+ * touched: it keeps the beat or the battery gauge underneath.
+ *
+ *   NEXT      one light running T1 -> T2 -> T3 -> T4, ST_LED_NAV_STEP_MS each.
+ *   PREVIOUS  one light running T4 -> T3 -> T2 -> T1, the same pace.
+ *   RESTART   all four on, then the bar collapses toward T1:
+ *             T1234 | T123 | T12 | T1, ST_LED_NAV_BAR_MS each.
+ *   EMPTY     the two outer lights (T1 + T4) twice: there is nothing between.
+ *   FAILED    all four, three quick flashes.
+ *   LOADING   T2 + T3 at ST_LED_NAV_LOADING, steady, for as long as a song
+ *             change is still in progress AFTER its confirmation has run.
+ *
+ * Each replaces the Track row for its own duration and is then simply not
+ * drawn, so whatever was underneath is back on the next frame.
+ */
+#define ST_LED_NAV_STEP_MS     45u    /* next / previous: per LED */
+#define ST_LED_NAV_CHASE_MS    (4u * ST_LED_NAV_STEP_MS)              /* 180 */
+#define ST_LED_NAV_BAR_MS      50u    /* restart: per stage */
+#define ST_LED_NAV_RESTART_MS  (4u * ST_LED_NAV_BAR_MS)               /* 200 */
+#define ST_LED_NAV_BLINK_MS    80u    /* empty: on and off time */
+#define ST_LED_NAV_EMPTY_MS    (3u * ST_LED_NAV_BLINK_MS)             /* 240 */
+#define ST_LED_NAV_FAIL_MS     50u    /* failed: on and off time */
+#define ST_LED_NAV_FAILED_MS   (5u * ST_LED_NAV_FAIL_MS)              /* 250 */
+#define ST_LED_NAV_LOADING     110u   /* loading: T2 + T3 level */
+
+#define ST_LED_NAV_NONE        0u
+#define ST_LED_NAV_NEXT        1u
+#define ST_LED_NAV_PREV        2u
+#define ST_LED_NAV_RESTART     3u
+#define ST_LED_NAV_EMPTY       4u
+#define ST_LED_NAV_FAILED      5u
+
 /* ---- the scratch layer (st72) -------------------------------------------- */
 /* The tape moving under the hand: the side LED(s) on the side it is going. */
 #define ST_LED_SCR_MOVE      255u
@@ -373,6 +407,14 @@ typedef struct {
 	 * bar, and a stem sustaining across four beats stays lit across all
 	 * four. */
 	uint8_t stem_activity[ST_LED_TRACK_COUNT];
+
+	/* ---- SONG NAVIGATION (st78) -----------------------------------------
+	 * `nav_kind` (ST_LED_NAV_*) was confirmed `nav_ms` milliseconds ago on
+	 * main.c's clock. `nav_loading` is true while a song change has been
+	 * asked for and the new song is not yet selected. Track row only. */
+	uint8_t  nav_kind;
+	uint32_t nav_ms;
+	bool     nav_loading;
 
 	st_led_batt_state_t batt_state;
 	uint8_t             batt_level;     /* 1..4; 0 == never seeded */

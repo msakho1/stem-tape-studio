@@ -178,6 +178,11 @@ target_sources(app PRIVATE
 	src/st_stix.c
 	src/st_stcp.c
 	src/st_ab_session.c
+	# st78: the multi-song library (catalog, playlist, allocation) and the
+	# 'L' verb's protocol. main.c mounts the library at boot and calls into
+	# both from the transfer and song-change paths.
+	src/st_lib.c
+	src/st_lib_proto.c
 	src/st_bulk_xfer.c
 	src/st_stem_mix.c
 	src/st_stem_stream.c

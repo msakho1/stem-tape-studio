@@ -139,6 +139,64 @@ static st_lib_status_t op_info(const st_lib_proto_t *p, uint8_t *resp, uint32_t 
 	return ST_LIB_OK;
 }
 
+/* The three operations that unpack a whole descriptor are kept out of line,
+ * so that 300-byte structure exists only in the frame of the one that is
+ * running rather than three times over in the dispatcher's. */
+#define ST_LIBP_NOINLINE __attribute__((noinline))
+
+static st_lib_status_t op_verify(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+				 uint32_t *resp_len) ST_LIBP_NOINLINE;
+static st_lib_status_t op_get(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+			      uint32_t *resp_len) ST_LIBP_NOINLINE;
+static st_lib_status_t op_commit(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+				 uint32_t *resp_len) ST_LIBP_NOINLINE;
+
+static st_lib_status_t op_get(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+			      uint32_t *resp_len)
+{
+	st_lib_song_t s;
+	st_lib_status_t st;
+	const int pos = st_lib_pos_of_id(p->lib, g32(req, 0u));
+
+	if (pos < 0) {
+		return (p->lib->mode == ST_LIB_MODE_CORRUPT) ? ST_LIB_ERR_CORRUPT : ST_LIB_ERR_NOT_FOUND;
+	}
+	st = st_lib_get_song(p->lib, p->io, p->work, (uint32_t)pos, &s);
+	if (st != ST_LIB_OK) {
+		return st;
+	}
+	memset(resp, 0, 4u);
+	p16(resp, 0u, (uint16_t)pos);
+	st_lib_song_serialize(&s, resp + 4u);
+	*resp_len = 4u + ST_LIB_SONG_BYTES;
+	return ST_LIB_OK;
+}
+
+static st_lib_status_t op_commit(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+				 uint32_t *resp_len)
+{
+	st_lib_song_t s;
+	st_lib_status_t st;
+	int pos;
+
+	if (!st_lib_song_deserialize(req + 4u, &s)) {
+		return ST_LIB_ERR_BAD_CRC;
+	}
+	st = st_lib_upload_commit(p->lib, p->up, p->io, p->work, &s, g16(req, 0u));
+	if (st != ST_LIB_OK) {
+		return st;
+	}
+	p->changed = true;
+	memset(p->verify, 0, sizeof(*p->verify));
+	pos = st_lib_pos_of_id(p->lib, s.song_id);
+	memset(resp, 0, 12u);
+	p32(resp, 0u, s.song_id);
+	p32(resp, 4u, p->lib->generation);
+	p16(resp, 8u, (uint16_t)(pos >= 0 ? pos : 0));
+	*resp_len = 12u;
+	return ST_LIB_OK;
+}
+
 static st_lib_status_t op_verify(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
 				 uint32_t *resp_len)
 {
@@ -244,28 +302,11 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		return ST_LIB_OK;
 	}
 
-	case ST_LIBP_OP_GET: {
-		st_lib_song_t s;
-		int pos;
-
+	case ST_LIBP_OP_GET:
 		if (req_len != 4u) {
 			return ST_LIB_ERR_BAD_LENGTH;
 		}
-		pos = st_lib_pos_of_id(lib, g32(req, 0u));
-		if (pos < 0) {
-			return (lib->mode == ST_LIB_MODE_CORRUPT) ? ST_LIB_ERR_CORRUPT
-								  : ST_LIB_ERR_NOT_FOUND;
-		}
-		st = st_lib_get_song(lib, p->io, p->work, (uint32_t)pos, &s);
-		if (st != ST_LIB_OK) {
-			return st;
-		}
-		memset(resp, 0, 4u);
-		p16(resp, 0u, (uint16_t)pos);
-		st_lib_song_serialize(&s, resp + 4u);
-		*resp_len = 4u + ST_LIB_SONG_BYTES;
-		return ST_LIB_OK;
-	}
+		return op_get(p, req, resp, resp_len);
 
 	case ST_LIBP_OP_INIT:
 		if (req_len != 4u) {
@@ -316,10 +357,7 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		*resp_len = 12u;
 		return ST_LIB_OK;
 
-	case ST_LIBP_OP_COMMIT: {
-		st_lib_song_t s;
-		int pos;
-
+	case ST_LIBP_OP_COMMIT:
 		if (req_len != 4u + ST_LIB_SONG_BYTES) {
 			return ST_LIB_ERR_BAD_LENGTH;
 		}
@@ -327,23 +365,7 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		if (st != ST_LIB_OK) {
 			return st;
 		}
-		if (!st_lib_song_deserialize(req + 4u, &s)) {
-			return ST_LIB_ERR_BAD_CRC;
-		}
-		st = st_lib_upload_commit(lib, p->up, p->io, p->work, &s, g16(req, 0u));
-		if (st != ST_LIB_OK) {
-			return st;
-		}
-		p->changed = true;
-		memset(p->verify, 0, sizeof(*p->verify));
-		pos = st_lib_pos_of_id(lib, s.song_id);
-		memset(resp, 0, 12u);
-		p32(resp, 0u, s.song_id);
-		p32(resp, 4u, lib->generation);
-		p16(resp, 8u, (uint16_t)(pos >= 0 ? pos : 0));
-		*resp_len = 12u;
-		return ST_LIB_OK;
-	}
+		return op_commit(p, req, resp, resp_len);
 
 	case ST_LIBP_OP_ABORT:
 		if (req_len != 0u) {
@@ -379,8 +401,7 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		return ST_LIB_OK;
 
 	case ST_LIBP_OP_REORDER: {
-		uint32_t ids[ST_LIB_MAX_SONGS];
-		uint32_t n, i;
+		uint32_t n;
 
 		if (req_len < 8u) {
 			return ST_LIB_ERR_BAD_LENGTH;
@@ -396,10 +417,7 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		if (stale(lib, g32(req, 0u))) {
 			return ST_LIB_ERR_STALE;
 		}
-		for (i = 0; i < n; i++) {
-			ids[i] = g32(req, 8u + 4u * i);
-		}
-		st = st_lib_reorder(lib, p->io, p->work, ids, n);
+		st = st_lib_reorder(lib, p->io, p->work, req + 8u, n);
 		if (st != ST_LIB_OK) {
 			return st;
 		}

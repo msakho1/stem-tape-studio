@@ -671,6 +671,74 @@ static void layer_fx_ack(const st_led_inputs_t *in, st_led_frame_t *out)
 	out->level[ST_LED_TRACK_FIRST + (in->fx_ack_stem & 3u)] = lit;
 }
 
+/*
+ * SONG NAVIGATION (st78). See st_led_mvp.h for the five patterns.
+ *
+ * Above the FX acknowledgement in the frame, and it cannot meet it: an FX
+ * acknowledgement needs the overlay open or FUNCTION + a Track, and with
+ * the overlay open FUNCTION + Volume is the overlay's, not navigation's.
+ * Only the four Track LEDs are written.
+ */
+static void nav_track_row(st_led_frame_t *out, uint8_t t1, uint8_t t2, uint8_t t3, uint8_t t4)
+{
+	out->level[ST_LED_TRACK_FIRST + 0u] = t1;
+	out->level[ST_LED_TRACK_FIRST + 1u] = t2;
+	out->level[ST_LED_TRACK_FIRST + 2u] = t3;
+	out->level[ST_LED_TRACK_FIRST + 3u] = t4;
+}
+
+static void layer_nav(const st_led_inputs_t *in, st_led_frame_t *out)
+{
+	const uint32_t t = in->nav_ms;
+	const uint8_t on = ST_LED_MAX;
+
+	switch (in->nav_kind) {
+	case ST_LED_NAV_NEXT:
+	case ST_LED_NAV_PREV:
+		if (t < ST_LED_NAV_CHASE_MS) {
+			const uint32_t step = t / ST_LED_NAV_STEP_MS;          /* 0..3 */
+			const uint32_t led = (in->nav_kind == ST_LED_NAV_NEXT) ? step : 3u - step;
+
+			nav_track_row(out, 0u, 0u, 0u, 0u);
+			out->level[ST_LED_TRACK_FIRST + led] = on;
+			return;
+		}
+		break;
+	case ST_LED_NAV_RESTART:
+		if (t < ST_LED_NAV_RESTART_MS) {
+			const uint32_t lit = 4u - t / ST_LED_NAV_BAR_MS;       /* 4,3,2,1 */
+
+			nav_track_row(out, on, (lit >= 2u) ? on : 0u, (lit >= 3u) ? on : 0u,
+				      (lit >= 4u) ? on : 0u);
+			return;
+		}
+		break;
+	case ST_LED_NAV_EMPTY:
+		if (t < ST_LED_NAV_EMPTY_MS) {
+			const uint8_t lv = ((t / ST_LED_NAV_BLINK_MS) % 2u == 0u) ? on : 0u;
+
+			nav_track_row(out, lv, 0u, 0u, lv);
+			return;
+		}
+		break;
+	case ST_LED_NAV_FAILED:
+		if (t < ST_LED_NAV_FAILED_MS) {
+			const uint8_t lv = ((t / ST_LED_NAV_FAIL_MS) % 2u == 0u) ? on : 0u;
+
+			nav_track_row(out, lv, lv, lv, lv);
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	/* The confirmation has run (or there was none) and the song is still
+	 * on its way. */
+	if (in->nav_loading) {
+		nav_track_row(out, 0u, ST_LED_NAV_LOADING, ST_LED_NAV_LOADING, 0u);
+	}
+}
+
 static void decide_playing(const st_led_inputs_t *in, st_led_frame_t *out)
 {
 	uint8_t i;
@@ -852,4 +920,7 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 	/* 5. THE FX ACKNOWLEDGEMENT (st73/st74): all eight LEDs or one Track
 	 *    LED, 280 ms. */
 	layer_fx_ack(in, out);
+
+	/* 6. SONG NAVIGATION (st78): the Track row, 180-250 ms, then gone. */
+	layer_nav(in, out);
 }

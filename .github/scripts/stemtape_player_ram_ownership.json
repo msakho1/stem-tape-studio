@@ -137,6 +137,26 @@
       "phases": "playback, looping",
       "evidence": "scalar state, not a pool"
     },
+    "g_lib": {
+      "category": "stemtape",
+      "owner": "Song library (st78): the mounted catalog, the open upload, verify and transfer statistics",
+      "declared_in": "src/main.c",
+      "lifetime": "whole session; mounted at boot",
+      "writers": "streamer thread only (it owns the eMMC)",
+      "readers": "streamer thread; the control thread sees only the two published atomics",
+      "phases": "boot, transfer, song change",
+      "evidence": "sizeof(st_lib_t) = 868, bounded by ST_LIB_MAX_SONGS (64), not by songs stored: tests/test_song_library.c asserts <= 1024"
+    },
+    "g_nav_": {
+      "category": "stemtape",
+      "owner": "Song navigation (st78): the three-thread handoff's flags",
+      "declared_in": "src/main.c",
+      "lifetime": "whole session",
+      "writers": "control (seq, target), streamer (done, fail, hold), audio (quiet)",
+      "readers": "the other two of the three",
+      "phases": "song change",
+      "evidence": "six atomics, 24 bytes"
+    },
     "g_led": {
       "category": "leds",
       "owner": "LED renderer",

@@ -1502,6 +1502,210 @@ static void case_scratch(void)
 	      "the shutdown animation is not drawn over by the scratch layer");
 }
 
+/* ---- st78: song navigation -------------------------------------------- */
+static void case_song_nav(void)
+{
+	st_led_inputs_t in;
+	st_led_frame_t f, plain;
+	unsigned ctx, ms, j;
+
+	g_cases++;
+	printf("\n-- Song navigation (st78): a confirmation on the Track row only; the side "
+	       "row and everything after it are untouched\n");
+
+	/* The timings the companion's animated guide is drawn from. */
+	CHECK(ST_LED_NAV_STEP_MS == 45u && ST_LED_NAV_CHASE_MS == 180u,
+	      "next / previous: 45 ms a light, 180 ms in all");
+	CHECK(ST_LED_NAV_BAR_MS == 50u && ST_LED_NAV_RESTART_MS == 200u,
+	      "restart: 50 ms a stage, 200 ms in all");
+	CHECK(ST_LED_NAV_BLINK_MS == 80u && ST_LED_NAV_EMPTY_MS == 240u, "empty: 80 on / 80 off / 80 on");
+	CHECK(ST_LED_NAV_FAIL_MS == 50u && ST_LED_NAV_FAILED_MS == 250u, "failed: three 50 ms flashes, 250 ms");
+
+	for (ctx = 0; ctx < 3u; ctx++) {
+		unsigned side_bad = 0, shape_bad = 0, seen[4] = { 0, 0, 0, 0 };
+		int last = -1, order_bad = 0;
+
+		if (ctx == 0u) {
+			make_playing(&in, 48000u * 9u + 4321u, 140u);
+		} else {
+			memset(&in, 0, sizeof(in));
+			in.song_selected = (ctx == 1u);
+			in.batt_state = ST_LED_BATT_CHARGER_ABSENT;
+			in.batt_level = 3u;
+		}
+		st_led_mvp_decide(&in, &plain);
+
+		/* NEXT: exactly one Track LED at a time, T1 -> T4 */
+		in.nav_kind = ST_LED_NAV_NEXT;
+		for (ms = 0; ms < ST_LED_NAV_CHASE_MS; ms++) {
+			int lit = -1, n = 0;
+
+			in.nav_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			for (j = 0; j < 4u; j++) {
+				if (f.level[ST_LED_TRACK_FIRST + j] == ST_LED_MAX) {
+					lit = (int)j;
+					n++;
+				} else if (f.level[ST_LED_TRACK_FIRST + j] != 0u) {
+					shape_bad++;
+				}
+				if (f.level[ST_LED_SIDE_FIRST + j] != plain.level[ST_LED_SIDE_FIRST + j]) {
+					side_bad++;
+				}
+			}
+			if (n != 1) {
+				shape_bad++;
+			} else {
+				seen[lit]++;
+				if (lit < last) {
+					order_bad++;
+				}
+				last = lit;
+			}
+			if (ctx == 0u && ms % ST_LED_NAV_STEP_MS == 0u) {
+				show("next", &f);
+			}
+		}
+		CHECK(shape_bad == 0u, "context %u, NEXT: exactly one Track LED lit on every frame", ctx);
+		CHECK(order_bad == 0 && seen[0] == ST_LED_NAV_STEP_MS && seen[1] == ST_LED_NAV_STEP_MS &&
+		      seen[2] == ST_LED_NAV_STEP_MS && seen[3] == ST_LED_NAV_STEP_MS,
+		      "context %u, NEXT: T1 -> T2 -> T3 -> T4, %u ms each", ctx, ST_LED_NAV_STEP_MS);
+		CHECK(side_bad == 0u, "context %u, NEXT: the side row is exactly what it was", ctx);
+		in.nav_ms = ST_LED_NAV_CHASE_MS;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+		      "context %u, NEXT: at %u ms the frame is exactly the one underneath", ctx,
+		      ST_LED_NAV_CHASE_MS);
+
+		/* PREVIOUS: the mirror image */
+		in.nav_kind = ST_LED_NAV_PREV;
+		last = 4;
+		order_bad = 0;
+		shape_bad = 0;
+		for (ms = 0; ms < ST_LED_NAV_CHASE_MS; ms++) {
+			int lit = -1, n = 0;
+
+			in.nav_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			for (j = 0; j < 4u; j++) {
+				if (f.level[ST_LED_TRACK_FIRST + j] == ST_LED_MAX) {
+					lit = (int)j;
+					n++;
+				}
+			}
+			if (n != 1) {
+				shape_bad++;
+			} else if (lit > last) {
+				order_bad++;
+			}
+			last = lit;
+			if (ctx == 0u && ms % ST_LED_NAV_STEP_MS == 0u) {
+				show("previous", &f);
+			}
+		}
+		CHECK(shape_bad == 0u && order_bad == 0 && last == 0,
+		      "context %u, PREVIOUS: one light, T4 -> T3 -> T2 -> T1", ctx);
+
+		/* RESTART: a bar collapsing toward T1 -- never the single moving dot */
+		in.nav_kind = ST_LED_NAV_RESTART;
+		{
+			static const uint8_t want[4][4] = {
+				{ 255, 255, 255, 255 }, { 255, 255, 255, 0 },
+				{ 255, 255, 0, 0 },     { 255, 0, 0, 0 },
+			};
+			unsigned bad = 0;
+
+			for (ms = 0; ms < ST_LED_NAV_RESTART_MS; ms++) {
+				in.nav_ms = ms;
+				st_led_mvp_decide(&in, &f);
+				if (memcmp(f.level, want[ms / ST_LED_NAV_BAR_MS], 4u) != 0) {
+					bad++;
+				}
+				if (ctx == 0u && ms % ST_LED_NAV_BAR_MS == 0u) {
+					show("restart", &f);
+				}
+			}
+			CHECK(bad == 0u, "context %u, RESTART: T1234, T123, T12, T1 -- %u ms each", ctx,
+			      ST_LED_NAV_BAR_MS);
+			in.nav_ms = 0u;
+			st_led_mvp_decide(&in, &f);
+			CHECK(tracks_all(&f, ST_LED_MAX),
+			      "context %u, RESTART opens with all four -- not a chase's single LED", ctx);
+		}
+
+		/* EMPTY: the two outer LEDs, twice */
+		in.nav_kind = ST_LED_NAV_EMPTY;
+		{
+			unsigned bad = 0;
+
+			for (ms = 0; ms < ST_LED_NAV_EMPTY_MS; ms++) {
+				const uint8_t lv = ((ms / ST_LED_NAV_BLINK_MS) % 2u == 0u) ? ST_LED_MAX : 0u;
+
+				in.nav_ms = ms;
+				st_led_mvp_decide(&in, &f);
+				if (f.level[0] != lv || f.level[3] != lv || f.level[1] != 0u ||
+				    f.level[2] != 0u) {
+					bad++;
+				}
+			}
+			CHECK(bad == 0u, "context %u, EMPTY: T1 + T4 on / off / on, T2 and T3 dark", ctx);
+		}
+
+		/* FAILED: all four, three flashes */
+		in.nav_kind = ST_LED_NAV_FAILED;
+		{
+			unsigned bad = 0, rises = 0;
+			uint8_t prev = 0u;
+
+			for (ms = 0; ms < ST_LED_NAV_FAILED_MS; ms++) {
+				in.nav_ms = ms;
+				st_led_mvp_decide(&in, &f);
+				if (!tracks_all(&f, f.level[0]) ||
+				    (f.level[0] != 0u && f.level[0] != ST_LED_MAX)) {
+					bad++;
+				}
+				if (f.level[0] != 0u && prev == 0u) {
+					rises++;
+				}
+				prev = f.level[0];
+			}
+			CHECK(bad == 0u && rises == 3u, "context %u, FAILED: all four together, three flashes (%u)",
+			      ctx, rises);
+		}
+
+		/* LOADING: only once the confirmation is over */
+		in.nav_kind = ST_LED_NAV_NEXT;
+		in.nav_loading = true;
+		in.nav_ms = ST_LED_NAV_CHASE_MS - 1u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[3] == ST_LED_MAX && f.level[1] == 0u,
+		      "context %u, LOADING does not interrupt the confirmation", ctx);
+		in.nav_ms = ST_LED_NAV_CHASE_MS;
+		st_led_mvp_decide(&in, &f);
+		CHECK(f.level[0] == 0u && f.level[1] == ST_LED_NAV_LOADING &&
+		      f.level[2] == ST_LED_NAV_LOADING && f.level[3] == 0u,
+		      "context %u, LOADING: T2 + T3 at %u once it has run", ctx, ST_LED_NAV_LOADING);
+		in.nav_loading = false;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0, "context %u, and nothing once the song is in", ctx);
+		in.nav_kind = ST_LED_NAV_NONE;
+	}
+
+	/* Power-off, power-on and transfer still outrank it. */
+	memset(&in, 0, sizeof(in));
+	in.nav_kind = ST_LED_NAV_FAILED;
+	in.nav_loading = true;
+	in.sequence = ST_LED_SEQ_SHUTDOWN;
+	in.sequence_ms = ST_LED_TRACK_BLINK_MS + 10u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(tracks_all(&f, 0u), "the power-off sequence is not drawn over");
+	in.sequence = ST_LED_SEQ_NONE;
+	in.transfer_active = true;
+	in.transfer_blink_on = false;
+	st_led_mvp_decide(&in, &f);
+	CHECK(tracks_all(&f, 0u), "nor is the transfer indication");
+}
+
 /* ---- st77: a hand on ONE stem ------------------------------------------ */
 static void case_stem_scratch(void)
 {
@@ -2031,6 +2235,7 @@ int main(void)
 	case_fx_overlay();
 	case_scratch();
 	case_stem_scratch();
+	case_song_nav();
 	case_st73();
 	case_solo();
 	case_solo_chords();

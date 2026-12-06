@@ -107,7 +107,25 @@ ALLOWED_WRITE_FUNCS = {
     # benchmark-t0.md's own status note. Its removal is what makes this
     # dict exactly two entries again, not the three a stale mid-slice
     # report once described.
+    #
+    # st78: the same function also carries a multi-song library upload's
+    # sectors ('L' BEGIN ... 'U' ... 'L' COMMIT). On that branch the bound is
+    # st_lib_upload_allows(): the whole sector must lie inside the one extent
+    # BEGIN allocated from space no committed catalog claims. The v1.3 branch
+    # and its st_ab_session_check_write() loop are unchanged, and the two are
+    # never open together (a library upload needs a catalog; with a catalog
+    # no v1.3 session opens) -- tests/test_song_library.c holds both halves.
     "xfer_bulk_write_sector": ("g_v11_layout_ready", "st_ab_session_check_write"),
+    # st78: the song library's ONE metadata write adapter. Every catalog,
+    # selection-state and migration write reaches emmc_write_blocks() through
+    # it, one block at a time, and st_lib_meta_write_allowed() (st_lib_
+    # proto.c, host-tested by tests/test_song_library.c's own
+    # test_metadata_write_bounds) decides each: the catalog area in the spare
+    # range below the song pool, or the two v1.3 index blocks and those only
+    # with zeros. It cannot name a block in the song pool or in the inherited
+    # metadata at all. Same shape as the two above -- the fail-closed layout
+    # gate, the deciding call, and `return -1;` on every refusal.
+    "lib_meta_write": ("g_v11_layout_ready", "st_lib_meta_write_allowed"),
 }
 
 # ---- function-name extraction ---------------------------------------------
@@ -745,6 +763,10 @@ def main() -> int:
         f"{adapter_count} allowed write adapter function(s) in the derived "
         f"src/main.c: {adapter_list_md}. Each is bounded not by a fixed "
         "numeric sector range (the retired v1.0 adapters' design) but by a "
+        "stateful decision. The song library's metadata adapter "
+        "(`lib_meta_write()`, st78) asks `st_lib_meta_write_allowed()`, "
+        "which admits only the catalog area below the song pool and "
+        "zero-writes to the two v1.3 index blocks. The two v1.3 adapters make a "
         "stateful call to `st_ab_session_check_write()`, which enforces the "
         "CURRENT session's frozen A/B destination pair: the active song and "
         "active index are rejected outright, anything outside the frozen "
