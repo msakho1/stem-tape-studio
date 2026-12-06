@@ -58,6 +58,7 @@
 #include "st_scratch.h"
 #include "st_seam.h"
 #include "st_stem_bufmbox.h"
+#include "st_stem_scr.h"
 #include "st_stem_stream.h"
 #include "st_transport.h"
 #include "st_v11_format.h"
@@ -172,6 +173,8 @@ static int8_t            XDIR;
 static int8_t            JUMP_DIR;
 static st_xport_policy_t POL;
 static st_xport_diag_t   D;
+/* st77: independent stem scratch -- main.c's s_sscr */
+static st_sscr_voice_t   SSCR;
 static uint32_t          SONG_FRAMES, SONG_SECTORS;
 
 /* the control thread's outputs */
@@ -183,6 +186,7 @@ static struct {
 	bool     exit_req;
 	uint32_t reverse_req;   /* 0 none, else stem + 1 */
 	uint32_t scr_cmd;       /* st72: ST_SCR_CMD_*, as the control pass publishes it */
+	uint32_t sscr_cmd;      /* st77: ST_SSCR_CMD_*, likewise */
 } C;
 
 /* the streamer model */
@@ -301,6 +305,7 @@ static void machine_init(uint32_t frames)
 	TRANSPORT = 0u;
 	st_scr_xport_reset(&SCR);
 	st_xport_gov_reset(&GOV);
+	st_sscr_voice_reset(&SSCR);
 	s_scr_was_on = false;
 	s_scr_engage_pos = 0u;
 	XDIR = 1;
@@ -533,6 +538,7 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 	}
 	const bool unity = (rate_q16 == ST_RS_ONE) && rs_all_aligned() && together;
 	const bool locked = !unity && st_rs_cursor_locked(fig, dirs, src_avail, frac, PV);
+	const bool sscr_on = st_sscr_busy(&SSCR);       /* st77 */
 	uint32_t g_lead = 0u;
 #ifdef TG_NO_GROUP
 	const uint32_t group = 0u;
@@ -704,6 +710,20 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			}
 		}
 #endif /* TG_RENDER_HOOKS */
+		/* st77: main.c, between the decode and the mixer. (Here after
+		 * the checks above, which are of what the STREAMS decoded.) */
+		{
+#ifdef TG_SSCR_OBSERVE
+			const st11_audio_frame_t decoded = frame;
+#endif
+			if (sscr_on) {
+				st_sscr_frame(&SSCR, MB, (const uint8_t *)RING, sizeof(RING[0]),
+					      frame.stem_l, frame.stem_r);
+			}
+#ifdef TG_SSCR_OBSERVE
+			TG_SSCR_OBSERVE(&decoded, &frame, resident);
+#endif
+		}
 		/* A FADE STILL GOING DOWN WITH NO WRAP AT THE BOTTOM OF IT is
 		 * an attenuation nobody asked for (the st67 release dip). The
 		 * one frame at the very bottom, just after the jump, is the
@@ -747,6 +767,7 @@ static void end_of_song(void)
 	rs_drop();
 	JUMP_PEND = 0u;
 	st_seam_reset(&SEAM);
+	st_sscr_voice_abort(&SSCR, MB);         /* main.c: stem_scratch_abort() */
 }
 
 static void audio_block(void)
@@ -854,6 +875,34 @@ static void audio_block(void)
 		}
 	}
 
+	/* ---- st77: the hand on ONE stem, once per block ---- */
+	{
+		uint32_t rev = 0u;
+		bool v_on = C.loop_active;
+		const uint32_t v_lo = v_on ? C.lp_lo : 0u;
+		const uint32_t v_hi = v_on ? C.lp_hi : 0u;
+
+		if (v_on && v_hi <= v_lo) {
+			v_on = false;
+		}
+		for (k = 0; k < NS; k++) {
+			if (S[k].reverse) {
+				rev |= 1u << k;
+			}
+		}
+		st_sscr_voice_block(&SSCR, C.sscr_cmd,
+#ifdef TG_SSCR_UNDER_MASTER   /* mutation: a stem stays detached under a master scratch */
+				    (S[TRANSPORT].state == ST_STREAM_PLAYING ||
+				     S[TRANSPORT].state == ST_STREAM_UNDERRUN),
+#else
+				    !scr_on && (C.scr_cmd & ST_SCR_CMD_ON) == 0u &&
+				    (S[TRANSPORT].state == ST_STREAM_PLAYING ||
+				     S[TRANSPORT].state == ST_STREAM_UNDERRUN),
+#endif
+				    rev, S[TRANSPORT].song_frame, SONG_FRAMES, v_on, v_lo, v_hi,
+				    MB, SONG_SECTORS);
+	}
+
 	/* ---- the direction of travel, once per block (st72) ---- */
 #ifndef TG_SCR_NO_TURN
 	if (xdir != (int)XDIR) {
@@ -912,6 +961,7 @@ static void audio_block(void)
 		st_stream_t *const tr = &S[TRANSPORT];
 		uint32_t needed[NS], fis[NS], run_k[NS], pin_idx[NS], stem_used[NS];
 		bool from_pin[NS], resident[NS];
+		bool res_set[NS], res_pol[NS];  /* st77: st_sscr_residency() */
 		int8_t dirs[NS];
 		const uint8_t *grp[NS];
 		uint32_t run, out_n, sk, slack, bound_hi, bound_lo, run_rate;
@@ -995,6 +1045,14 @@ static void audio_block(void)
 			pin_idx[sk] = 0u;
 		}
 		for (sk = 0; sk < NS; sk++) {
+			if (st_sscr_lane_active(&SSCR, sk) ||
+			    (!S[sk].reverse &&
+			     st_sscr_lane_waiting(&SSCR, &MB[sk], sk, needed[sk], SONG_SECTORS))) {
+				/* st77: under the hand -- its ring is the voice's --
+				 * or let go and not yet back */
+				resident[sk] = false;
+				continue;
+			}
 			from_pin[sk] = pin_lookup(needed[sk], &pin_idx[sk]);
 			if (from_pin[sk]) {
 				pin_used |= (pin_idx[sk] >= PIN_DEPTH) ? 2u : 1u;
@@ -1003,8 +1061,15 @@ static void audio_block(void)
 					     &PIN_ADOPTED[sk], &ACTIVE_SLOT[sk]);
 			resident[sk] = (S[sk].ready_sector == needed[sk]) &&
 				       (S[sk].state != ST_STREAM_START_OF_SONG);
+			if (resident[sk]) {
+				st_sscr_rejoined(&SSCR, sk);
+			}
 		}
-		st_xport_settle(S, MB, resident, from_pin, &D);
+		st_sscr_residency(&SSCR, S, resident, res_set, res_pol);
+#ifdef TG_SSCR_WAITS_FOR_ABSENT   /* mutation: the group waits for the stem under the hand */
+		memcpy(res_pol, resident, sizeof(res_pol));
+#endif
+		st_xport_settle(S, MB, res_set, from_pin, &D);
 
 #ifdef TG_SCR_WANT_FOLLOWS_VELOCITY
 		const int want_dir = xdir;
@@ -1024,7 +1089,10 @@ static void audio_block(void)
 				}
 			}
 			st_stem_mbox_set_requested_sector(
-				&MB[sk], st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
+				&MB[sk],
+				st_sscr_lane_active(&SSCR, sk)
+				? SSCR.request      /* st77: where the HAND has the stem */
+				: st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk],
 						       pin_end, SONG_SECTORS, REFILL, want_dir,
 						       (lp_on && from_pin[sk] &&
 							pin_idx[sk] < PIN_DEPTH)
@@ -1032,7 +1100,7 @@ static void audio_block(void)
 						       : ST_XPORT_NO_REQ));
 		}
 
-		if (st_xport_policy(&POL, S, TRANSPORT, resident, &D) == ST_XPORT_STALL) {
+		if (st_xport_policy(&POL, S, TRANSPORT, res_pol, &D) == ST_XPORT_STALL) {
 			st_seam_advance(&SEAM, BLK_FRAMES - f);
 			stalled = (tr->state == ST_STREAM_PLAYING || tr->state == ST_STREAM_UNDERRUN);
 			if (scr_on && stalled) {
@@ -1132,8 +1200,11 @@ static void audio_block(void)
 
 		{
 			const uint32_t before = tr->song_frame;
-			const bool eof = st_xport_commit(S, TRANSPORT, stem_used, resident, FRAC,
-							  PV, &D, xdir);
+			bool eof;
+
+			st_sscr_commit_begin(&SSCR, S);
+			eof = st_xport_commit(S, TRANSPORT, stem_used, res_pol, FRAC, PV, &D, xdir);
+			st_sscr_commit_end(&SSCR, S);
 
 			O.master_src += stem_used[TRANSPORT];
 			O.lap_src += stem_used[TRANSPORT];

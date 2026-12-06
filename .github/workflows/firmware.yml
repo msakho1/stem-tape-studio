@@ -3166,6 +3166,86 @@ jobs:
             cat audit/scratch-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape INDEPENDENT STEM SCRATCH gate -- one stem under its fader, three left alone (st77)
+        # FUNCTION + ONE STEM'S FADER scratches that stem; the other three
+        # play on. This is the feature st55 attempted and the st55
+        # postmortem is about, built the other way round: the scratched
+        # stem's stream is never moved. It stays an ordinary member of the
+        # transport, following the master silently, while a second small
+        # playhead (st_stem_scr.h, "the voice") reads that stem's own ring
+        # wherever the fader has taken it. So release is not a
+        # resynchronisation: the stem is audible again at the master's frame
+        # and fraction because it never had any other.
+        #
+        # The gate runs the production gesture, volume takeover, voice,
+        # master scratch, control pass, transport, stream, mailbox, cursor
+        # and POWER HOLD through the transcription of main.c's glue that the
+        # wiring check pins (section M), against a modelled streamer, tape
+        # and FADERS. It checks, frame by frame, that the scratched stem's
+        # output is that stem's own samples at the voice's head and gain,
+        # that no other stem's samples are altered, that no ordinary stem is
+        # ever off the master's frame or fraction, that nothing stalls or
+        # goes silent for it, that no edge is a cut, and that one fader is
+        # converted per pass -- the st71 count -- with the power hold still
+        # firing at 5.000 s over a resting fader.
+        #
+        # WHAT IT CANNOT SAY: how it sounds, how it feels, whether the fader
+        # rail is as quiet as the thresholds assume (postmortem M3 is still
+        # unmeasured; "STSSC nz=" is where the device reports it), or
+        # whether the real eMMC keeps up. Those are hardware's.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            -Ifirmware/stemtape_player/tests \
+            firmware/stemtape_player/src/st_stem_stream.c \
+            firmware/stemtape_player/src/st_stem_bufmbox.c \
+            firmware/stemtape_player/src/st_pitch.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/src/st_fx_ctl.c \
+            firmware/stemtape_player/src/st_ctl.c \
+            firmware/stemtape_player/src/st_loop.c \
+            firmware/stemtape_player/src/st_ladder.c \
+            firmware/stemtape_player/src/st_pwr_hold.c \
+            firmware/stemtape_player/tests/test_stem_scratch_gate.c \
+            -o audit/test_stem_scratch_gate -lm
+          ./audit/test_stem_scratch_gate | tee audit/stem-scratch-gate.txt
+          grep -q 'STEM SCRATCH GATE PASSED' audit/stem-scratch-gate.txt
+          for Q in 'FUNCTION held and no fader moved: nothing is taken' \
+                   'a fader moved under FUNCTION takes ITS stem' \
+                   'a fader held still: the stem'"'"'s playhead is still' \
+                   'rapid alternating strokes are alternating strokes' \
+                   'FUNCTION up: the stem is back at the master'"'"'s frame AND fraction' \
+                   'no edge is a cut' \
+                   'the fader is the record while FUNCTION is down' \
+                   'one stem at a time: a second fader takes over only from a hand that has stopped' \
+                   'master scratch outranks it' \
+                   'reverse: a reversed stem is never detached' \
+                   'inside a latched loop the stem stays inside it' \
+                   'a momentary loop engaged and released while a stem is under the hand' \
+                   'FX mode open: a stem scratch arms as it does outside it' \
+                   'storage: a stem scratched as fast as it will go' \
+                   'the power hold: a fader at rest under FUNCTION powers off at 5.000 s' \
+                   'control safety: a stopped song, a Volume press and a consumed FUNCTION' \
+                   'the song'"'"'s edges: the stem stops at frame 0 and at the last frame' \
+                   'a long run: two minutes of presses, strokes, rests, switches and loops'; do
+            grep -qF "$Q" audit/stem-scratch-gate.txt || {
+              echo "::error::the stem scratch gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_stem_scratch_mutations.py \
+            audit/stem-scratch-mutations.md | tee audit/stem-scratch-mut.txt
+          grep -q 'All 39 mutations compile and turn the gate red' audit/stem-scratch-mutations.md
+          {
+            echo '### Stem Tape independent stem scratch (st77)'
+            echo '```text'
+            grep -E '^case|^    |PASSED|FAILED' audit/stem-scratch-gate.txt
+            echo '```'
+            cat audit/stem-scratch-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape SCRATCH RENDERS -- the gestures as audio, for the ear (st74; st76)
         # FOUR HARDWARE ROUNDS WERE JUDGED BY EAR, after passing every gate
         # above -- a gate can hold a position and cannot hear. This step
@@ -4045,6 +4125,8 @@ jobs:
           ./audit/test_st_led_mvp | tee audit/led-acceptance-matrix.txt
           # st72: the scratch layer's case is part of the matrix
           grep -qF 'Master scratch (st72)' audit/led-acceptance-matrix.txt
+          # st77: and the stem under a fader
+          grep -qF 'Independent stem scratch (st77)' audit/led-acceptance-matrix.txt
           # st73: contrast, the stutter on a shared LED, effects under the
           # hand, and the FX target acknowledgement
           grep -qF 'two flashes acknowledge an FX target' audit/led-acceptance-matrix.txt

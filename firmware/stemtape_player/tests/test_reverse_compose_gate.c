@@ -49,6 +49,9 @@
 #include "st_ladder.h"
 #include "st_vol_ladder.h"
 #include "st_vol_route.h"
+#ifdef RCG_SSCR
+#include "st_pwr_hold.h"
+#endif
 
 /* AIN1 / AIN0 band centres (st_vol_ladder.h, st_ladder.c) */
 #define A_IDLE   5
@@ -83,7 +86,48 @@ static struct {
 	int            half;          /* the rocker's semitone setting */
 	int            reverse_toggles, play_taps, loop_enters, loop_exits, fn_taps;
 	uint8_t        solo_seen;
+#ifdef RCG_SSCR
+	/* st77: the four faders, the ONE conversion a pass makes of them, the
+	 * fader gesture, the stem volumes -- and the power service, which is
+	 * fed that same one reading before anything else in the pass runs. */
+	int            fader[4];            /* where each one physically is, counts */
+	int            fader_noise;         /* +/- counts of jitter on every reading */
+	uint32_t       fader_lcg;
+	unsigned       fader_reads;         /* conversions, all told */
+	unsigned       fader_reads_pass_max;
+	unsigned       passes;
+	uint8_t        fader_rr;            /* main.c: s_fader_rr */
+	uint8_t        vol_fi;              /* main.c: the ordinary poll's `fi` */
+	uint16_t       vol_q8[4];           /* main.c: trk[].vol_q8 */
+	int32_t        pub_raw;             /* main.c: s_fader_pub_raw / _idx */
+	uint8_t        pub_idx;
+	int32_t        fn_raw;              /* main.c: s_fader_fn_raw / _idx */
+	uint8_t        fn_idx;
+	st_sscr_ctl_t  sscr;
+	st_sscr_out_t  sso;
+	int            sscr_engages, sscr_releases, sscr_switches;
+	unsigned       session_passes, owner_reads;   /* passes with a stem taken; ... that read its fader */
+	st_pwr_t       pw;
+	bool           pw_off;
+	uint32_t       pw_off_ms;
+	bool           stopped;             /* the control thread's g_playing == 0 */
+#endif
 } R;
+
+#ifdef RCG_SSCR
+/* One conversion of one fader: where it is, and the rail's jitter on top. */
+static int rig_fader_read(unsigned k)
+{
+	int v = R.fader[k & 3u];
+
+	R.fader_reads++;
+	if (R.fader_noise > 0) {
+		R.fader_lcg = R.fader_lcg * 1664525u + 1013904223u;
+		v += (int)((R.fader_lcg >> 16) % (uint32_t)(2 * R.fader_noise + 1)) - R.fader_noise;
+	}
+	return (v < 0) ? 0 : v;
+}
+#endif
 
 static void rig_init(int half)
 {
@@ -96,6 +140,21 @@ static void rig_init(int half)
 	R.ain0 = T_IDLE;
 	R.ain1 = A_IDLE;
 	R.half = half;
+#ifdef RCG_SSCR
+	{
+		unsigned k;
+
+		st_sscr_ctl_reset(&R.sscr);
+		st_pwr_init_on(&R.pw);
+		R.pub_raw = -1;
+		R.fn_raw = -1;
+		R.fader_lcg = 12345u;
+		for (k = 0; k < 4u; k++) {
+			R.fader[k] = 1850;
+			R.vol_q8[k] = (uint16_t)(1850u * 256u / 3700u);
+		}
+	}
+#endif
 	machine_init(900000u);
 	set_rate(rate_for_half(half));
 }
@@ -111,15 +170,52 @@ static void control_pass(void)
 	enum vol_btn vraw;
 	bool fn_branch;
 	bool fn_fast;
+#ifdef RCG_SSCR
+	const unsigned reads0 = R.fader_reads;
+#endif
 
 	st_ctl_pass_ladder(&p, R.ain0);
+#ifdef RCG_SSCR
+	/* main.c: power_hold_service(), above everything. ONE fader while
+	 * FUNCTION is down -- the reading the ordinary poll left otherwise --
+	 * and the decision is st_pwr_hold.c's, from that and the two rails. */
+	{
+		st_pwr_in_t wi;
+		st_pwr_out_t wo;
+
+		if (R.fn) {
+			R.pub_idx = R.fader_rr;
+			R.pub_raw = rig_fader_read(R.fader_rr);
+			R.fader_rr = (uint8_t)((R.fader_rr + 1u) & 3u);
+		}
+		memset(&wi, 0, sizeof(wi));
+		wi.fn_down     = R.fn;
+		wi.ain0_active = st_ladder_mask(&R.fxlad) != 0u || st_ladder_play(&R.fxlad);
+		wi.ain1_active = st_vol_decode(R.ain1) != VOL_NONE;
+		wi.fader_idx   = R.pub_idx;
+		wi.fader_raw   = R.pub_raw;
+		wi.now_ms      = (int64_t)(R.t_us / 1000u);
+		R.fn_idx = R.pub_idx;
+		R.fn_raw = R.fn ? R.pub_raw : -1;
+		R.pub_raw = -1;
+		st_pwr_service(&R.pw, &wi, &wo);
+		if (wo.off_due && !R.pw_off) {
+			R.pw_off = true;
+			R.pw_off_ms = (uint32_t)(R.t_us / 1000u);
+		}
+	}
+#endif
 	memset(&pi, 0, sizeof(pi));
 	pi.trk_raw         = R.ain0;
 	pi.vraw            = st_vol_decode(R.ain1);
 	pi.function_down   = R.fn;
 	pi.now_ms          = (uint32_t)(R.t_us / 1000u);
 	pi.stem_song       = true;
+#ifdef RCG_SSCR
+	pi.playing         = !R.stopped;
+#else
 	pi.playing         = true;
+#endif
 	pi.song_frame      = master();         /* the audio thread's published playhead */
 	pi.song_frames     = SONG_FRAMES;
 	pi.frames_per_beat = FPB;
@@ -167,11 +263,59 @@ static void control_pass(void)
 	C.scr_cmd = st_scr_cmd(&R.so);
 #endif
 
+#ifdef RCG_SSCR
+	/* st77: main.c services the fader gesture after the pass, from the one
+	 * reading the power service took, and publishes it as one word. What
+	 * goes back the other way is WHICH fader the next pass reads. */
+	{
+		st_sscr_in_t qi;
+
+		memset(&qi, 0, sizeof(qi));
+		qi.function_down = R.fn;
+		qi.stem_song     = true;
+		qi.playing       = !R.stopped;
+#ifdef SSG_NOT_BLOCKED   /* mutation: nothing else has the hand, ever */
+		qi.blocked       = false;
+#else
+		qi.blocked       = R.so.session || st_vol_decode(R.ain1) != VOL_NONE ||
+				   st_ladder_mask(&R.fxlad) != 0u || st_ladder_play(&R.fxlad) ||
+				   R.fxo.function_consumed || R.co.function_consumed;
+#endif
+		for (unsigned k = 0; k < NS; k++) {
+			if (S[k].reverse) {
+				qi.reversed_mask |= (uint8_t)(1u << k);
+			}
+		}
+		qi.fader_raw     = R.fn_raw;
+		qi.fader_idx     = R.fn_idx;
+		qi.now_ms        = pi.now_ms;
+		st_sscr_ctl_service(&R.sscr, &qi, &R.sso);
+		if (R.sso.session && !R.sso.engaged && !R.sso.switched) {
+			R.session_passes++;
+			if (R.fn_raw >= 0 && (int)R.fn_idx == (int)R.sso.stem) {
+				R.owner_reads++;
+			}
+		}
+		if (R.sso.engaged)  R.sscr_engages++;
+		if (R.sso.released) R.sscr_releases++;
+		if (R.sso.switched) R.sscr_switches++;
+#ifndef SSG_NO_STEER     /* mutation: the round-robin is left alone */
+		if (R.sso.next_fader != ST_SSCR_NONE) {
+			R.fader_rr = (uint8_t)R.sso.next_fader;
+		}
+#endif
+		C.sscr_cmd = st_sscr_cmd(&R.sso);
+	}
+#endif
+
 	fn_branch = R.fn && !R.co.function_consumed;
 	/* main.c's FUNCTION branch sleeps 8 ms under a scratch session and on
 	 * its idle tail (FUNCTION alone over a playing stem song), 25 ms on
 	 * its other paths (st72). */
 	fn_fast = fn_branch && (R.so.session ||
+#ifdef RCG_SSCR
+				R.sso.session ||
+#endif
 				(R.ain0 < 110 && vraw == VOL_NONE && !R.fxo.function_consumed));
 	if (!fn_branch) {
 		/* the rocker: a fresh commit of a rocker band is one semitone */
@@ -189,7 +333,43 @@ static void control_pass(void)
 				set_rate(rate_for_half(R.half));
 			}
 		}
+#ifdef RCG_SSCR
+		/* main.c: faders -> per-track volume, ONE a pass, and only on a
+		 * pass the FUNCTION branch did not end. st77: a stem that was
+		 * scratched keeps its volume until its fader comes back to it. */
+		{
+			const unsigned fi = R.vol_fi;
+			const int fv = rig_fader_read(fi);
+
+			if (fv >= 0) {
+				uint32_t q = (uint32_t)fv * 256u / 3700u;
+
+				if (q > 256u) {
+					q = 256u;
+				}
+#ifdef SSG_NO_TAKEOVER   /* mutation: the fader sets the volume the moment FUNCTION is up */
+				R.sscr.hold_mask = 0u;
+#endif
+				if (st_sscr_vol_allow(&R.sscr, fi, (int32_t)q, (int32_t)R.vol_q8[fi])) {
+					R.vol_q8[fi] = (uint16_t)q;
+				}
+			}
+			R.pub_idx = (uint8_t)fi;
+			R.pub_raw = fv;
+			R.vol_fi = (uint8_t)((fi + 1u) & 3u);
+		}
+#endif
 	}
+#ifdef RCG_SSCR
+	/* (A pass whose FUNCTION press the loop CONSUMED is not the FUNCTION
+	 * branch's: it falls through to the ordinary poll as well, in st76 as
+	 * here. Counted apart; st77 neither made that nor changed it.) */
+	R.passes++;
+	if (!(R.fn && R.co.function_consumed) &&
+	    R.fader_reads - reads0 > R.fader_reads_pass_max) {
+		R.fader_reads_pass_max = R.fader_reads - reads0;
+	}
+#endif
 	R.next_pass_us += (fn_branch && !fn_fast) ? 25000u : 8000u;
 }
 

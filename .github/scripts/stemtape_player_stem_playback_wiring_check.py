@@ -1978,6 +1978,190 @@ def main() -> int:
                 report.append("- **MISSING/BAD**: master scratch wiring: " + name)
         fail = True
 
+    # ---- M. INDEPENDENT STEM SCRATCH (st77) --------------------------------
+    #
+    # tests/test_stem_scratch_gate.c runs the production gesture, voice and
+    # transport through a transcription of main.c's glue (the control pass's
+    # fader hand-off in test_reverse_compose_gate.c, stem_audio_block()'s
+    # lane handling in test_transport_gate.c). This section is the half the
+    # gate cannot see: that main.c really is that glue -- one fader reading,
+    # no conversion added, the power service handed nothing but an order,
+    # the transport given the three residency views and nothing else.
+    report.append("")
+    report.append("## M. Independent stem scratch (st_stem_scr.h, st77)")
+    report.append("")
+    _sscr = strip_c_comments(open(os.path.join(_src_dir, "st_stem_scr.h")).read())
+    _tg = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
+                                             "test_transport_gate.c")).read())
+    _rg = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
+                                             "test_reverse_compose_gate.c")).read())
+    m_sscr = re.search(r"if\s*\(g_stem_sscr_out\.session\)\s*\{", main_code)
+    sscr_blk = ""
+    if m_sscr:
+        _end = main_code.find("continue;", m_sscr.end())
+        sscr_blk = main_code[m_sscr.end():_end + 9] if _end >= 0 else ""
+    p_svc = main_code.find("st_sscr_ctl_service(&g_stem_sscr, &qi, &g_stem_sscr_out)")
+    p_qpub = main_code.find("st_sscr_cmd(&g_stem_sscr_out)")
+    p_vblk = blk_code.find("st_sscr_voice_block(&s_sscr, sscr_cmd,")
+    p_revpub = blk_code.find("atomic_set(&g_stem_reverse_pub,")
+    p_loop = blk_code.find("while (f < BLK_FRAMES)")
+    p_resid = blk_code.find("st_sscr_residency(&s_sscr, g_stem_stream, resident, res_set, res_pol)")
+    p_settle = blk_code.find("st_xport_settle(g_stem_stream, g_stem_mbox, res_set, from_pin,")
+    p_policy = blk_code.find("st_xport_policy(&s_xp_policy, g_stem_stream, s_stem_transport,")
+    p_cb = blk_code.find("st_sscr_commit_begin(&s_sscr, g_stem_stream)")
+    p_commit = blk_code.find("st_xport_commit(g_stem_stream, s_stem_transport, stem_used,")
+    p_ce = blk_code.find("st_sscr_commit_end(&s_sscr, g_stem_stream)")
+    p_hook = render_code.find("st_sscr_frame(&s_sscr, g_stem_mbox,")
+    p_mix = render_code.find("st_stem_mix_frame_prepared_inline(")
+    abort_code = code_only(substrings_in_function(lines, func_of_line, "stem_scratch_abort"))
+    _voice = _sscr[_sscr.find("st_sscr_voice_reset("):]
+    M = {
+        "the fader gesture is serviced once a pass, after the control pass and the "
+        "master gesture's publication and before anything applies them, from the "
+        "pass's own FUNCTION reading and the ONE fader reading the power service "
+        "took":
+            0 <= p_pass < p_pub < p_svc < p_qpub < p_apply and
+            len(re.findall(r"\bst_sscr_ctl_service\(", full_src)) == 1 and
+            re.search(r"qi\.function_down\s*=\s*pi\.function_down;", main_code) and
+            re.search(r"qi\.fader_raw\s*=\s*s_fader_fn_raw;", main_code) and
+            re.search(r"qi\.fader_idx\s*=\s*s_fader_fn_idx;", main_code) and
+            re.search(r"qi\.playing\s*=\s*\(g_playing != 0\);", main_code) and
+            re.search(r"qi\.stem_song\s*=\s*stem_ctl;", main_code),
+        "everything else that can have the hand blocks it: a master scratch session, "
+        "the Volume rail's raw reading (so the rocker's own debounce ends a stem "
+        "scratch), a settled Track or PLAY, and a FUNCTION press the overlay or the "
+        "loop spent -- the same expression the gate's control pass uses":
+            re.search(r"qi\.blocked\s*=\s*g_stem_scr_out\.session\s*\|\|\s*"
+                      r"st_vol_decode\(st_vol_raw\) != VOL_NONE\s*\|\|\s*"
+                      r"st_ladder_mask\(&fx_track_ladder\) != 0u\s*\|\|\s*"
+                      r"st_ladder_play\(&fx_track_ladder\)\s*\|\|\s*"
+                      r"g_stem_fx_out\.function_consumed\s*\|\|\s*"
+                      r"g_stem_ctl_out\.function_consumed;", main_code) and
+            re.search(r"qi\.blocked\s*=\s*R\.so\.session\s*\|\|\s*"
+                      r"st_vol_decode\(R\.ain1\) != VOL_NONE\s*\|\|\s*"
+                      r"st_ladder_mask\(&R\.fxlad\) != 0u\s*\|\|\s*"
+                      r"st_ladder_play\(&R\.fxlad\)\s*\|\|\s*"
+                      r"R\.fxo\.function_consumed\s*\|\|\s*R\.co\.function_consumed;", _rg),
+        "NO ADC CONVERSION WAS ADDED (postmortem 2.3, S1): main.c still has exactly "
+        "10 ladder_read() call sites, st_stem_scr.h has none, and the gesture's "
+        "reading is the one power_hold_service() already took under FUNCTION":
+            n_adc == 10 and "ladder_read" not in _sscr and "adc_" not in _sscr and
+            re.search(r"s_fader_fn_idx\s*=\s*s_fader_pub_idx;\s*"
+                      r"s_fader_fn_raw\s*=\s*in\.fn_down \? s_fader_pub_raw : -1;",
+                      pwr_body) and
+            len(re.findall(r"\bs_fader_fn_raw\b", full_src)) == 3,
+        "THE POWER SERVICE IS HANDED NOTHING BUT AN ORDER (postmortem 2.1, P1/P2): "
+        "its body names no stem-scratch state and reads back neither of the two "
+        "words it hands on; the only thing main() gives it is which fader its one "
+        "reading a pass is taken from (s_fader_rr), written in exactly one place "
+        "outside it":
+            "sscr" not in pwr_body and "g_stem_s" not in pwr_body and
+            len(re.findall(r"\bs_fader_fn_(?:raw|idx)\b", pwr_body)) == 2 and
+            len(re.findall(r"\bs_fader_rr\s*=", full_src)) == 2 and
+            re.search(r"if\s*\(g_stem_sscr_out\.next_fader != ST_SSCR_NONE\)\s*\{\s*"
+                      r"s_fader_rr\s*=\s*\(uint8_t\)g_stem_sscr_out\.next_fader;", main_code),
+        "a stem session spends the FUNCTION press in main()'s FUNCTION branch -- "
+        "after master scratch's own block, above FUNCTION + PLAY, the bank jump and "
+        "the chop surface -- and that block reads no ladder, sleeps 8 ms, leaves by "
+        "`continue` (so the fader under the hand does not also reach the volume "
+        "poll) and decides nothing about power":
+            m_sscr is not None and m_scr is not None and
+            0 <= p_fnb < m_scr.start() < m_sscr.start() < p_fnplay < p_bank and
+            "combo_seen = 1;" in sscr_blk and "k_msleep(8);" in sscr_blk and
+            "ladder_read(" not in sscr_blk and "adc_read" not in sscr_blk and
+            "power_off" not in sscr_blk and "press_start" not in sscr_blk,
+        "the ordinary volume poll asks before it writes: a stem that was scratched "
+        "keeps its volume until its fader comes back to it, in the same call the "
+        "gate's control pass makes":
+            re.search(r"if\s*\(st_sscr_vol_allow\(&g_stem_sscr,\s*\(uint32_t\)fi,\s*"
+                      r"\(int32_t\)q,\s*\(int32_t\)trk\[fi\]\.vol_q8\)\)\s*(?:#endif\s*)?"
+                      r"\{\s*trk\[fi\]\.vol_q8\s*=\s*\(uint16_t\)q;", main_code) and
+            len(re.findall(r"trk\[fi\]\.vol_q8\s*=", main_code)) == 1 and
+            re.search(r"if\s*\(st_sscr_vol_allow\(&R\.sscr,\s*fi,\s*\(int32_t\)q,\s*"
+                      r"\(int32_t\)R\.vol_q8\[fi\]\)\)", _rg),
+        "the audio thread takes the fader's word once a block, after the reverse "
+        "toggle and before the run loop, and lets master scratch outrank it: no stem "
+        "is detached with the rocker's session open, its velocity still live, or the "
+        "transport not turning":
+            len(re.findall(r"atomic_get\(&g_stem_sscr_cmd\)", blk_code)) == 1 and
+            len(re.findall(r"\bst_sscr_voice_block\(", blk_code)) == 1 and
+            0 <= p_revpub < p_vblk < p_loop and
+            re.search(r"st_sscr_voice_block\(&s_sscr,\s*sscr_cmd,\s*"
+                      r"!scr_on\s*&&\s*\(scr_cmd & ST_SCR_CMD_ON\) == 0u\s*&&\s*"
+                      r"\(v_tr->state == ST_STREAM_PLAYING\s*\|\|\s*"
+                      r"v_tr->state == ST_STREAM_UNDERRUN\),\s*"
+                      r"\(uint32_t\)atomic_get\(&g_stem_reverse_pub\),\s*"
+                      r"v_tr->song_frame,\s*ST_STEM_GEOM\.frames,\s*v_on,\s*v_lo,\s*v_hi,\s*"
+                      r"g_stem_mbox,\s*ST_STEM_GEOM\.sector_count\);", blk_code) and
+            re.search(r"!scr_on\s*&&\s*\(C\.scr_cmd & ST_SCR_CMD_ON\) == 0u\s*&&\s*"
+                      r"\(S\[TRANSPORT\]\.state == ST_STREAM_PLAYING\s*\|\|\s*"
+                      r"S\[TRANSPORT\]\.state == ST_STREAM_UNDERRUN\),", _tg),
+        "NO STREAM IS MOVED FOR IT (st55 2.7b, 2.9): st_stem_scr.h seeks, nudges and "
+        "follows nothing, and touches a stream in exactly two places -- the "
+        "stand-in residency round the commit, set and dropped":
+            "st_stream_seek" not in _sscr and "st_stream_nudge" not in _sscr and
+            "st_stream_follow" not in _sscr and "song_frame" not in _sscr and
+            "st_stream_set_reverse" not in _sscr and
+            len(re.findall(r"\bst_stream_sector_ready\(", _sscr)) == 1 and
+            len(re.findall(r"\bst_stream_drop_sector\(", _sscr)) == 1 and
+            "st_stream_" not in _voice[:_voice.find("st_sscr_residency(")],
+        "in the run loop a stem under the hand, or let go and not yet back, is not "
+        "adopted and not counted as a miss; the transport is settled on res_set, "
+        "judged and committed on res_pol, and bounded and rendered on the stem's own "
+        "residency -- and the gate's transcription passes the same three":
+            re.search(r"if\s*\(st_sscr_lane_active\(&s_sscr, sk\)\s*\|\|\s*"
+                      r"\(!g_stem_stream\[sk\]\.reverse\s*&&\s*"
+                      r"st_sscr_lane_waiting\(&s_sscr, &g_stem_mbox\[sk\], sk, needed\[sk\],\s*"
+                      r"ST_STEM_GEOM\.sector_count\)\)\)\s*\{\s*resident\[sk\] = false;\s*"
+                      r"continue;", blk_code) and
+            0 <= p_resid < p_settle < p_policy < p_cb < p_commit < p_ce and
+            re.search(r"st_xport_policy\(&s_xp_policy, g_stem_stream, s_stem_transport,\s*"
+                      r"res_pol, &s_xp_diag\)", blk_code) and
+            re.search(r"st_xport_commit\(g_stem_stream, s_stem_transport, stem_used,\s*"
+                      r"res_pol, s_stem_rate_frac, s_rs_prev_valid,", blk_code) and
+            re.search(r"st_xport_bounds\(g_stem_stream, s_stem_transport, resident,", blk_code) and
+            re.search(r"grp\[gk\] = !resident\[gk\]", blk_code) and
+            "st_xport_settle(S, MB, res_set, from_pin, &D)" in _tg and
+            "st_xport_policy(&POL, S, TRANSPORT, res_pol, &D)" in _tg and
+            "st_xport_commit(S, TRANSPORT, stem_used, res_pol, FRAC, PV, &D, xdir)" in _tg and
+            "st_xport_bounds(S, TRANSPORT, resident, needed," in _tg,
+        "the stem under the hand asks its ring for where the HAND has it, every "
+        "other stem for what the transport wants":
+            re.search(r"st_sscr_lane_active\(&s_sscr, sk\) \? s_sscr\.request :\s*"
+                      r"st_xport_want\(&g_stem_stream\[sk\], needed\[sk\], resident\[sk\],",
+                      blk_code),
+        "the scratched stem enters the frame between the decode and the mixer -- so "
+        "its fader, mute and solo, the meters, the rack in either scope, master "
+        "volume and the seam all see it -- behind one test a run":
+            0 <= p_hook < p_mix and
+            len(re.findall(r"\bst_sscr_frame\(", render_code)) == 1 and
+            re.search(r"const bool sscr_on\s*=\s*st_sscr_busy\(&s_sscr\);", render_code) and
+            re.search(r"if\s*\(sscr_on\)\s*\{\s*st_sscr_frame\(&s_sscr, g_stem_mbox,\s*"
+                      r"\(const uint8_t \*\)g_stem_group_bufs,\s*"
+                      r"sizeof\(g_stem_group_bufs\[0\]\),\s*frame\.stem_l, frame\.stem_r\);",
+                      render_code),
+        "a stop, the song's end and a reload take the hand off the stem as they take "
+        "it off the tape (stem_scratch_abort())":
+            "st_sscr_voice_abort(&s_sscr, g_stem_mbox);" in abort_code and
+            "atomic_set(&g_stem_sscr_pub, 0);" in abort_code,
+        "the lights are told what the STEM is doing, from the audio thread's word":
+            re.search(r"in\.sscr_on\s*=\s*\(qp\s*&\s*ST_SSCR_PUB_ON\)", full_src) and
+            re.search(r"in\.sscr_stem\s*=", full_src) and
+            re.search(r"atomic_set\(&g_stem_sscr_pub,\s*\(atomic_val_t\)spub\)", blk_code),
+        "the build asserts the ring, the batch and the block st_stem_scr.h is "
+        "written for":
+            re.search(r"BUILD_ASSERT\(ST_SSCR_STEMS == ST_PL_STEMS\s*&&\s*"
+                      r"ST_SSCR_BATCH == ST_PL_REFILL_GROUPS\s*&&\s*"
+                      r"ST_SSCR_BLOCK_FRAMES == BLK_FRAMES,", full_src),
+    }
+    if all(M.values()):
+        report.append("- present: " + "; ".join(M.keys()))
+    else:
+        for name, ok in M.items():
+            if not ok:
+                report.append("- **MISSING/BAD**: independent stem scratch wiring: " + name)
+        fail = True
+
     # K-4 (st70). THE LIGHTS ARE DRAWN FROM THE RACK AND FROM THE HEADS.
     #
     # tests/test_led_compose_gate.c feeds st_led_mvp_decide() from the real

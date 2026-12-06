@@ -604,6 +604,39 @@ static void layer_scratch(const st_led_inputs_t *in, st_led_frame_t *out)
 }
 
 /*
+ * A HAND ON ONE STEM (st77). See st_led_mvp.h: the stem's Track LED held
+ * steady, and the side row saying which way, as master scratch says it.
+ */
+static void layer_stem_scratch(const st_led_inputs_t *in, st_led_frame_t *out)
+{
+	const uint8_t k = (uint8_t)(in->sscr_stem & 3u);
+	/* the effects keep S2 and S3; the hand is then the two outer LEDs */
+	const bool outer = fx_on_side(in);
+
+	if (!in->sscr_on || in->scr_on || !in->playing || !in->song_selected) {
+		return;
+	}
+	if (outer) {
+		out->level[ST_LED_S1] = (in->sscr_dir < 0) ? ST_LED_SCR_MOVE
+					: (in->sscr_dir > 0) ? 0u : ST_LED_SCR_REST;
+		out->level[ST_LED_S4] = (in->sscr_dir > 0) ? ST_LED_SCR_MOVE
+					: (in->sscr_dir < 0) ? 0u : ST_LED_SCR_REST;
+	} else {
+		out->level[ST_LED_SIDE_FIRST + 0u] = 0u;
+		out->level[ST_LED_SIDE_FIRST + 1u] = (in->sscr_dir < 0) ? ST_LED_SCR_MOVE
+						     : (in->sscr_dir > 0) ? 0u : ST_LED_SCR_REST;
+		out->level[ST_LED_SIDE_FIRST + 2u] = (in->sscr_dir > 0) ? ST_LED_SCR_MOVE
+						     : (in->sscr_dir < 0) ? 0u : ST_LED_SCR_REST;
+		out->level[ST_LED_SIDE_FIRST + 3u] = 0u;
+	}
+	if (in->fx_open && fx_shows(in, k)) {
+		return;                 /* that LED is an effect's just now */
+	}
+	out->level[ST_LED_TRACK_FIRST + k] = (in->sscr_dir != 0) ? ST_LED_SCR_MOVE
+								 : ST_LED_SCR_REST;
+}
+
+/*
  * THE FX ACKNOWLEDGEMENT (st73; st74). Two flashes, framed by dark so that
  * they are two flashes on any background -- the loop chase's LED included.
  *
@@ -802,6 +835,10 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 
 	/* 3d. A HAND ON THE TAPE (st72): the side row says which way. */
 	layer_scratch(in, out);
+
+	/* 3e. A HAND ON ONE STEM (st77): its Track LED says which stem, the
+	 *     side row which way. */
+	layer_stem_scratch(in, out);
 
 	/* 4. IMMEDIATE SOLO overrides the track row, at any transport state.
 	 *    Any nonzero mask means at least one Track is physically down.

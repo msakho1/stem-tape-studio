@@ -1502,6 +1502,165 @@ static void case_scratch(void)
 	      "the shutdown animation is not drawn over by the scratch layer");
 }
 
+/* ---- st77: a hand on ONE stem ------------------------------------------ */
+static void case_stem_scratch(void)
+{
+	st_led_inputs_t in;
+	st_led_frame_t f, plain;
+	unsigned k, d, ctx;
+
+	g_cases++;
+	printf("\n-- Independent stem scratch (st77): the stem's Track LED is held steady, "
+	       "the side row says which way, nothing else changes\n");
+
+	for (ctx = 0; ctx < 3u; ctx++) {
+		make_playing(&in, 48000u * 9u + 4321u, 140u);
+		if (ctx >= 1u) {
+			in.loop_state = ST_LED_LOOP_LATCHED;
+		}
+		if (ctx == 2u) {
+			in.reverse_mask = 0x8u;
+		}
+		st_led_mvp_decide(&in, &plain);
+		for (k = 0; k < 4u; k++) {
+			for (d = 0; d < 3u; d++) {
+				static const int8_t dirs[3] = { 0, 1, -1 };
+				const uint8_t want_trk = dirs[d] ? ST_LED_SCR_MOVE : ST_LED_SCR_REST;
+				const uint8_t want_side[4] = {
+					0u,
+					(dirs[d] < 0) ? ST_LED_SCR_MOVE : (dirs[d] > 0) ? 0u : ST_LED_SCR_REST,
+					(dirs[d] > 0) ? ST_LED_SCR_MOVE : (dirs[d] < 0) ? 0u : ST_LED_SCR_REST,
+					0u,
+				};
+				unsigned j, others_bad = 0, side_bad = 0;
+
+				in.sscr_on = true;
+				in.sscr_stem = (uint8_t)k;
+				in.sscr_dir = dirs[d];
+				st_led_mvp_decide(&in, &f);
+				if (ctx == 0u && k == 2u) {
+					show(dirs[d] == 0 ? "stem 3 held still"
+					     : dirs[d] > 0 ? "stem 3 forward" : "stem 3 backward", &f);
+				}
+				for (j = 0; j < 4u; j++) {
+					if (j != k && f.level[ST_LED_TRACK_FIRST + j] !=
+						      plain.level[ST_LED_TRACK_FIRST + j]) {
+						others_bad++;
+					}
+					if (f.level[ST_LED_SIDE_FIRST + j] != want_side[j]) {
+						side_bad++;
+					}
+				}
+				CHECK(f.level[ST_LED_TRACK_FIRST + k] == want_trk,
+				      "context %u, stem %u, dir %d: its Track LED is %u (want %u)",
+				      ctx, k, (int)dirs[d], f.level[ST_LED_TRACK_FIRST + k], want_trk);
+				CHECK(others_bad == 0u, "context %u, stem %u, dir %d: the other three "
+				      "Track LEDs are exactly what they were", ctx, k, (int)dirs[d]);
+				CHECK(side_bad == 0u, "context %u, stem %u, dir %d: the side row says "
+				      "which way (%u %u %u %u)", ctx, k, (int)dirs[d], f.level[4],
+				      f.level[5], f.level[6], f.level[7]);
+			}
+		}
+		/* the hand off: stale fields mean nothing, and the frame is back */
+		in.sscr_on = false;
+		in.sscr_stem = 3u;
+		in.sscr_dir = -1;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+		      "context %u: with the hand off the frame is the ordinary one again", ctx);
+	}
+
+	/* four stems are four different pictures */
+	{
+		st_led_frame_t fr[4];
+		unsigned a, b, same = 0;
+
+		make_playing(&in, 48000u * 2u, 0u);
+		in.sscr_on = true;
+		in.sscr_dir = 1;
+		for (k = 0; k < 4u; k++) {
+			in.sscr_stem = (uint8_t)k;
+			st_led_mvp_decide(&in, &fr[k]);
+		}
+		for (a = 0; a < 4u; a++) {
+			for (b = a + 1u; b < 4u; b++) {
+				if (memcmp(&fr[a], &fr[b], sizeof(fr[a])) == 0) {
+					same++;
+				}
+			}
+		}
+		CHECK(same == 0u, "each stem under the hand is its own picture (%u alike)", same);
+	}
+
+	/* master scratch outranks it: with both reported, the frame is master
+	 * scratch's own */
+	make_playing(&in, 48000u * 5u, 100u);
+	in.scr_on = true;
+	in.scr_dir = -1;
+	in.scr_scrub = true;
+	st_led_mvp_decide(&in, &plain);
+	in.sscr_on = true;
+	in.sscr_stem = 1u;
+	in.sscr_dir = 1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+	      "with a master scratch on, the stem layer draws nothing");
+
+	/* the overlay open and an engaged effect on that stem's LED: the
+	 * effect keeps it, the side row still says which way */
+	make_playing(&in, 48000u * 6u, 100u);
+	in.fx_open = true;
+	in.fx_latched = 0x2u;
+	in.fx_live = 0x2u;
+	in.fx_level_echo = 9u;
+	st_led_mvp_decide(&in, &plain);
+	in.sscr_on = true;
+	in.sscr_stem = 1u;
+	in.sscr_dir = 1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_TRACK_FIRST + 1u] == plain.level[ST_LED_TRACK_FIRST + 1u],
+	      "overlay open, the echo engaged on Track 2: the effect keeps that LED");
+	in.sscr_stem = 3u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(f.level[ST_LED_TRACK_FIRST + 3u] == ST_LED_SCR_MOVE,
+	      "overlay open: a stem whose LED no effect holds is shown");
+
+	/* the FX acknowledgement is still the topmost thing drawn */
+	make_playing(&in, 48000u * 6u, 100u);
+	in.sscr_on = true;
+	in.sscr_stem = 0u;
+	in.sscr_dir = 1;
+	in.fx_ack_on = true;
+	in.fx_ack_all = true;
+	in.fx_ack_ms = ST_LED_ACK_GUARD_MS + 1u;
+	st_led_mvp_decide(&in, &f);
+	for (k = 0; k < ST_LED_COUNT; k++) {
+		if (f.level[k] != ST_LED_MAX) {
+			break;
+		}
+	}
+	CHECK(k == ST_LED_COUNT, "an FX acknowledgement is drawn over the stem layer, all eight");
+
+	/* not while stopped, and never over the shutdown sequence */
+	make_playing(&in, 48000u, 100u);
+	in.playing = false;
+	st_led_mvp_decide(&in, &plain);
+	in.sscr_on = true;
+	in.sscr_stem = 2u;
+	st_led_mvp_decide(&in, &f);
+	CHECK(memcmp(&f, &plain, sizeof(f)) == 0, "stopped: the stem layer draws nothing");
+	make_playing(&in, 48000u, 100u);
+	in.sequence = ST_LED_SEQ_SHUTDOWN;
+	in.sequence_ms = 50u;
+	st_led_mvp_decide(&in, &plain);
+	in.sscr_on = true;
+	in.sscr_stem = 2u;
+	in.sscr_dir = 1;
+	st_led_mvp_decide(&in, &f);
+	CHECK(memcmp(&f, &plain, sizeof(f)) == 0,
+	      "the shutdown animation is not drawn over by the stem layer");
+}
+
 /* ---- st73: contrast, the stutter on a shared LED, effects under the hand,
  * and the FX target acknowledgement ------------------------------------- */
 static void case_st73(void)
@@ -1871,6 +2030,7 @@ int main(void)
 	case_loop_chase();
 	case_fx_overlay();
 	case_scratch();
+	case_stem_scratch();
 	case_st73();
 	case_solo();
 	case_solo_chords();

@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st76-VOLCAL"
+#define ST_BUILD_TAG "st77-VOLCAL"
 #else
-#define ST_BUILD_TAG "st76"
+#define ST_BUILD_TAG "st77"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -359,6 +359,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_rs_cursor.h"
 #include "st_transport.h"
 #include "st_scratch.h"
+#include "st_stem_scr.h"
 #include "st_vol_route.h"
 #include "st_fx.h"
 #include "st_fx_ctl.h"
@@ -2824,6 +2825,44 @@ static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
 static st_xport_gov_t  s_scr_gov;
 static int8_t          s_stem_xdir = 1;
+
+/*
+ * ---- INDEPENDENT STEM SCRATCH (st77; st_stem_scr.h) -----------------------
+ *
+ * g_stem_sscr_cmd  control -> audio: the fader gesture, as one word
+ *                  (ST_SSCR_CMD_*): which stem, which session, how far the
+ *                  fader has travelled since it took the stem.
+ * g_stem_sscr_pub  audio -> control: what that stem is actually doing
+ *                  (ST_SSCR_PUB_*), for the lights.
+ * s_sscr           the voice: the one stem under a hand, the stems on their
+ *                  way back, the ramps. Audio-thread-only.
+ * g_stem_sscr_diag the snapshot ("STSSC"). Audio thread writes, the diag
+ *                  print reads; plain words, read after the fact.
+ *
+ * NOTHING HERE MOVES A STREAM. The stem under the hand stays an ordinary
+ * member of the transport and follows the master, silently; the voice reads
+ * the same stem's ring somewhere else. See st_stem_scr.h.
+ */
+static atomic_t        g_stem_sscr_cmd = ATOMIC_INIT(0);
+static atomic_t        g_stem_sscr_pub = ATOMIC_INIT(0);
+static st_sscr_voice_t s_sscr = {
+	.lane        = ST_SSCR_NONE,
+	.tail_lane   = ST_SSCR_NONE,
+	.held_sector = ST_SSCR_NO_SECTOR,
+	.c_idx       = { ST_SSCR_NO_SECTOR, ST_SSCR_NO_SECTOR },
+};
+static struct {
+	uint32_t takes;       /* stems the audio thread took up              */
+	uint32_t blocks;      /* blocks with a stem under the hand           */
+	uint32_t capped;      /* ... in which storage, not the hand, set its speed */
+	uint32_t missed;      /* ... in which its head stood on tape not in memory */
+	uint32_t vmax;        /* fastest it went, frames a block             */
+	uint32_t rejoin_now;  /* blocks the stem coming back has taken so far */
+	uint32_t rejoin_max;  /* ... and the most any has taken              */
+} g_stem_sscr_diag;
+BUILD_ASSERT(ST_SSCR_STEMS == ST_PL_STEMS && ST_SSCR_BATCH == ST_PL_REFILL_GROUPS &&
+	     ST_SSCR_BLOCK_FRAMES == BLK_FRAMES,
+	     "st_stem_scr.h is written for this ring, this batch and this block");
 static st_scr_diag_t   g_stem_scr_diag = { .runway_min = UINT32_MAX };
 
 /* THE ONE PLACE the carried state is dropped. Five call sites drop it -- a
@@ -3117,6 +3156,20 @@ static uint32_t s_fx_ack_ms0;
  * g_stem_scr_diag). */
 static st_scr_ctl_t g_stem_scr;
 static st_scr_out_t g_stem_scr_out;
+/* st77: the fader gesture (st_stem_scr.h), control thread only, and what it
+ * did since boot ("STSSC", with the audio thread's half in
+ * g_stem_sscr_diag). */
+static st_sscr_ctl_t g_stem_sscr = {
+	.owner = ST_SSCR_NONE,
+	.cand  = ST_SSCR_NONE,
+	.base  = { -1, -1, -1, -1 },
+};
+static st_sscr_out_t g_stem_sscr_out = { .stem = ST_SSCR_NONE, .next_fader = ST_SSCR_NONE };
+static struct {
+	uint32_t engages;     /* stems a fader took                          */
+	uint32_t releases;    /* ... and let go                              */
+	uint32_t switches;    /* a second fader took over                    */
+} g_stem_sscr_cdiag;
 static struct {
 	uint32_t engages;     /* sessions the gesture opened                 */
 	uint32_t releases;    /* ... and closed                              */
@@ -3294,6 +3347,12 @@ static void stem_scratch_abort(void)
 	st_scr_xport_reset(&s_scr);
 	st_xport_gov_reset(&s_scr_gov);
 	atomic_set(&g_stem_scr_pub, 0);
+	/* st77: and no stem is under a hand, or on its way back. The streams
+	 * were never moved, so there is nothing of theirs to put right. */
+	if (st_sscr_absent(&s_sscr) != 0u || st_sscr_busy(&s_sscr)) {
+		st_sscr_voice_abort(&s_sscr, g_stem_mbox);
+	}
+	atomic_set(&g_stem_sscr_pub, 0);
 }
 
 static void stem_streams_end_of_song(void)
@@ -3372,6 +3431,10 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	const st_fx_ins_mode_t fx_ins =
 		st_fx_ins_mode(fx_on, s_fx_stem_scope, s_fx_global_scope, n);
 	const uint32_t fx_target = s_fx_target;
+	/* st77: is a stem under a hand, or one of this file's ramps running?
+	 * One test a run; with no fader gesture it is false and the frame loop
+	 * below is st76's. */
+	const bool sscr_on = st_sscr_busy(&s_sscr);
 	/*
 	 * THE TRANSPORT IS AT NOMINAL SPEED almost always -- inertia bends it
 	 * only for the few hundred milliseconds of a spin-up or spin-down. That
@@ -3554,6 +3617,17 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		 * to them could cross a TU boundary 48,000 times a second.
 		 * Identical arithmetic, same single implementation: the
 		 * out-of-line st_stem_mix_frame_prepared() now calls this. */
+		/* st77: THE STEM UNDER THE HAND, PUT IN ITS PLACE IN THE FRAME.
+		 * Between the decode and the mixer, so everything after this
+		 * line -- the stem's own fader, mute and solo, the meters, the
+		 * rack in either scope, master volume, the seam -- sees the
+		 * scratched stem exactly as it would see that stem playing. */
+		if (sscr_on) {
+			st_sscr_frame(&s_sscr, g_stem_mbox,
+				      (const uint8_t *)g_stem_group_bufs,
+				      sizeof(g_stem_group_bufs[0]),
+				      frame.stem_l, frame.stem_r);
+		}
 		st_stem_mix_frame_prepared_inline(&frame, prep, &stem_l, &stem_r);
 
 		/* BEAT PULSE: per-stem peak, sampled one frame in 32. The
@@ -4308,6 +4382,53 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				  (g_stem_stream[3].reverse ? 8u : 0u)));
 
 	/*
+	 * ---- A HAND ON ONE STEM, ONCE PER BLOCK (st77; st_stem_scr.h) ------
+	 * After the reverse toggle, so a stem that has just been reversed is
+	 * let go on this block, and before anything is rendered.
+	 *
+	 * MASTER SCRATCH OUTRANKS IT: with the rocker's session open, or its
+	 * velocity still gliding home, no stem is detached and one that was is
+	 * let go. So is a transport that is not turning.
+	 *
+	 * It is given the master's frame, the loop window as the run loop
+	 * below will read it, and the mailboxes. It moves no stream.
+	 */
+	{
+		const uint32_t sscr_cmd = (uint32_t)atomic_get(&g_stem_sscr_cmd);
+		const st_stream_t *const v_tr = &g_stem_stream[s_stem_transport];
+		bool v_on = atomic_get(&g_stem_loop_active) != 0;
+		const uint32_t v_lo = v_on ? (uint32_t)atomic_get(&g_stem_loop_start_fr) : 0u;
+		const uint32_t v_hi = v_on ? (uint32_t)atomic_get(&g_stem_loop_end_fr) : 0u;
+		const bool v_was = s_sscr.lane != ST_SSCR_NONE;
+
+		if (v_on && v_hi <= v_lo) {
+			v_on = false;
+		}
+		st_sscr_voice_block(&s_sscr, sscr_cmd,
+				    !scr_on && (scr_cmd & ST_SCR_CMD_ON) == 0u &&
+				    (v_tr->state == ST_STREAM_PLAYING ||
+				     v_tr->state == ST_STREAM_UNDERRUN),
+				    (uint32_t)atomic_get(&g_stem_reverse_pub),
+				    v_tr->song_frame, ST_STEM_GEOM.frames, v_on, v_lo, v_hi,
+				    g_stem_mbox, ST_STEM_GEOM.sector_count);
+		if (s_sscr.lane != ST_SSCR_NONE) {
+			const uint32_t v_abs = (uint32_t)((s_sscr.step_q16 < 0)
+							  ? -s_sscr.step_q16 : s_sscr.step_q16) >> 8;
+
+			if (!v_was) {
+				g_stem_sscr_diag.takes++;
+			}
+			g_stem_sscr_diag.blocks++;
+			if (s_sscr.capped) {
+				g_stem_sscr_diag.capped++;
+			}
+			if (v_abs > g_stem_sscr_diag.vmax) {
+				g_stem_sscr_diag.vmax = v_abs;
+			}
+		}
+	}
+
+	/*
 	 * ---- THE DIRECTION OF TRAVEL, ONCE PER BLOCK (st72) ----------------
 	 * After the reverse toggle (which may have moved the master) and
 	 * before anything reads a position. A change of direction is a change
@@ -4422,6 +4543,11 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		uint32_t pin_idx[ST_PL_STEMS];
 		bool     from_pin[ST_PL_STEMS];
 		bool     resident[ST_PL_STEMS];
+		/* st77: residency as the transport is to see it while a stem is
+		 * under a hand or on its way back (st_sscr_residency()). With no
+		 * such stem both are `resident`, element for element. */
+		bool     res_set[ST_PL_STEMS];
+		bool     res_pol[ST_PL_STEMS];
 		/* +1 forward, -1 backward -- and +1 for a head with no group,
 		 * which reads zeros and so has no direction of its own. See
 		 * stem_render_run()'s own note on why the caller decides. */
@@ -4633,6 +4759,20 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				 * PIN is forgotten when the pin stops covering it,
 				 * instead of being read out of whatever ring slot this
 				 * stem used last (st_transport.h, root cause H). */
+				/* st77: THE STEM UNDER THE HAND IS NOT READ BY ITS
+				 * STREAM -- its ring is the voice's -- and a stem
+				 * that was let go is not read until its ring holds
+				 * the master's sector and a little after it. Either
+				 * way: nothing adopted, nothing counted as a miss,
+				 * silent this run, and still moved with the master
+				 * by the commit below. */
+				if (st_sscr_lane_active(&s_sscr, sk) ||
+				    (!g_stem_stream[sk].reverse &&
+				     st_sscr_lane_waiting(&s_sscr, &g_stem_mbox[sk], sk, needed[sk],
+							  ST_STEM_GEOM.sector_count))) {
+					resident[sk] = false;
+					continue;
+				}
 				from_pin[sk] = stem_loop_pin_lookup(needed[sk], &pin_idx[sk]);
 				if (from_pin[sk]) {
 					pin_used |= (pin_idx[sk] >= ST_LOOP_PIN_ENTRY_SECTORS)
@@ -4714,14 +4854,20 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				 */
 				resident[sk] = (g_stem_stream[sk].ready_sector == needed[sk]) &&
 					       (g_stem_stream[sk].state != ST_STREAM_START_OF_SONG);
+				if (resident[sk]) {
+					/* st77: a stem that was let go is back --
+					 * a no-op for every other stem */
+					st_sscr_rejoined(&s_sscr, sk);
+				}
 			}
+			st_sscr_residency(&s_sscr, g_stem_stream, resident, res_set, res_pol);
 			/* A STEM THAT IS NOT READING HOLDS NOTHING (st67). Each
 			 * stem has its own mailbox, so releasing the hold of a
 			 * stem that missed says nothing about the buffers the
 			 * others are decoding -- and without it the producer may
 			 * never fill the slot that stem is waiting on. st66 and
 			 * earlier released only when all four missed at once. */
-			st_xport_settle(g_stem_stream, g_stem_mbox, resident, from_pin,
+			st_xport_settle(g_stem_stream, g_stem_mbox, res_set, from_pin,
 					&s_xp_diag);
 		}
 
@@ -4750,6 +4896,8 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
 			st_stem_mbox_set_requested_sector(
 				&g_stem_mbox[sk],
+				/* st77: where the HAND has the stem */
+				st_sscr_lane_active(&s_sscr, sk) ? s_sscr.request :
 				st_xport_want(&g_stem_stream[sk], needed[sk], resident[sk],
 					      from_pin[sk],
 					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
@@ -4786,7 +4934,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * The seam is ticked through the silence as before, so the
 		 * duck's clock does not stall on a block it did not render. */
 		if (st_xport_policy(&s_xp_policy, g_stem_stream, s_stem_transport,
-				    resident, &s_xp_diag) == ST_XPORT_STALL) {
+				    res_pol, &s_xp_diag) == ST_XPORT_STALL) {
 			(void)atomic_add(&g_stem_underrun_frames,
 					  (atomic_val_t)(BLK_FRAMES - f));
 			st_seam_advance(&s_stem_seam, BLK_FRAMES - f);
@@ -4989,10 +5137,15 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * See st_transport.h; this replaces the per-head
 		 * st_stream_advance_frames() loop, which froze whichever forward
 		 * head was not resident and let the other three walk away. */
+		/* st77: an absent stem is moved with the master like any other
+		 * ordinary stem, and is not recorded as starving for it
+		 * (st_sscr_commit_begin()). */
+		st_sscr_commit_begin(&s_sscr, g_stem_stream);
 		const bool eof_seen =
 			st_xport_commit(g_stem_stream, s_stem_transport, stem_used,
-					resident, s_stem_rate_frac, s_rs_prev_valid,
+					res_pol, s_stem_rate_frac, s_rs_prev_valid,
 					&s_xp_diag, xdir);
+		st_sscr_commit_end(&s_sscr, g_stem_stream);
 
 		/* st73: THE RENDER HALF OF THE CHAIN -- the tape the master lane
 		 * actually consumed under the hand, by direction. A direction
@@ -5139,6 +5292,24 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		}
 		if ((uint32_t)atomic_get(&g_stem_scr_pub) != pub) {
 			atomic_set(&g_stem_scr_pub, (atomic_val_t)pub);
+		}
+	}
+	/* st77: WHAT THE STEM UNDER THE HAND DID, for the lights and "STSSC". */
+	{
+		const uint32_t spub = st_sscr_pub(&s_sscr);
+
+		if (s_sscr.lane != ST_SSCR_NONE && s_sscr.missed) {
+			g_stem_sscr_diag.missed++;
+		}
+		if (s_sscr.rejoin_mask != 0u) {
+			if (++g_stem_sscr_diag.rejoin_now > g_stem_sscr_diag.rejoin_max) {
+				g_stem_sscr_diag.rejoin_max = g_stem_sscr_diag.rejoin_now;
+			}
+		} else {
+			g_stem_sscr_diag.rejoin_now = 0u;
+		}
+		if ((uint32_t)atomic_get(&g_stem_sscr_pub) != spub) {
+			atomic_set(&g_stem_sscr_pub, (atomic_val_t)spub);
 		}
 	}
 	if (stem_underrun_worst() != s_stem_underrun_shadow) {
@@ -9317,6 +9488,28 @@ static void controls_diag(void)
 	 *           (5333) plus whatever delayed the audio thread.
 	 *   laps=   loop wraps under the hand: going forward, going backward
 	 */
+	/* st77 ("STSSC"): independent stem scratch.
+	 *   g=      the fader gesture: stems taken, let go, taken over by a
+	 *           second fader
+	 *   a=      the audio thread: stems taken up, blocks under a hand
+	 *   cap=    blocks in which storage, not the hand, set the stem's speed
+	 *   miss=   blocks in which its head stood on tape not in memory
+	 *   vmx=    fastest it went, frames a block (512 is twice the record)
+	 *   rj=     most blocks a stem took to come back
+	 *   nz=     MEASUREMENT M3: the furthest a fader that never took a stem
+	 *           has read from where it stood when FUNCTION went down,
+	 *           counts. The gate that keeps jitter from taking a stem is
+	 *           ST_SSCR_ARM_COUNTS; this is how close the rail comes.
+	 *   hold=   stems whose volume is waiting for their fader, bit per stem
+	 */
+	printk("STSSC g=%u,%u,%u a=%u,%u cap=%u miss=%u vmx=%u rj=%u nz=%u hold=%u\n",
+	       (unsigned)g_stem_sscr_cdiag.engages, (unsigned)g_stem_sscr_cdiag.releases,
+	       (unsigned)g_stem_sscr_cdiag.switches,
+	       (unsigned)g_stem_sscr_diag.takes, (unsigned)g_stem_sscr_diag.blocks,
+	       (unsigned)g_stem_sscr_diag.capped, (unsigned)g_stem_sscr_diag.missed,
+	       (unsigned)g_stem_sscr_diag.vmax, (unsigned)g_stem_sscr_diag.rejoin_max,
+	       (unsigned)g_stem_sscr.noise_max, (unsigned)g_stem_sscr.hold_mask);
+	diag_breathe();
 	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u\n",
 	       (unsigned)g_stem_scr_cdiag.in2cmd_last, (unsigned)g_stem_scr_cdiag.in2cmd_max,
 	       (unsigned)g_stem_scr_cdiag.press_min, (unsigned)g_stem_scr_cdiag.press_max,
@@ -9820,6 +10013,11 @@ static uint8_t      s_fader_rr;
  * 300,000 ms clock. */
 static int32_t s_fader_pub_raw = -1;
 static uint8_t s_fader_pub_idx;
+/* st77: the reading the power service took THIS pass with FUNCTION down
+ * (-1: none), left where the pass can see it. The power service writes it
+ * and reads nothing back; the fader gesture reads it and converts nothing. */
+static int32_t s_fader_fn_raw = -1;
+static uint8_t s_fader_fn_idx;
 
 /* Shorthand so the countdown and the standby loop read the same object the
  * governor writes. */
@@ -9968,6 +10166,17 @@ static void led_service(void)
 			in.scr_dir   = (sp & ST_SCR_PUB_FWD) ? (int8_t)1
 				     : (sp & ST_SCR_PUB_BACK) ? (int8_t)-1 : (int8_t)0;
 			in.scr_scrub = (sp & ST_SCR_PUB_SCRUB) != 0u;
+		}
+		/* st77: the hand on ONE stem, likewise as the audio thread
+		 * reports it. */
+		{
+			const uint32_t qp = (uint32_t)atomic_get(&g_stem_sscr_pub);
+
+			in.sscr_on   = (qp & ST_SSCR_PUB_ON) != 0u;
+			in.sscr_stem = (uint8_t)((qp & ST_SSCR_PUB_STEM_MASK) >>
+						 ST_SSCR_PUB_STEM_SHIFT);
+			in.sscr_dir  = (qp & ST_SSCR_PUB_FWD) ? (int8_t)1
+				     : (qp & ST_SSCR_PUB_BACK) ? (int8_t)-1 : (int8_t)0;
 		}
 	}
 	/* A PARAMETER BEING MOVED shows as a bar on the side row for as long as
@@ -10553,6 +10762,9 @@ static int64_t power_hold_service(bool ain0_active, enum vol_btn ain1)
 	}
 	in.fader_idx    = s_fader_pub_idx;
 	in.fader_raw    = s_fader_pub_raw;
+	/* st77: the same reading, handed on. Nothing comes back. */
+	s_fader_fn_idx  = s_fader_pub_idx;
+	s_fader_fn_raw  = in.fn_down ? s_fader_pub_raw : -1;
 	s_fader_pub_raw = -1;            /* consumed; do not re-count it */
 
 	st_pwr_gov_service(&s_pwr_gov, &in, &out);
@@ -11491,6 +11703,58 @@ int main(void)
 					atomic_set(&g_stem_scr_cmd, w);
 				}
 			}
+			/*
+			 * st77: THE FADER GESTURE -- FUNCTION + one stem's fader.
+			 *
+			 * From the ONE fader reading this pass already took (the
+			 * power service's, at the top of the pass): no conversion
+			 * is made here. `blocked` is everything else that can have
+			 * the hand -- a master scratch session, anything on the
+			 * Volume rail (the rocker included, so the master gesture's
+			 * own debounce ends a stem scratch), a Track or PLAY
+			 * button, a FUNCTION press the overlay or the loop spent.
+			 *
+			 * What goes back the other way is WHICH fader the next
+			 * pass's one reading is taken from, and nothing else: the
+			 * power service still takes one reading a pass and decides
+			 * from it exactly as it did (st_stem_scr.h, 2.1).
+			 */
+			{
+				st_sscr_in_t qi;
+				atomic_val_t qw;
+
+				memset(&qi, 0, sizeof(qi));
+				qi.function_down = pi.function_down;
+				qi.stem_song     = stem_ctl;
+				qi.playing       = (g_playing != 0);
+				qi.blocked       = g_stem_scr_out.session ||
+						   st_vol_decode(st_vol_raw) != VOL_NONE ||
+						   st_ladder_mask(&fx_track_ladder) != 0u ||
+						   st_ladder_play(&fx_track_ladder) ||
+						   g_stem_fx_out.function_consumed ||
+						   g_stem_ctl_out.function_consumed;
+				qi.reversed_mask = (uint8_t)atomic_get(&g_stem_reverse_pub);
+				qi.fader_raw     = s_fader_fn_raw;
+				qi.fader_idx     = s_fader_fn_idx;
+				qi.now_ms        = pi.now_ms;
+				st_sscr_ctl_service(&g_stem_sscr, &qi, &g_stem_sscr_out);
+				if (g_stem_sscr_out.engaged) {
+					g_stem_sscr_cdiag.engages++;
+				}
+				if (g_stem_sscr_out.released) {
+					g_stem_sscr_cdiag.releases++;
+				}
+				if (g_stem_sscr_out.switched) {
+					g_stem_sscr_cdiag.switches++;
+				}
+				if (g_stem_sscr_out.next_fader != ST_SSCR_NONE) {
+					s_fader_rr = (uint8_t)g_stem_sscr_out.next_fader;
+				}
+				qw = (atomic_val_t)st_sscr_cmd(&g_stem_sscr_out);
+				if (atomic_get(&g_stem_sscr_cmd) != qw) {
+					atomic_set(&g_stem_sscr_cmd, qw);
+				}
+			}
 			stem_loop_diag_note(&g_stem_ctl_out, g_stem_ctl.loop.length_index);
 
 			/* PUBLISH THE OVERLAY TO THE AUDIO THREAD.
@@ -11579,6 +11843,45 @@ int main(void)
 				midi_service();
 				if (scr_hold_ms > 400 && st_pwr_off_armed(&s_pwr)) {
 					int lit = (int)((scr_hold_ms * NUM_LEDS) /
+							 HOLD_MS_TO_OFF) + 1;
+
+					if (lit > NUM_LEDS) {
+						lit = NUM_LEDS;
+					}
+					all_off();
+					track_all_off();
+					for (int i = 0; i < lit; i++) {
+						led_on(i);
+					}
+				} else {
+					led_service();
+				}
+				k_msleep(8);
+				continue;
+			}
+
+			/*
+			 * st77: ...AND SO IS A HAND ON ONE STEM (FUNCTION + that
+			 * stem's fader, st_stem_scr.h). The same in every respect:
+			 * the press is spent musically (combo_seen), nothing below
+			 * runs, the pass sleeps 8 ms and makes the three ADC
+			 * conversions it makes with FUNCTION up -- the `continue`
+			 * skips the ordinary fader poll, so the fader under the
+			 * hand does not also set its stem's volume -- and THE
+			 * SHUTDOWN IS NOT THIS BLOCK'S: power_hold_service() ran
+			 * at the top of the pass and took nothing from here. A
+			 * fader at rest is FUNCTION alone, and after ST_PWR_OFF_MS
+			 * the device powers off with a stem under the hand or not;
+			 * the countdown is drawn from that same clock.
+			 */
+			if (g_stem_sscr_out.session) {
+				const int64_t sscr_hold_ms =
+					st_pwr_hold_elapsed_ms(&s_pwr.hold, k_uptime_get());
+
+				combo_seen = 1;
+				midi_service();
+				if (sscr_hold_ms > 400 && st_pwr_off_armed(&s_pwr)) {
+					int lit = (int)((sscr_hold_ms * NUM_LEDS) /
 							 HOLD_MS_TO_OFF) + 1;
 
 					if (lit > NUM_LEDS) {
@@ -12508,7 +12811,24 @@ int main(void)
 				int fv = ladder_read(&adc_ladder[LAD_FADER0 + fi]);
 				if (fv >= 0) {        /* ADC error -> hold the last volume */
 					uint32_t q = (uint32_t)fv * 256u / 3700u;
-					trk[fi].vol_q8 = (uint16_t)(q > 256u ? 256u : q);
+
+					if (q > 256u) {
+						q = 256u;
+					}
+#if SP1_XFER_ENABLE
+					/* st77: A STEM THAT WAS SCRATCHED KEEPS ITS
+					 * VOLUME until its fader is brought back to it
+					 * (st_sscr_vol_allow()): the fader was the
+					 * record while FUNCTION was down and is now
+					 * somewhere else. Every other fader, and this
+					 * one once it has been picked up, sets its
+					 * volume as it always has. */
+					if (st_sscr_vol_allow(&g_stem_sscr, (uint32_t)fi,
+							      (int32_t)q, (int32_t)trk[fi].vol_q8))
+#endif
+					{
+						trk[fi].vol_q8 = (uint16_t)q;
+					}
 				}
 				/* PUBLISHED FOR THE IDLE DETECTOR. A fader moved with
 				 * FUNCTION up is intentional use and must keep the

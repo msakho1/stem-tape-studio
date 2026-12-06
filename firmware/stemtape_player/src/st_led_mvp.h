@@ -329,6 +329,25 @@ typedef struct {
 	bool    scr_on;
 	int8_t  scr_dir;        /* -1 backward, 0 held still, +1 forward */
 	bool    scr_scrub;
+	/* ---- INDEPENDENT STEM SCRATCH (st77) --------------------------------
+	 * A hand is on ONE stem (FUNCTION + that stem's fader, st_stem_scr.h).
+	 * Again what the AUDIO ENGINE says that stem is doing.
+	 *
+	 *   WHICH STEM   its Track LED, held steady for as long as the hand is
+	 *                on: full while the stem is being moved, ST_LED_SCR_REST
+	 *                while it is held still. It is the one Track LED that
+	 *                is not following the music. (With the overlay open, an
+	 *                engaged effect keeps that LED, as it does over reverse.)
+	 *   WHICH WAY    the side row, exactly as master scratch draws a tape
+	 *                that is not being scrubbed.
+	 *
+	 * The other three Track LEDs, the loop chase and the effects are not
+	 * touched. Master scratch outranks it in the audio engine, so both are
+	 * never on together; if they were, master scratch's is the one drawn.
+	 * No clock: static patterns, gone on the frame the hand is off. */
+	bool    sscr_on;
+	uint8_t sscr_stem;      /* 0..3 */
+	int8_t  sscr_dir;       /* -1 backward, 0 held still, +1 forward */
 	/* ---- REVERSE (st70) ------------------------------------------------
 	 * Bit k = the audio engine is playing stem k backwards. From the
 	 * engine's own heads, not from the gesture. Shown on that stem's Track
