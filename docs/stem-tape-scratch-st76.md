@@ -108,7 +108,7 @@ diagnostics; its scratch path is st73's (§1, §3).
 |---|---|
 | Host gates | all 49 build-and-run commands pass |
 | Scratch gate | 20 cases, 4,351 checks (st73's 19 unchanged, plus loop traversal) |
-| Mutations | 230 across 14 suites, all red: scratch 55 (st73's list), FX composition 36, LED 38, FX rack 29, transport 25, loop resize 12, song end 12, reverse resync 11, resampler cursor 11, resample lock 8, volume route 7, loop pitch 6, reverse composition 6, reverse start 5 |
+| Mutations | 261 across 14 suites (this line first said 230: an addition error, corrected in st77; the list is unchanged), all red: scratch 55 (st73's list), FX composition 36, LED 38, FX rack 29, transport 25, loop resize 12, song end 12, reverse resync 11, resampler cursor 11, resample lock 8, volume route 7, loop pitch 6, reverse composition 6, reverse start 5 |
 | Renders | st76 WAVs byte-identical to the independent st73 model, mix / vocal / drums (checked in CI) |
 | Static checks | wiring (st73's scratch properties restored; st74/st75 scratch paths pinned absent), declaration order, link closure, RAM ownership, power liveness |
 
