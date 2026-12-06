@@ -214,6 +214,8 @@ export const CAP_FLAG = {
   GENERATION_COMMIT: 1 << 10,
   /** Firmware guarantees an interrupted replacement leaves the old song valid. */
   CRASH_SAFE_REPLACE: 1 << 11,
+  /** st78+: this firmware answers the song-library `L` verb. Never send `L` without it. */
+  MULTI_SONG: 1 << 12,
 } as const;
 
 export const REQUIRED_CAP_FLAGS =
