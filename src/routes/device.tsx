@@ -202,7 +202,7 @@ function DevicePage() {
     if (!injected && !nav.serial) return;
     let port: SerialLikePort;
     try {
-      port = injected ?? (await nav.serial!.requestPort());
+      port = injected ?? ((await nav.serial!.requestPort()) as unknown as SerialLikePort);
     } catch {
       return; // picker dismissed
     }
