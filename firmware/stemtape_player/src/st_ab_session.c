@@ -634,3 +634,67 @@ bool st_ab_session_verify_accumulated(const st_ab_session_t *s, const st_stix_re
 
 	return stem_hashes_match_candidate(stem_hash, candidate);
 }
+
+/* ---- st78: session-free accumulation (see st_ab_session.h) ------------- */
+
+void st_song_acc_reset(st_song_acc_t *a)
+{
+	uint32_t si;
+
+	a->valid = true;
+	a->sectors = 0;
+	a->next_stem = 0;
+	a->next_group = 0;
+	a->groups_per_stem = 0;
+	for (si = 0; si < ST11_STEM_COUNT; si++) {
+		a->stem_hash[si] = ST_CHECKSUM32_INIT;
+	}
+}
+
+void st_song_acc_sector(st_song_acc_t *a, uint32_t sector_index,
+			const uint8_t sector[ST11_SECTOR_BYTES])
+{
+	if (!a->valid) {
+		return;
+	}
+	if (sector_index < a->sectors) {
+		return; /* a retry of a sector already hashed */
+	}
+	if (sector_index != a->sectors) {
+		a->valid = false;
+		return;
+	}
+	if (!accumulate_one_sector_planar(a->stem_hash, sector, &a->next_stem, &a->next_group,
+					   &a->groups_per_stem)) {
+		a->valid = false;
+		return;
+	}
+	a->sectors++;
+}
+
+bool st_song_acc_matches(const st_song_acc_t *a, uint32_t sector_count, uint32_t frames,
+			 const uint32_t stem_checksums[ST11_STEM_COUNT])
+{
+	uint32_t stem_hash[ST11_STEM_COUNT];
+	uint32_t si;
+
+	if (!a->valid || sector_count == 0u || a->sectors != sector_count) {
+		return false;
+	}
+	if (a->next_stem != ST_PL_STEMS - 1u || a->next_group != sector_count ||
+	    a->groups_per_stem != sector_count) {
+		return false;
+	}
+	for (si = 0; si < ST11_STEM_COUNT; si++) {
+		stem_hash[si] = a->stem_hash[si];
+	}
+	if (!finish_stem_hashes(stem_hash, sector_count, frames)) {
+		return false;
+	}
+	for (si = 0; si < ST11_STEM_COUNT; si++) {
+		if (stem_hash[si] != stem_checksums[si]) {
+			return false;
+		}
+	}
+	return true;
+}

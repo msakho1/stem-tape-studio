@@ -271,4 +271,30 @@ bool st_ab_session_verify_accumulated(const st_ab_session_t *s, const st_stix_re
  * needed to abandon a session early (e.g. on error/abort). */
 void st_ab_session_close(st_ab_session_t *s);
 
+/* ---- st78: the same planar hash accumulation, without an A/B session ----
+ *
+ * The multi-song library verifies an upload exactly the way the A/B path
+ * does -- hash every read-back sector in order, then compare against the
+ * descriptor -- but it has no A/B session to hang the running state on.
+ * These are that state and the three steps, sharing the static helpers
+ * above so there is one implementation of the hash, not two. */
+typedef struct {
+	bool     valid;      /* false once the strict, gapless order was broken */
+	uint32_t sectors;    /* sectors accumulated so far, from 0 upward */
+	uint32_t stem_hash[ST11_STEM_COUNT];
+	uint32_t next_stem;
+	uint32_t next_group;
+	uint32_t groups_per_stem;
+} st_song_acc_t;
+
+void st_song_acc_reset(st_song_acc_t *a);
+/* Sector `sector_index` of the song image. An index already accumulated is
+ * ignored (an idempotent retry); a gap invalidates. */
+void st_song_acc_sector(st_song_acc_t *a, uint32_t sector_index,
+			const uint8_t sector[ST11_SECTOR_BYTES]);
+/* True iff exactly `sector_count` sectors of a complete four-stem planar
+ * image were accumulated and each stem hashes to `stem_checksums`. */
+bool st_song_acc_matches(const st_song_acc_t *a, uint32_t sector_count, uint32_t frames,
+			 const uint32_t stem_checksums[ST11_STEM_COUNT]);
+
 #endif /* STEMTAPE_PLAYER_AB_SESSION_H_ */
