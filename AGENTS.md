@@ -8,3 +8,6 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+
+- Hardware (SP-1 firmware) guide lessons live in src/guide/lessons.hardware.ts, separate from Web lessons; source of truth is the hardware control reference, each lesson cites its section. Why: hardware gestures differ from Web.
+- Firmware downloads come only from src/firmware/release.ts via currentRelease(); a build is offered only when approved with url, size, SHA-256 and date. Why: never publish an unapproved binary.

@@ -1389,3 +1389,14 @@
   cursor: pointer;
 }
 .up-act:hover { color: var(--ink); border-color: var(--ink-faint); }
+
+/* ---- Hardware guide timeline illustration (Sp1HardwareIllustration) ---- */
+.sp1-illustration[data-gesture="timeline"] { max-width: none; }
+.sp1-illustration[data-gesture="timeline"] [data-control="fader-1"] circle.control-shape { transform: translateY(var(--hw-f1, 0px)); }
+.sp1-illustration[data-gesture="timeline"] [data-control="fader-2"] circle.control-shape { transform: translateY(var(--hw-f2, 0px)); }
+.sp1-illustration[data-gesture="timeline"] [data-control="fader-3"] circle.control-shape { transform: translateY(var(--hw-f3, 0px)); }
+.sp1-illustration[data-gesture="timeline"] [data-control="fader-4"] circle.control-shape { transform: translateY(var(--hw-f4, 0px)); }
+.sp1-illustration[data-gesture="timeline"] [data-control="rocker"] {
+  transform: translateY(var(--hw-rk, 0px));
+  transition: transform 60ms ease-out;
+}

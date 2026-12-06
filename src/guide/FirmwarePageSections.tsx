@@ -1,0 +1,261 @@
+import { Link } from "@tanstack/react-router";
+import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
+import { buildInValidation, currentRelease, formatBytes } from "@/firmware/release";
+import { HW_EFFECTS, HW_SECTIONS, lessonsFor, type HardwareLesson } from "@/guide/lessons.hardware";
+
+const UTILITY_URL = "https://solderless.engineering";
+
+function SectionTitle({ id, kicker, title }: { id?: string; kicker: string; title: string }) {
+  return (
+    <div id={id} className="scroll-mt-24">
+      <p className="st-section__title">{kicker}</p>
+      <h2 className="font-mono text-[20px] leading-tight tracking-tight text-[var(--ink)] md:text-[24px]">{title}</h2>
+    </div>
+  );
+}
+
+/* ---------------- 1–4: download + release info ---------------- */
+export function FirmwareDownload() {
+  const rel = currentRelease();
+  const pending = buildInValidation();
+  const rows: [string, string][] = [
+    ["Firmware version", rel?.version ?? "—"],
+    ["Release date", rel?.releaseDate ?? "—"],
+    ["File size", rel ? formatBytes(rel.sizeBytes) : "—"],
+    ["Compatible device", "SP-1"],
+    ["SHA-256", rel?.sha256 ?? "—"],
+  ];
+  return (
+    <section className="st-section w-full" aria-labelledby="fw-title">
+      <p className="st-section__title">sp-1 firmware</p>
+      <h1 id="fw-title" className="font-mono text-[26px] leading-[1.2] tracking-tight text-[var(--ink)] md:text-[34px]">
+        STEM TAPE Firmware
+      </h1>
+      <p className="mt-4 max-w-[62ch] font-mono text-[12.5px] leading-[1.85] text-[var(--ink-dim)]">
+        Transform your SP-1 into a four-stem performance instrument. Deconstruct, remix, loop, reverse, pitch-shift,
+        scratch and apply effects to individual elements of a song in real time — all on the original hardware, without
+        hardware modifications.
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        {rel ? (
+          <a className="st-btn st-btn--primary" href={rel.url} download={rel.fileName} data-testid="fw-download">
+            Download Firmware (.BIN)
+          </a>
+        ) : (
+          <button type="button" className="st-btn st-btn--primary" disabled data-testid="fw-download" aria-describedby="fw-status">
+            Download Firmware (.BIN)
+          </button>
+        )}
+        {!rel && (
+          <span id="fw-status" className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
+            no approved release yet
+            {pending ? ` · ${pending.buildTag} in hardware validation` : ""}
+          </span>
+        )}
+      </div>
+      <dl className="mt-6 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 border-t border-[var(--bench-line)] pt-4 font-mono text-[11px]">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="uppercase tracking-[0.12em] text-[var(--ink-faint)]">{k}</dt>
+            <dd className="m-0 min-w-0 break-all text-[var(--ink)]">{v}</dd>
+          </div>
+        ))}
+        <dt className="uppercase tracking-[0.12em] text-[var(--ink-faint)]">Release notes</dt>
+        <dd className="m-0 min-w-0 text-[var(--ink)]">
+          {rel ? (
+            <ul className="m-0 list-none p-0">
+              {rel.notes.map((n) => (
+                <li key={n}>· {n}</li>
+              ))}
+            </ul>
+          ) : (
+            "Published with the first approved release."
+          )}
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
+/* ---------------- 5: install ---------------- */
+const STEPS = [
+  "Download the STEM TAPE firmware using the button above.",
+  "On your computer, open https://solderless.engineering using Chrome or Edge.",
+  "Follow the instructions on solderless.engineering to connect your SP-1.",
+  "Open the Firmware Utility and follow the instructions to flash the downloaded STEM TAPE firmware.",
+  "Once installation is complete, use the STEM TAPE companion application to prepare and upload your music.",
+];
+
+export function InstallSection() {
+  return (
+    <section className="st-section mt-14 w-full" aria-labelledby="install">
+      <SectionTitle id="install" kicker="installation" title="Install STEM TAPE" />
+      <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.85] text-[var(--ink-dim)]">
+        Installing STEM TAPE requires a computer, a USB-C data cable and Google Chrome or Microsoft Edge.
+      </p>
+      <ol className="mt-4 grid gap-2 p-0 font-mono text-[12px] leading-[1.7] text-[var(--ink)]">
+        {STEPS.map((s, i) => (
+          <li key={s} className="grid grid-cols-[2.2em_minmax(0,1fr)] list-none">
+            <span className="text-[var(--ink-faint)]">{String(i + 1).padStart(2, "0")}</span>
+            <span className="min-w-0 break-words">{s}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <a className="st-btn" href={UTILITY_URL} target="_blank" rel="noopener noreferrer">
+          Open Firmware Utility ↗
+        </a>
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--ink-faint)]">
+          computer only — flashing does not work from a phone or tablet
+        </span>
+      </div>
+      <div role="note" className="mt-5 border border-[var(--signal)] px-3 py-3 font-mono text-[11.5px] leading-[1.75] text-[var(--ink)]">
+        <p className="m-0 uppercase tracking-[0.16em] text-[var(--signal)]">warning</p>
+        <p className="m-0 mt-1">
+          Once flashed, you will not be able to revert to Teenage Engineering’s stock Stem Player firmware. Do not
+          disconnect the device while firmware is being flashed.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- 6: hardware guide ---------------- */
+function LessonCard({ lesson }: { lesson: HardwareLesson }) {
+  return (
+    <article
+      id={`hw-${lesson.id}`}
+      data-testid={`hw-lesson-${lesson.id}`}
+      className="grid scroll-mt-24 gap-4 border border-[var(--bench-line)] p-3 sm:grid-cols-[minmax(0,1fr)_200px] md:p-4"
+    >
+      <div className="min-w-0">
+        <h4 className="m-0 font-mono text-[14px] text-[var(--ink)]">{lesson.title}</h4>
+        <p className="m-0 mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--signal)]">{lesson.gesture}</p>
+        {lesson.copy.map((c) => (
+          <p key={c} className="m-0 mt-3 font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
+            {c}
+          </p>
+        ))}
+        {lesson.limitations && (
+          <ul className="m-0 mt-3 list-none p-0 font-mono text-[11px] leading-[1.7] text-[var(--ink-faint)]">
+            {lesson.limitations.map((l) => (
+              <li key={l}>— {l}</li>
+            ))}
+          </ul>
+        )}
+        <p className="m-0 mt-3 font-mono text-[9px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+          from: {lesson.startState} · ref {lesson.firmwareRef} · {lesson.firmwareVersion}
+          {lesson.status === "implemented" ? " · not yet hardware-tested" : ""}
+        </p>
+      </div>
+      {lesson.timeline && (
+        <div className="order-first sm:order-none">
+          <Sp1HardwareIllustration timeline={lesson.timeline} label={`${lesson.title}: ${lesson.gesture}`} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+function EffectCards() {
+  return (
+    <div className="grid grid-cols-2 gap-2 md:grid-cols-4" data-testid="hw-effects">
+      {HW_EFFECTS.map((e) => (
+        <div key={e.name} className="border border-[var(--bench-line)] p-3">
+          <p className="m-0 font-mono text-[9px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">Track {e.track}</p>
+          <p className="m-0 mt-1 font-mono text-[13px] text-[var(--ink)]">{e.name}</p>
+          <p className="m-0 mt-2 font-mono text-[11px] leading-[1.6] text-[var(--ink-dim)]">{e.copy}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function HardwareGuide() {
+  return (
+    <section className="mt-16 w-full" aria-labelledby="guide">
+      <SectionTitle id="guide" kicker="hardware guide" title="Play STEM TAPE on your SP-1" />
+      <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
+        Every gesture below is taken from the firmware itself. Coral outlines show which controls your hands use; the
+        amber lights show what the SP-1’s own lights do. Animations run at real speed unless marked.
+      </p>
+      <nav
+        aria-label="Guide sections"
+        className="sticky top-0 z-10 -mx-4 mt-5 flex gap-1 overflow-x-auto border-y border-[var(--bench-line)] bg-[var(--bench)] px-4 py-2 md:mx-0"
+      >
+        {HW_SECTIONS.map((s) => (
+          <a key={s.id} href={`#sec-${s.id}`} className="st-tab shrink-0 whitespace-nowrap">
+            {s.n} {s.title}
+          </a>
+        ))}
+      </nav>
+      {HW_SECTIONS.map((s) => (
+        <div key={s.id} id={`sec-${s.id}`} className="mt-10 scroll-mt-16" data-testid={`hw-section-${s.id}`}>
+          <h3 className="m-0 mb-4 font-mono text-[12px] uppercase tracking-[0.22em] text-[var(--ink)]">
+            <span className="text-[var(--signal)]">{s.n}</span> — {s.title}
+          </h3>
+          {s.id === "effects" && (
+            <div className="mb-4">
+              <EffectCards />
+            </div>
+          )}
+          <div className="grid gap-3">
+            {lessonsFor(s.id).map((l) => (
+              <LessonCard key={l.id} lesson={l} />
+            ))}
+          </div>
+          {s.id === "songs" && (
+            <div className="mt-3">
+              <Link to="/device" className="st-btn st-btn--primary">
+                Open STEM TAPE Companion
+              </Link>
+            </div>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/* ---------------- 7: companion ---------------- */
+export function CompanionSection() {
+  return (
+    <section className="st-section mt-16 w-full" aria-labelledby="companion">
+      <SectionTitle id="companion" kicker="companion" title="Prepare and upload your music" />
+      <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
+        The companion turns four stems into a song the SP-1 can play and sends it over USB. It runs in Chrome or Edge on
+        a computer.
+      </p>
+      <div className="mt-4">
+        <Link to="/device" className="st-btn st-btn--primary">
+          Open STEM TAPE Companion
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- 8: troubleshooting ---------------- */
+export function RecoverySection() {
+  const items: [string, string][] = [
+    [
+      "The SP-1 will not start STEM TAPE",
+      "With the device off, hold Track 1 and Track 4 and plug in USB. One Track light comes on: bootloader mode. Then flash the firmware again through solderless.engineering.",
+    ],
+    ["A flash was interrupted", "Use the recovery steps above, then repeat the installation from step 2."],
+    ["An upload was interrupted", "Your previous song is kept. Reconnect and upload again from the companion."],
+  ];
+  return (
+    <section className="st-section mt-16 w-full" aria-labelledby="recovery">
+      <SectionTitle id="recovery" kicker="troubleshooting" title="Troubleshooting and recovery" />
+      <dl className="mt-4 grid gap-4 font-mono text-[12px] leading-[1.75]">
+        {items.map(([q, a]) => (
+          <div key={q}>
+            <dt className="text-[var(--ink)]">{q}</dt>
+            <dd className="m-0 mt-1 text-[var(--ink-dim)]">{a}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}

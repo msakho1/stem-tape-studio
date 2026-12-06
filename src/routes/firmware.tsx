@@ -1,6 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
 import { SupportButton } from "@/components/SupportButton";
+import {
+  FirmwareDownload,
+  InstallSection,
+  HardwareGuide,
+  CompanionSection,
+  RecoverySection,
+} from "@/guide/FirmwarePageSections";
 
 export const Route = createFileRoute("/firmware")({
   component: FirmwarePage,
@@ -10,12 +17,12 @@ export const Route = createFileRoute("/firmware")({
       {
         name: "description",
         content:
-          "Load STEM TAPE directly to your SP-1. Firmware updates and installation tools coming soon.",
+          "Download STEM TAPE firmware for the SP-1, install it, and learn every hardware gesture with animated lessons.",
       },
       { property: "og:title", content: "Firmware — Stem Tape" },
       {
         property: "og:description",
-        content: "Load STEM TAPE directly to your SP-1. Coming soon.",
+        content: "STEM TAPE firmware for the SP-1: download, install and the complete hardware guide.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -75,21 +82,13 @@ function FirmwarePage() {
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-[760px] flex-col items-start px-4 pb-20 pt-10 md:px-8">
-        <section className="st-section w-full">
-          <p className="st-section__title">sp-1 firmware</p>
-          <p className="font-mono text-[22px] leading-[1.35] tracking-tight text-[var(--ink)] md:text-[28px]">
-            load STEM TAPE directly to your SP-1.
-          </p>
-          <p className="mt-5 font-mono text-[13px] uppercase tracking-[0.22em] text-[var(--signal)]">
-            COMING SOON
-          </p>
-          <p className="mt-6 max-w-md font-mono text-[12px] leading-[1.85] text-[var(--ink-dim)]">
-            A browser-based firmware installer for the Teenage Engineering SP-1. Connect your device, flash the latest Stem Tape firmware, and keep your hardware up to date without leaving the site.
-          </p>
-        </section>
-
-        <p className="mt-10 text-center font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
+      <main className="mx-auto w-full max-w-[920px] px-4 pb-24 pt-10 md:px-8">
+        <FirmwareDownload />
+        <InstallSection />
+        <HardwareGuide />
+        <CompanionSection />
+        <RecoverySection />
+        <p className="mt-14 text-center font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
           not affiliated with teenage engineering
         </p>
       </main>
