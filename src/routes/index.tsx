@@ -8,6 +8,13 @@ import { Sp1GuideIllustration } from "@/device/Sp1GuideIllustration";
 import { HeadsStatus } from "@/device/HeadsStatus";
 import { Sp1DiagnosticDrawer } from "@/device/Sp1DiagnosticDrawer";
 import { SupportButton } from "@/components/SupportButton";
+import { LessonDrawer } from "@/components/LessonDrawer";
+import {
+  collapseAllLessons,
+  openAllLessons,
+  toggleLesson,
+  type OpenLessons,
+} from "@/guide/lessonCollapse";
 import { KEY_HINTS, useDeviceSurface } from "@/device/useDeviceSurface";
 import { CONTROL_LABELS } from "@/device/geometry";
 import { ProjectDrawer } from "@/audio/ProjectDrawer";
@@ -48,6 +55,7 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const TRACK_ROLES = ["vocals", "drums", "bass", "instruments"] as const;
+const LESSON_IDS = LESSONS.map((l) => l.id);
 
 function clock(s: number) {
   if (!Number.isFinite(s) || s < 0) s = 0;
@@ -62,6 +70,7 @@ function LabPage() {
   const [mounted, setMounted] = useState(false);
   const [sess, setSess] = useState<SessionState>(() => session.get());
   const [demoBusy, setDemoBusy] = useState(false);
+  const [openLessons, setOpenLessons] = useState<OpenLessons>(collapseAllLessons);
   const [showRingerNotice, setShowRingerNotice] = useState(false);
   useEffect(() => setMounted(true), []);
   useEffect(() => {
@@ -435,18 +444,39 @@ function LabPage() {
             </p>
           </section>
 
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
+              {LESSONS.length} lessons
+            </p>
+            <button
+              type="button"
+              className="st-toggle"
+              data-on={openLessons.size === LESSON_IDS.length}
+              data-testid="guide-expand-all"
+              onClick={() =>
+                setOpenLessons(() =>
+                  openLessons.size === LESSON_IDS.length ? collapseAllLessons() : openAllLessons(LESSON_IDS),
+                )
+              }
+            >
+              {openLessons.size === LESSON_IDS.length ? "collapse all" : "expand all"}
+            </button>
+          </div>
+
+          <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
             {LESSONS.map((l, i) => (
-              <section key={l.id} className="st-section" data-testid={`guide-${l.id}`}>
-                <p className="st-section__title">
-                  {String(i + 1).padStart(2, "0")} · {l.title}
-                </p>
-                <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--signal)]">
-                  {l.gesture}
-                </p>
+              <LessonDrawer
+                key={l.id}
+                testId={`guide-${l.id}`}
+                index={String(i + 1).padStart(2, "0")}
+                title={l.title}
+                meta={l.gesture}
+                open={openLessons.has(l.id)}
+                onToggle={() => setOpenLessons((cur) => toggleLesson(cur, l.id))}
+              >
                 <Sp1GuideIllustration highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
                 <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">{l.body}</p>
-              </section>
+              </LessonDrawer>
             ))}
           </div>
 

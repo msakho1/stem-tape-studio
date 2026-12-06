@@ -1,7 +1,22 @@
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { LessonDrawer } from "@/components/LessonDrawer";
 import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
 import { buildInValidation, currentRelease, formatBytes } from "@/firmware/release";
-import { HW_EFFECTS, HW_SECTIONS, lessonsFor, type HardwareLesson } from "@/guide/lessons.hardware";
+import {
+  HARDWARE_LESSONS,
+  HW_EFFECTS,
+  HW_SECTIONS,
+  lessonsFor,
+  type HardwareLesson,
+} from "@/guide/lessons.hardware";
+import {
+  collapseAllLessons,
+  lessonIdFromHash,
+  openAllLessons,
+  toggleLesson,
+  type OpenLessons,
+} from "@/guide/lessonCollapse";
 
 const UTILITY_URL = "https://solderless.engineering";
 
@@ -121,16 +136,12 @@ export function InstallSection() {
 }
 
 /* ---------------- 6: hardware guide ---------------- */
-function LessonCard({ lesson }: { lesson: HardwareLesson }) {
+/** The lesson's own content: copy, limits, provenance line and the animation. */
+function LessonBody({ lesson }: { lesson: HardwareLesson }) {
   return (
-    <article
-      id={`hw-${lesson.id}`}
-      data-testid={`hw-lesson-${lesson.id}`}
-      className="grid scroll-mt-24 gap-4 border border-[var(--bench-line)] p-3 sm:grid-cols-[minmax(0,1fr)_200px] md:p-4"
-    >
+    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_200px]">
       <div className="min-w-0">
-        <h4 className="m-0 font-mono text-[14px] text-[var(--ink)]">{lesson.title}</h4>
-        <p className="m-0 mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--signal)]">{lesson.gesture}</p>
+        <p className="m-0 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--signal)]">{lesson.gesture}</p>
         {lesson.copy.map((c) => (
           <p key={c} className="m-0 mt-3 font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
             {c}
@@ -153,7 +164,7 @@ function LessonCard({ lesson }: { lesson: HardwareLesson }) {
           <Sp1HardwareIllustration timeline={lesson.timeline} label={`${lesson.title}: ${lesson.gesture}`} />
         </div>
       )}
-    </article>
+    </div>
   );
 }
 
@@ -171,17 +182,50 @@ function EffectCards() {
   );
 }
 
+const LESSON_IDS = HARDWARE_LESSONS.map((l) => l.id);
+
 export function HardwareGuide() {
+  const [open, setOpen] = useState<OpenLessons>(collapseAllLessons);
+
+  /* An anchor aimed at one lesson (e.g. #hw-mute) opens just that lesson; a
+     section anchor (#sec-mixing) opens nothing. */
+  useEffect(() => {
+    const openFromHash = () => {
+      const id = lessonIdFromHash(window.location.hash, "hw-");
+      if (id) setOpen((cur) => (cur.has(id) ? cur : new Set(cur).add(id)));
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, []);
+
+  const allOpen = open.size === LESSON_IDS.length;
+
   return (
     <section className="mt-16 w-full" aria-labelledby="guide">
       <SectionTitle id="guide" kicker="hardware guide" title="Play STEM TAPE on your SP-1" />
       <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
-        Every gesture below is taken from the firmware itself. Coral outlines show which controls your hands use; the
-        amber lights show what the SP-1’s own lights do. Animations run at real speed unless marked.
+        Every gesture below is taken from the firmware itself. Open a lesson to read it and watch its animation. Coral
+        outlines show which controls your hands use; the amber lights show what the SP-1’s own lights do. Animations
+        run at real speed unless marked.
       </p>
+      <div className="mt-4 flex items-center justify-between gap-3">
+        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
+          {HARDWARE_LESSONS.length} lessons
+        </p>
+        <button
+          type="button"
+          className="st-toggle shrink-0 whitespace-nowrap"
+          data-on={allOpen}
+          data-testid="hw-expand-all"
+          onClick={() => setOpen(() => (allOpen ? collapseAllLessons() : openAllLessons(LESSON_IDS)))}
+        >
+          {allOpen ? "collapse all" : "expand all"}
+        </button>
+      </div>
       <nav
         aria-label="Guide sections"
-        className="sticky top-0 z-10 -mx-4 mt-5 flex gap-1 overflow-x-auto border-y border-[var(--bench-line)] bg-[var(--bench)] px-4 py-2 md:mx-0"
+        className="sticky top-0 z-10 -mx-4 mt-3 flex gap-1 overflow-x-auto border-y border-[var(--bench-line)] bg-[var(--bench)] px-4 py-2 md:mx-0"
       >
         {HW_SECTIONS.map((s) => (
           <a key={s.id} href={`#sec-${s.id}`} className="st-tab shrink-0 whitespace-nowrap">
@@ -199,9 +243,19 @@ export function HardwareGuide() {
               <EffectCards />
             </div>
           )}
-          <div className="grid gap-3">
+          <div className="grid gap-2">
             {lessonsFor(s.id).map((l) => (
-              <LessonCard key={l.id} lesson={l} />
+              <LessonDrawer
+                key={l.id}
+                testId={`hw-lesson-${l.id}`}
+                anchorId={`hw-${l.id}`}
+                title={l.title}
+                meta={l.gesture}
+                open={open.has(l.id)}
+                onToggle={() => setOpen((cur) => toggleLesson(cur, l.id))}
+              >
+                <LessonBody lesson={l} />
+              </LessonDrawer>
             ))}
           </div>
           {s.id === "songs" && (

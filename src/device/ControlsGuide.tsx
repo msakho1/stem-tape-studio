@@ -1,4 +1,5 @@
 import { Fragment, useState } from "react";
+import { LessonDrawer } from "@/components/LessonDrawer";
 import { Sp1GuideIllustration, type MiniMotion } from "@/device/Sp1GuideIllustration";
 import { MidiDrawer } from "@/device/MidiDrawer";
 import {
@@ -16,43 +17,6 @@ import {
  */
 export type { MiniMotion, Lesson };
 export { LESSONS };
-
-function Drawer({
-  id,
-  title,
-  meta,
-  open,
-  onToggle,
-  children,
-}: {
-  id: string;
-  title: string;
-  meta: string;
-  open: boolean;
-  onToggle: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="border border-[var(--bench-line)]">
-      <button
-        type="button"
-        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-3 py-2 text-left"
-        aria-expanded={open}
-        data-testid={id}
-        onClick={onToggle}
-      >
-        <span className="min-w-0 font-mono text-[12px] text-[var(--ink)]">{title}</span>
-        <span aria-hidden className="shrink-0 font-mono text-[10px] text-[var(--ink-faint)]">
-          {open ? "⌃" : "⌄"}
-        </span>
-        <span className="col-span-2 min-w-0 break-words font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--ink-faint)] sm:col-span-1 sm:col-start-1">
-          {meta}
-        </span>
-      </button>
-      {open && <div className="border-t border-[var(--bench-line)] px-3 py-3">{children}</div>}
-    </div>
-  );
-}
 
 /**
  * The control reference on the tape page: twenty animated lessons, four FX
@@ -98,9 +62,9 @@ export function ControlsGuide({
         <>
           <div className="mt-3 grid gap-1" data-testid="guide-lessons">
             {LESSONS.map((l) => (
-              <Drawer
+              <LessonDrawer
                 key={l.id}
-                id={`lesson-${l.id}`}
+                testId={`lesson-${l.id}`}
                 title={l.title}
                 meta={l.gesture}
                 open={open === l.id}
@@ -110,16 +74,16 @@ export function ControlsGuide({
                   <p className="font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">{l.body}</p>
                   <Sp1GuideIllustration highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
                 </div>
-              </Drawer>
+              </LessonDrawer>
             ))}
           </div>
 
           <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--ink-faint)]">fx banks</p>
           <div className="mt-2 grid gap-1" data-testid="guide-fx">
             {FX_BANK_CARDS.map((b) => (
-              <Drawer
+              <LessonDrawer
                 key={b.bankId}
-                id={`fx-bank-${b.bankId}`}
+                testId={`fx-bank-${b.bankId}`}
                 title={b.label}
                 meta={`Track ${b.button} · 3 algorithms`}
                 open={open === `fx:${b.bankId}`}
@@ -137,7 +101,7 @@ export function ControlsGuide({
                   Hold Track {b.button} for momentary · FUNCTION + Track {b.button} to latch · VOL −/+ cycles the
                   algorithm.
                 </p>
-              </Drawer>
+              </LessonDrawer>
             ))}
           </div>
 
