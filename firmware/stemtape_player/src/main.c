@@ -7553,6 +7553,17 @@ static void xfer_service(void)
 	static uint8_t  m;
 	static int64_t  last;
 
+	/* st78: OUTSIDE TRANSFER MODE NO LIBRARY UPLOAD IS OPEN. 'X' and the
+	 * idle timeout close one on their way out (and reload if the library
+	 * changed, while the audio thread is still quiesced). This is for the
+	 * one exit that cannot -- the quiesce gate's own escape below, which
+	 * leaves because the threads never acknowledged and so must stage
+	 * nothing -- and for any exit added later that forgets to. Nothing a
+	 * dropped upload wrote is referenced by any catalog. */
+	if (!g_xfer_mode && (g_lib_up.open || g_lib_verify.song_id != 0u)) {
+		lib_xfer_exit(false);
+	}
+
 	if (!g_xfer_mode) {
 		uint8_t b;
 		while (ring_buf_get(&g_cdc_rx, &b, 1) == 1) {
@@ -7624,10 +7635,6 @@ static void xfer_service(void)
 		 */
 		if (k_uptime_get() - last > 1000) {
 			g_slot_switch_req = 1;
-			/* st78: an open library upload is forgotten. No reload:
-			 * the threads never acknowledged, so nothing may be
-			 * staged under them. */
-			lib_xfer_exit(false);
 			g_xfer_mode = 0;
 		}
 		return;

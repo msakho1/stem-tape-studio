@@ -4974,6 +4974,19 @@ jobs:
           # the source outright.
           check st_led_mvp_decide
           check st_led_batt_classify
+          # st78: the song library, and its one metadata write adapter. The
+          # persistence gate allows lib_meta_write() BY NAME, so the name
+          # must be the symbol that exists (hence its noinline, noclone);
+          # and the mount, the record read, the two write bounds, the 'L'
+          # verb's handler and the rack reset a song change relies on must
+          # be the linked code, not something the linker dropped.
+          check lib_meta_write
+          check st_lib_mount
+          check st_lib_get_song
+          check st_lib_meta_write_allowed
+          check st_lib_upload_allows
+          check st_lib_proto_handle
+          check st_fx_reset
 
           # REQUIRED-ABSENT: any of these appearing in the final ELF (any nm
           # symbol type -- function OR data/bss) means recording, overdub,

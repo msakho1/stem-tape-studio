@@ -2358,14 +2358,18 @@ def main() -> int:
             re.search(r"if \(g_lib\.mode != ST_LIB_MODE_LEGACY\) \{\s*"
                       r"reply\[4u \+ ST11_CAPS_OFF_FORMAT_MINOR\] = "
                       r"\(uint8_t\)ST_LIBP_FORMAT_MINOR_LIBRARY;", caps),
-        "the 'L' verb checks the request CRC before anything acts on it, and every "
-        "way out of transfer mode forgets an open upload before the mode is cleared":
+        "the 'L' verb checks the request CRC before anything acts on it; 'X' and the "
+        "idle timeout close an open upload and reload before the mode is cleared, "
+        "and outside transfer mode none can be open -- which covers the quiesce "
+        "gate's own escape, left exactly as the quiesce self-test pins it":
             xlib.find("st_libp_request_crc(head[0], req, len)") >= 0 and
             xlib.find("st_libp_request_crc(head[0], req, len)") <
             xlib.find("st_lib_proto_handle(&p,") and
-            len(re.findall(r"lib_xfer_exit\((?:true|false)\);[^\n]*\n\s*g_xfer_mode = 0;",
-                           xsvc)) == 3 and
-            len(re.findall(r"\bg_xfer_mode = 0;", xsvc)) == 3,
+            len(re.findall(r"lib_xfer_exit\(true\);[^\n]*\n\s*g_xfer_mode = 0;", xsvc)) == 2 and
+            len(re.findall(r"\bg_xfer_mode = 0;", xsvc)) == 3 and
+            re.search(r"if \(!g_xfer_mode && \(g_lib_up\.open \|\| g_lib_verify\.song_id != 0u\)\) \{\s*"
+                      r"lib_xfer_exit\(false\);", xsvc) and
+            0 <= xsvc.find("lib_xfer_exit(false);") < xsvc.find("ring_buf_get(&g_cdc_rx, &b, 1)"),
     }
     if all(N.values()):
         report.append("- present: " + "; ".join(N.keys()))
