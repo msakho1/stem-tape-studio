@@ -216,6 +216,29 @@ Play a stem song. Note `STSSC` before and after if a console is attached.
 
 Report `STSSC` `nz=`, `cap=`, `miss=`, `rj=` if available.
 
-## 12. Build identity
+## 12. Build identity and resources
 
-_Filled in after CI (see the commit that follows this one)._
+| | |
+|---|---|
+| Build tag | `st77` (boot banner `STEMTAPE BUILD st77`) |
+| Commit | `1e5e600d5ea2c8bf5474186661659ee508632f34` (firmware change: `651d5c0`) |
+| Binary | 142,364 B (st76: 137,180; +5,184) |
+| SHA-256 | `3998af7d6c7bcc15b01c8b4a732a6b406d06c305993719b8f69df15e2d2a0f1f` |
+| RAM | 224,990 B used, **37,154 B free** — 4,386 B above the 32,768 B floor (st76: 37,410 free; st77 costs 256 B) |
+| Stack frames | `stem_audio_block` 396 B (st76: 380), `stem_render_run` 252 B (st76: 228), `st_fx_process_block` 100 B |
+| ADC | 10 `ladder_read()` call sites, as st71–st76 |
+| CI | run 47585740178 — four jobs green; 87 steps in the firmware job |
+| Mutations | 300 across 15 suites, all red: stem scratch 39 (new), scratch 55, LED 38, FX composition 36, FX rack 29, transport 25, loop resize 12, song end 12, reverse resync 11, resampler cursor 11, resample lock 8, volume route 7, loop pitch 6, reverse composition 6, reverse start 5 |
+
+The audio thread's CPU time with a stem under the hand is not in this table:
+it has not been measured.
+
+## 13. Recoverable checkpoints
+
+| Build | Commit | |
+|---|---|---|
+| st71 | `d034401` | hardware-validated baseline, 50/50 |
+| st73 | `7db38e3` | the scratch and scrub reference |
+| st74 | `f950cd4` | hardware-validated non-scratch checkpoint, 37/47 |
+| st76 | `c63e299` | **hardware-validated, accepted, 22/22** — master scratch and scrub |
+| st77 | `1e5e600` | this build; not yet on hardware |
