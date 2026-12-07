@@ -5,6 +5,12 @@ export const SP1 = {
   currency: "usd",
   taxBehavior: "inclusive",
   countries: ["US"],
+  priceId: "price_1UjuBvBiGQjNxzb7Zm8Qx6WG",
+} as const;
+
+export const SP1_PARCEL = {
+  length: "4", width: "4", height: "3", distance_unit: "in",
+  weight: "0.18", mass_unit: "lb",
 } as const;
 
 export function acceptsDestination(country: string): boolean {

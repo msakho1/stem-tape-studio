@@ -1,0 +1,148 @@
+import { SP1, SP1_PARCEL, SHIPPING_ORIGIN } from "@/commerce/catalog";
+import { shipmentSchema, validateShipment, rateCents } from "@/commerce/shipping";
+import type { Delivery } from "@/commerce/shipping";
+import { SUPPORT_PRODUCT, SUPPORT_TIERS, supportAmountSchema } from "@/commerce/support";
+
+const STRIPE_VERSION = "2026-11-18.endive";
+
+function stripeKey(): string {
+  const key = process.env["STRIPE_SECRET_KEY"];
+  if (!key) throw new Error("Stripe checkout is not configured.");
+  return key;
+}
+
+async function stripe(path: string, body?: URLSearchParams, idempotency?: string): Promise<any> {
+  const response = await fetch(`https://api.stripe.com/v1/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${stripeKey()}`, "Stripe-Version": STRIPE_VERSION,
+      ...(body ? {"Content-Type":"application/x-www-form-urlencoded"} : {}),
+      ...(idempotency ? {"Idempotency-Key":idempotency} : {}),
+    },
+    ...(body ? {body} : {}),
+  });
+  const result = await response.json() as any;
+  if (!response.ok) {
+    console.error("Stripe checkout request failed", response.status, result.error?.code ?? "unknown");
+    throw new Error(result.error?.message ?? "Stripe could not prepare checkout. Please try again.");
+  }
+  return result;
+}
+
+async function shippo(path: string, body?: unknown): Promise<unknown> {
+  const appKey = process.env["LOVABLE_API_KEY"];
+  const connectionKey = process.env["UDC_SHIPPO_API_KEY"];
+  if (!appKey || !connectionKey) throw new Error("Shipping is not configured.");
+  const response = await fetch(`https://connector-gateway.lovable.dev/udc_shippo/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {Authorization:`Bearer ${appKey}`, "X-Connection-Api-Key":connectionKey, "Content-Type":"application/json"},
+    ...(body ? {body:JSON.stringify(body)} : {}),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    // Shippo errors can contain customer addresses. Never log the response body.
+    console.error("Shippo request failed", response.status);
+    throw new Error(`Shipping service could not calculate a rate (${response.status}). Check the address and try again.`);
+  }
+  return JSON.parse(text);
+}
+
+export async function checkoutConfig() {
+  const publishableKey = process.env["STRIPE_PUBLISHABLE_KEY"] ?? "";
+  if (!/^pk_(live|test)_/.test(publishableKey)) throw new Error("Stripe payment entry is not configured.");
+  const live = stripeKey().includes("_live_");
+  if (publishableKey.includes("_live_") !== live) throw new Error("Stripe payment key modes do not match.");
+  const [price, tax, account] = await Promise.all([stripe(`prices/${SP1.priceId}`), stripe("tax/settings"), stripe("account")]);
+  if (!price.active || price.unit_amount !== SP1.amount || price.currency !== SP1.currency || price.tax_behavior !== SP1.taxBehavior || price.livemode !== live) throw new Error("The SP-1 price needs review before checkout.");
+  if (tax.status !== "active") throw new Error("Stripe Tax setup is incomplete.");
+  if (!account.charges_enabled) throw new Error("Stripe is not yet ready to accept payments.");
+  return {publishableKey, live};
+}
+
+export async function quoteShipping(delivery: Delivery) {
+  const shipment = shipmentSchema.parse(await shippo("shipments/", {
+    address_from: SHIPPING_ORIGIN, address_to: delivery, parcels:[SP1_PARCEL], async:false,
+    metadata:"stem-tape-sp1",
+  }));
+  validateShipment(shipment, Date.now(), stripeKey().includes("_live_"));
+  const rates = shipment.rates.filter(r => r.currency === "USD" && !(stripeKey().includes("_live_") && r.test)).map(r => ({
+    id:r.object_id, amount:rateCents(r.amount,r.currency), provider:r.provider,
+    service:r.servicelevel.name, days:r.estimated_days ?? null,
+  })).sort((a,b) => a.amount-b.amount);
+  if (!rates.length) throw new Error("No shipping options are available for this address. Check the address or try again later.");
+  return {shipmentId:shipment.object_id, rates};
+}
+
+export async function startCheckout(input: {shipmentId:string; rateId:string; email:string; requestId:string; origin:string}) {
+  const config = await checkoutConfig();
+  const shipment = shipmentSchema.parse(await shippo(`shipments/${input.shipmentId}/`));
+  validateShipment(shipment, Date.now(), config.live);
+  const rate = shipment.rates.find(r => r.object_id === input.rateId);
+  if (!rate || (config.live && rate.test)) throw new Error("Shipping option is no longer available.");
+  const shippingAmount = rateCents(rate.amount,rate.currency);
+  const address = shipment.address_to;
+  const body = new URLSearchParams({
+    mode:"payment", ui_mode:"elements", customer_email:input.email,
+    "line_items[0][price]":SP1.priceId, "line_items[0][quantity]":"1",
+    "automatic_tax[enabled]":"true", "permissions[update_shipping_details]":"server_only",
+    "shipping_address_collection[allowed_countries][0]":"US",
+    "shipping_options[0][shipping_rate_data][type]":"fixed_amount",
+    "shipping_options[0][shipping_rate_data][fixed_amount][amount]":String(shippingAmount),
+    "shipping_options[0][shipping_rate_data][fixed_amount][currency]":"usd",
+    "shipping_options[0][shipping_rate_data][display_name]":`${rate.provider} — ${rate.servicelevel.name}`,
+    "shipping_options[0][shipping_rate_data][tax_behavior]":"inclusive",
+    "metadata[project]":"stem-tape", "metadata[shippo_shipment_id]":shipment.object_id,
+    "metadata[shippo_rate_id]":rate.object_id,
+    "payment_intent_data[metadata][shippo_shipment_id]":shipment.object_id,
+    "payment_intent_data[metadata][shippo_rate_id]":rate.object_id,
+    return_url:`${input.origin}/checkout/complete?session_id={CHECKOUT_SESSION_ID}`,
+  });
+  const session = await stripe("checkout/sessions", body, `sp1-${input.requestId}`);
+  // Shippo's verified destination is authoritative; the browser cannot replace it inside Stripe.
+  await stripe(`checkout/sessions/${session.id}`, new URLSearchParams({
+    "collected_information[shipping_details][name]":address.name,
+    "collected_information[shipping_details][address][line1]":address.street1,
+    "collected_information[shipping_details][address][line2]":address.street2 ?? "",
+    "collected_information[shipping_details][address][city]":address.city,
+    "collected_information[shipping_details][address][state]":address.state,
+    "collected_information[shipping_details][address][postal_code]":address.zip,
+    "collected_information[shipping_details][address][country]":"US",
+  }));
+  if (!session.client_secret) throw new Error("Stripe did not return a payment form.");
+  return {clientSecret:session.client_secret as string, publishableKey:config.publishableKey, sessionId:session.id as string, total:SP1.amount+shippingAmount, live:config.live};
+}
+
+export async function paymentStatus(sessionId: string) {
+  const session = await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
+  if (session.metadata?.project !== "stem-tape" || session.line_items?.data?.[0]?.price?.id !== SP1.priceId) throw new Error("This checkout does not belong to Stem Tape.");
+  // Deliberately return no customer information from this public guest endpoint.
+  return {paid:session.payment_status === "paid", status:session.status as string, total:session.amount_total as number, currency:session.currency as string};
+}
+
+export async function startSupport(input:{amount:number;email:string;requestId:string;origin:string}) {
+  const amount=supportAmountSchema.parse(input.amount);
+  const publishableKey=process.env["STRIPE_PUBLISHABLE_KEY"] ?? "";
+  const live=stripeKey().includes("_live_");
+  if (!/^pk_(live|test)_/.test(publishableKey) || publishableKey.includes("_live_")!==live) throw new Error("Stripe payment entry is not configured.");
+  let price: string | undefined=SUPPORT_TIERS.find(t=>t.amount===amount)?.price;
+  if (!price) {
+    // Stored reusable Price, not inline price_data; Stripe remains the catalog owner.
+    const created=await stripe("prices",new URLSearchParams({product:SUPPORT_PRODUCT,currency:"usd",unit_amount:String(amount),nickname:`Custom project support — $${(amount/100).toFixed(2)}`}),`stem-tape-support-price-${amount}`);
+    price=created.id;
+  }
+  if (!price) throw new Error("Support price could not be prepared.");
+  const session=await stripe("checkout/sessions",new URLSearchParams({
+    mode:"payment",ui_mode:"elements",customer_email:input.email,
+    "line_items[0][price]":price,"line_items[0][quantity]":"1",
+    "metadata[project]":"stem-tape-support",
+    return_url:`${input.origin}/support/complete?session_id={CHECKOUT_SESSION_ID}`,
+  }),`support-${input.requestId}`);
+  if (!session.client_secret) throw new Error("Stripe did not return a payment form.");
+  return {clientSecret:session.client_secret as string,publishableKey,sessionId:session.id as string,total:amount,live};
+}
+
+export async function supportPaymentStatus(sessionId:string) {
+  const session=await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
+  if (session.metadata?.project!=="stem-tape-support" || session.line_items?.data?.[0]?.price?.product!==SUPPORT_PRODUCT) throw new Error("This support checkout does not belong to Stem Tape.");
+  return {paid:session.payment_status==="paid",status:session.status as string,total:session.amount_total as number,currency:session.currency as string};
+}

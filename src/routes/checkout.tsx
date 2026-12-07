@@ -3,9 +3,16 @@ import { LockKeyhole, ArrowLeft, Truck } from "lucide-react";
 import hero from "@/assets/sp1-hero-grey.png.asset.json";
 import logo from "@/assets/stemtape-logo.png.asset.json";
 import { SP1 } from "@/commerce/catalog";
+import { useState } from "react";
+import { checkoutConfigQuery } from "@/commerce/queries";
+import { CheckoutFlow } from "@/commerce/CheckoutFlow";
 
 export const Route = createFileRoute("/checkout")({
+  loader: ({ context }) => context.queryClient.ensureQueryData(checkoutConfigQuery()),
   component: CheckoutPage,
+  pendingComponent: () => <p className="p-8 font-mono">Preparing SP-1 checkout…</p>,
+  errorComponent: () => <div className="p-8 font-mono">Checkout is unavailable. <Link to="/shop" className="underline">Return to SP-1</Link></div>,
+  notFoundComponent: () => <p className="p-8 font-mono">Checkout not found.</p>,
   head: () => ({
     meta: [
       { title: "SP-1 Checkout — STEM TAPE" },
@@ -19,9 +26,8 @@ export const Route = createFileRoute("/checkout")({
   }),
 });
 
-const inputClass = "mt-2 w-full border border-[var(--bench-line)] bg-[var(--bench)] px-3 py-3 font-mono text-xs text-[var(--ink)] focus:border-[var(--ink)] focus:outline-none";
-
 function CheckoutPage() {
+  const [shipping, setShipping] = useState<number | null>(null);
   return (
     <div className="min-h-screen text-[var(--ink)]">
       <header className="border-b border-[var(--bench-line)] px-4 py-4 md:px-8">
@@ -40,28 +46,7 @@ function CheckoutPage() {
           <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">SP-1 / checkout</span>
         </div>
         <div className="grid gap-8 md:grid-cols-[minmax(0,1fr)_340px] md:gap-12">
-          <section aria-label="Checkout details" className="min-w-0">
-            <div className="flex flex-wrap gap-x-6 gap-y-2 font-mono text-[10px] uppercase tracking-[0.18em]">
-              <span>01 / Delivery</span><span className="text-[var(--ink-faint)]">02 / Shipping</span><span className="text-[var(--ink-faint)]">03 / Payment</span>
-            </div>
-            <h2 className="mt-8 font-mono text-sm uppercase tracking-[0.12em]">Where should we send it?</h2>
-            <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">Shipping within the United States. Your shipping options will be calculated by Shippo.</p>
-            <form className="mt-6 grid gap-4" onSubmit={(event) => event.preventDefault()}>
-              <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Email<input type="email" autoComplete="email" name="email" required className={inputClass} /></label>
-              <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Full name<input autoComplete="shipping name" name="name" required className={inputClass} /></label>
-              <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Street address<input autoComplete="shipping address-line1" name="street1" required className={inputClass} /></label>
-              <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Apartment, suite, etc. (optional)<input autoComplete="shipping address-line2" name="street2" className={inputClass} /></label>
-              <div className="grid grid-cols-[minmax(0,1fr)_80px_100px] gap-3">
-                <label className="min-w-0 font-mono text-[10px] uppercase tracking-[0.12em]">City<input autoComplete="shipping address-level2" name="city" required className={inputClass} /></label>
-                <label className="font-mono text-[10px] uppercase tracking-[0.12em]">State<input autoComplete="shipping address-level1" name="state" maxLength={2} required className={inputClass} /></label>
-                <label className="font-mono text-[10px] uppercase tracking-[0.12em]">ZIP code<input autoComplete="shipping postal-code" name="zip" required className={inputClass} /></label>
-              </div>
-              <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Country<select name="country" autoComplete="shipping country" className={inputClass}><option value="US">United States</option></select></label>
-              <p role="status" className="border border-[var(--bench-line)] bg-[var(--bench-raised)] px-4 py-3 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">Shipping setup is being completed. Checkout is not accepting payments yet.</p>
-              <button type="submit" disabled className="bg-[var(--ink)] px-4 py-4 font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--bench)] disabled:opacity-40">Calculate shipping</button>
-              <p className="font-mono text-[9px] leading-relaxed text-[var(--ink-faint)]">No payment or address is submitted while checkout is being configured.</p>
-            </form>
-          </section>
+          <CheckoutFlow onShipping={setShipping} />
           <aside aria-label="Order summary" className="h-fit border border-[var(--bench-line)] bg-[var(--bench-raised)] p-5 md:sticky md:top-8">
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--ink-dim)]">Your instrument</p>
             <img src={hero.url} alt="Teenage Engineering SP-1 with Stem Tape" width={560} height={560} fetchPriority="high" className="my-4 aspect-square w-full object-contain" />
@@ -70,7 +55,8 @@ function CheckoutPage() {
             <dl className="mt-6 grid gap-3 border-t border-[var(--bench-line)] pt-4 font-mono text-[11px]">
               <div className="flex justify-between gap-4"><dt>SP-1 × 1</dt><dd>$175.00 USD</dd></div>
               <div className="flex justify-between gap-4 text-[var(--ink-dim)]"><dt>Sales tax</dt><dd>Included</dd></div>
-              <div className="flex justify-between gap-4 text-[var(--ink-dim)]"><dt>Shipping</dt><dd>Calculated next</dd></div>
+              <div className="flex justify-between gap-4 text-[var(--ink-dim)]"><dt>Shipping</dt><dd>{shipping === null ? "Calculated next" : `$${(shipping/100).toFixed(2)}`}</dd></div>
+              {shipping !== null && <div className="flex justify-between gap-4 border-t border-[var(--bench-line)] pt-3"><dt>Total</dt><dd>${((SP1.amount+shipping)/100).toFixed(2)} USD</dd></div>}
             </dl>
             <p className="mt-6 flex items-center gap-2 border-t border-[var(--bench-line)] pt-4 font-mono text-[10px] text-[var(--ink-dim)]"><Truck size={14} /> Ships from New York, NY</p>
           </aside>

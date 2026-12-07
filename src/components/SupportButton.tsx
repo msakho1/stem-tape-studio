@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { SUPPORT_TIERS } from "@/commerce/support";
 
 /** Cupped hand receiving a floating coin. */
 function SupportMark() {
@@ -12,16 +14,7 @@ function SupportMark() {
   );
 }
 
-const TIERS = [
-  { label: "$3", note: "a coffee for the reverse engineering" },
-  { label: "$10", note: "keeps the tape rolling" },
-  { label: "$25", note: "funds the next firmware experiment" },
-];
-
-/**
- * Support affordance. Payment is intentionally not wired yet — the panel
- * states that plainly rather than pretending to charge anyone.
- */
+/** Support choices lead to on-site Stripe payment entry. */
 export function SupportButton() {
   const [open, setOpen] = useState(false);
 
@@ -48,20 +41,22 @@ export function SupportButton() {
             Independent R&amp;D, no label, no sponsor. Contributions go straight into build time.
           </p>
           <div className="mt-3 grid gap-1">
-            {TIERS.map((t) => (
-              <button
+            {SUPPORT_TIERS.map((t) => (
+              <Link
                 key={t.label}
-                type="button"
+                to="/support"
+                search={{amount:String(t.amount/100)}}
                 className="flex items-baseline justify-between gap-2 border border-[var(--bench-line)] px-2 py-1 text-left"
                 onClick={() => setOpen(false)}
               >
                 <span className="font-mono text-[12px] text-[var(--ink)]">{t.label}</span>
                 <span className="font-mono text-[9px] text-[var(--ink-faint)]">{t.note}</span>
-              </button>
+              </Link>
             ))}
+            <Link to="/support" search={{amount:""}} onClick={()=>setOpen(false)} className="border border-[var(--bench-line)] px-2 py-2 font-mono text-[10px]">custom amount</Link>
           </div>
           <p className="mt-2 font-mono text-[9px] text-[var(--ink-faint)]">
-            checkout is not connected yet — this panel is the placeholder.
+            Secure on-site payment through Stripe. Voluntary project support, not a charitable donation.
           </p>
         </div>
       )}

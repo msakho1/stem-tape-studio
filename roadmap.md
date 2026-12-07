@@ -2,12 +2,14 @@
 
 ## Existing-account Stripe checkout
 - [x] Connect the owner’s existing STEM TAPE Stripe account securely; no active one-time prices found
-- [ ] Create the SP-1 product and fixed price — confirmed $175 USD, tax inclusive
-- [ ] Build custom on-site checkout and connect the shop purchase action
-- [ ] Connect Shippo and calculate destination-specific shipping — origin confirmed (New York); Shippo connected; 4 × 4 × 3 inches confirmed; weight verification pending
-- [ ] Enable embedded Stripe payment entry — US only; Shippo connection/origin/package and publishable key pending
-- [ ] Verify checkout UI and test payment flow without charging real money
-- [ ] Wire project contributions — amount/model still pending
+- [x] Create the SP-1 product and fixed price — $175 USD, tax inclusive (live Stripe catalog)
+- [x] Build custom on-site checkout and connect the shop purchase action
+- [x] Connect Shippo and calculate destination-specific shipping — verified real rates; 4 × 4 × 3 inches and 0.18 lb
+- [x] Enable on-site Stripe payment entry — live account and publishable key verified; no real charge submitted
+- [x] Verify desktop/mobile delivery → real rates → on-site payment entry, with no horizontal overflow
+- [ ] Complete a test payment — requires test credentials/product; connected credentials are live, so no real payment submitted
+- [x] Wire project contributions — $6 / $10 / $25 and custom amount; real $6 and $12.34 on-site payment forms verified without submitting payment
+- [ ] Configure Stripe Tax registrations — blocked: owner is not registered yet; no registrations added
 
 ## Direct prepared-song upload
 - [x] Keep newly prepared audio out of the visible library until confirmed device completion

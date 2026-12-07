@@ -15,6 +15,9 @@ import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as DeviceRouteImport } from './routes/device'
 import { Route as FirmwareRouteImport } from './routes/firmware'
 import { Route as ShopRouteImport } from './routes/shop'
+import { Route as SupportRouteImport } from './routes/support'
+import { Route as CheckoutCompleteRouteImport } from './routes/checkout_.complete'
+import { Route as SupportCompleteRouteImport } from './routes/support_.complete'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -46,6 +49,21 @@ const ShopRoute = ShopRouteImport.update({
   path: '/shop',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SupportRoute = SupportRouteImport.update({
+  id: '/support',
+  path: '/support',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CheckoutCompleteRoute = CheckoutCompleteRouteImport.update({
+  id: '/checkout_/complete',
+  path: '/checkout/complete',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SupportCompleteRoute = SupportCompleteRouteImport.update({
+  id: '/support_/complete',
+  path: '/support/complete',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -54,6 +72,9 @@ export interface FileRoutesByFullPath {
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
   '/shop': typeof ShopRoute
+  '/support': typeof SupportRoute
+  '/checkout/complete': typeof CheckoutCompleteRoute
+  '/support/complete': typeof SupportCompleteRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -62,6 +83,9 @@ export interface FileRoutesByTo {
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
   '/shop': typeof ShopRoute
+  '/support': typeof SupportRoute
+  '/checkout/complete': typeof CheckoutCompleteRoute
+  '/support/complete': typeof SupportCompleteRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -71,12 +95,33 @@ export interface FileRoutesById {
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
   '/shop': typeof ShopRoute
+  '/support': typeof SupportRoute
+  '/checkout_/complete': typeof CheckoutCompleteRoute
+  '/support_/complete': typeof SupportCompleteRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/about' | '/checkout' | '/device' | '/firmware' | '/shop'
+  fullPaths:
+    | '/'
+    | '/about'
+    | '/checkout'
+    | '/device'
+    | '/firmware'
+    | '/shop'
+    | '/support'
+    | '/checkout/complete'
+    | '/support/complete'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/about' | '/checkout' | '/device' | '/firmware' | '/shop'
+  to:
+    | '/'
+    | '/about'
+    | '/checkout'
+    | '/device'
+    | '/firmware'
+    | '/shop'
+    | '/support'
+    | '/checkout/complete'
+    | '/support/complete'
   id:
     | '__root__'
     | '/'
@@ -85,6 +130,9 @@ export interface FileRouteTypes {
     | '/device'
     | '/firmware'
     | '/shop'
+    | '/support'
+    | '/checkout_/complete'
+    | '/support_/complete'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -94,6 +142,9 @@ export interface RootRouteChildren {
   DeviceRoute: typeof DeviceRoute
   FirmwareRoute: typeof FirmwareRoute
   ShopRoute: typeof ShopRoute
+  SupportRoute: typeof SupportRoute
+  CheckoutCompleteRoute: typeof CheckoutCompleteRoute
+  SupportCompleteRoute: typeof SupportCompleteRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -140,6 +191,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShopRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/support': {
+      id: '/support'
+      path: '/support'
+      fullPath: '/support'
+      preLoaderRoute: typeof SupportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/checkout_/complete': {
+      id: '/checkout_/complete'
+      path: '/checkout/complete'
+      fullPath: '/checkout/complete'
+      preLoaderRoute: typeof CheckoutCompleteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/support_/complete': {
+      id: '/support_/complete'
+      path: '/support/complete'
+      fullPath: '/support/complete'
+      preLoaderRoute: typeof SupportCompleteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -150,6 +222,9 @@ const rootRouteChildren: RootRouteChildren = {
   DeviceRoute: DeviceRoute,
   FirmwareRoute: FirmwareRoute,
   ShopRoute: ShopRoute,
+  SupportRoute: SupportRoute,
+  CheckoutCompleteRoute: CheckoutCompleteRoute,
+  SupportCompleteRoute: SupportCompleteRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
