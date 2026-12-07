@@ -10,10 +10,9 @@
  * records. Physical mutation remains gated by the same capability verdict as
  * before; this pass changed presentation and preparation, not the protocol.
  */
-import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { SiteHeader } from "@/components/SiteHeader";
+import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SupportButton } from "@/components/SupportButton";
 import {
   Check,
   ClipboardCopy,
@@ -863,59 +862,7 @@ function DevicePage() {
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-[var(--bench-line)]">
-        <div className="flex items-start justify-between gap-4 px-4 pt-3 md:px-8">
-          <p className="font-mono text-[9px] uppercase leading-relaxed tracking-[0.24em] text-[var(--ink-faint)] md:text-[10px]">
-            not affiliated with
-            <br />
-            teenage engineering
-          </p>
-          <div className="flex shrink-0 items-center gap-4">
-            <nav className="hidden items-center gap-6 lg:flex" aria-label="Site">
-              <Link to="/shop" className="st-tab">
-                buy an sp-1
-              </Link>
-              <Link to="/firmware" className="st-tab">
-                firmware
-              </Link>
-              <Link to="/about" className="st-tab">
-                about
-              </Link>
-              <span className="st-tab" data-on>
-                uploader
-              </span>
-            </nav>
-            <SupportButton />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-8 gap-y-3 px-4 pb-3 pt-2 md:px-8 md:pb-5 md:pt-3">
-          <Link to="/" className="flex items-center gap-3 md:gap-4">
-            <img src={stemTapeLogo.url} alt="Stem Tape logo" width={120} height={120} className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]" />
-            <div>
-              <h1 className="font-mono text-[28px] leading-none tracking-tight text-[var(--ink)]">
-                STEM TAPE UPLOADER
-              </h1>
-              <p className="mt-2 font-mono text-[12px] tracking-[0.08em] text-[var(--ink-dim)]">
-                connect · your library · upload stems
-              </p>
-            </div>
-          </Link>
-          <nav className="flex w-full items-center gap-6 lg:hidden" aria-label="Site">
-            <Link to="/shop" className="st-tab">
-              buy an sp-1
-            </Link>
-            <Link to="/firmware" className="st-tab">
-              firmware
-            </Link>
-            <Link to="/about" className="st-tab">
-              about
-            </Link>
-            <span className="st-tab" data-on>
-              uploader
-            </span>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader active="uploader" wordmark="STEM TAPE UPLOADER" wordmarkTag="h1" />
 
       <main className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] gap-5 px-4 pb-24 pt-6 md:px-8">
         {supported === false && (

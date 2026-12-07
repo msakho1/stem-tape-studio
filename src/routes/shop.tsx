@@ -1,9 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
 import { useState } from "react";
 import hero from "@/assets/sp1-hero-grey.png.asset.json";
 import whiteSide from "@/assets/sp1-white-side.png.asset.json";
-import { SupportButton } from "@/components/SupportButton";
+import { SiteHeader } from "@/components/SiteHeader";
 
 const GALLERY = [
   { url: hero.url, alt: "Teenage Engineering SP-1 with Stem Tape — front view on grey" },
@@ -87,38 +86,7 @@ function ShopPage() {
 
   return (
     <div className="min-h-screen">
-      {/* ---------- site header ---------- */}
-      <header className="border-b border-[var(--bench-line)]">
-        <div className="flex items-start justify-between gap-4 px-4 pt-3 md:px-8">
-          <p className="font-mono text-[9px] uppercase tracking-[0.24em] text-[var(--ink-faint)] md:text-[10px]">
-            unofficial · independent r&amp;d · not affiliated with teenage engineering
-          </p>
-          <SupportButton />
-        </div>
-        <div className="flex flex-wrap items-center gap-x-8 gap-y-3 px-4 pb-3 pt-2 md:px-8 md:pb-4">
-          <Link to="/" className="flex items-center gap-3">
-            <img src={stemTapeLogo.url} alt="Stem Tape logo" width={120} height={120} className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]" />
-            <div>
-              <p className="font-mono text-xl tracking-tight text-[var(--ink)]">Stem Tape</p>
-              <p className="font-mono text-[11px] text-[var(--ink-dim)]">shop · sp-1 interface</p>
-            </div>
-          </Link>
-          <nav className="ml-auto flex items-center gap-6" aria-label="Site">
-            <span className="st-tab" data-on>
-              buy an sp-1
-            </span>
-            <Link to="/device" className="st-tab">
-              uploader
-            </Link>
-            <Link to="/firmware" className="st-tab">
-              firmware
-            </Link>
-            <Link to="/about" className="st-tab">
-              about
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader active="shop" />
 
       {/* breadcrumb */}
       <div className="flex items-center justify-between gap-4 px-4 pb-6 pt-4 md:px-8">
