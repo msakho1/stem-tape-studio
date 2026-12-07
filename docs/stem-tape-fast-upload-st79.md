@@ -262,6 +262,12 @@ was never a release candidate; `db06eac` is the build.
 
 ## 6. Sustained fast-forward and rewind
 
+> **Superseded.** Hardware testing of st79 found the sustained shuttle still
+> defective. The ceiling described in this section could rise again during
+> a hold and therefore wandered; the gate's tolerance was too loose to show
+> it. st80 replaces it — see `docs/stem-tape-shuttle-st80.md`. The text
+> below is kept as the record of what st79 shipped.
+
 ### 6.1 What was compared
 
 `st_scratch.h` and `st_transport.h` are **byte-identical** between st73 (the

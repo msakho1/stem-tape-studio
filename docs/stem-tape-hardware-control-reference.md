@@ -14,19 +14,18 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st79`** (boot banner `STEMTAPE BUILD st79`) |
-| Firmware source commits | `a7c6644` — *st79: fast upload stream, table CRC-32, and a ceiling for the sustained scrub*; `db06eac` (the ceiling's rule corrected) |
-| Built and released at | `db06eac4f891bb24b280e4820a91b2e9f819b883` (CI run 47729934345, four jobs green) |
-| Binary | 161,664 B, SHA-256 `dfc7eb1a63aea9f79d2f3548f1b683a4849e7a3c3c87dc97aa05f9608cc37140` |
-| Previous build | `st78`, `be3390c` — 153,364 B, SHA-256 `2fb66920bd1e990ef9046c0c6e2dcc692816946d54c5a3cb2e162c1183ea82cc` (hardware-tested and accepted) |
+| Build tag | **`st80`** (boot banner `STEMTAPE BUILD st80`) |
+| Firmware source commits | `186e699` — *st80: the sustained shuttle holds one speed*; `8d2fbc4`, `7dd7a40` (two corrections found in review before release) |
+| Built and released at | `7dd7a40c754aeae6993693298c575f3c79c6e8e8` (CI run 47753621570, four jobs green) |
+| Binary | 161,728 B, SHA-256 `1e1d8499cef5be0c85007e8b8caf38cd04e7390df1ae3193c7d42ddd34032539` |
+| Previous build | `st79`, `db06eac` — 161,664 B, SHA-256 `dfc7eb1a63aea9f79d2f3548f1b683a4849e7a3c3c87dc97aa05f9608cc37140` (hardware: sustained shuttle still defective) |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
 Sections 0–2 and 4–13 were verified line by line against the source at st77;
-st78 added §3.2, §14.6, §15.4, §16.1 and rule 3a of §17.
-**st79 changed**: §11 (sustained scrub: the ceiling) and §16.1 (USB transfer:
-the upload stream), and the limitations. **No control, gesture, light or
-timing at the front panel changed in st79.** The st78 hardware result is
-recorded in §3.2, §12, §14.6 and §16.1.
+st78 added §3.2, §14.6, §15.4, §16.1 and rule 3a of §17; st79 changed §16.1
+(the upload stream).
+**st80 changed**: §11 only (the sustained shuttle). **No control, gesture,
+light or timing at the front panel changed in st80.**
 
 Where the historical documentation, or a source comment, disagrees with the
 code, **the code is described** and the disagreement is listed in §19.
@@ -563,7 +562,7 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
 
 ---
 
-## 11. Scrubbing — VALIDATED (st73, st74, st76); CHANGED st79, not yet hardware-tested
+## 11. Scrubbing (sustained shuttle) — VALIDATED (st73, st74, st76); DEFECTIVE on hardware st77–st79; CHANGED st80, not yet hardware-tested
 
 | | |
 |---|---|
@@ -575,26 +574,37 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
 | Release | Same as §10. |
 | Sources | `st_scratch.h` (`ST_SCR_SCRUB_HOLD_MS 750`, `ST_SCR_SUSTAIN_Q16 1.5×`, `ST_SCR_SCRUB_SLEW_Q16`, st79 `st_scr_ceiling()`); `st_led_mvp.c` `layer_scratch()`. |
 
-**Hardware report (st77, st78):** sustained fast-forward and rewind sounded
-warbled and unnatural compared with st73. Not an st78 regression; st73 is the
-accepted reference.
+**Hardware reports.** st77, st78: sustained fast-forward and rewind warbled
+and unnatural compared with st73. **st79: still defective** — "the audible
+transport speed repeatedly fluctuates, accelerating and decelerating
+unpredictably despite constant physical input". st73 is the accepted
+reference.
 
-**st79 — the scrub's ceiling.** The gesture, the 750 ms hold, the 1.5× limit,
-the lights and the release are unchanged. What changed is what happens when
-storage cannot feed 1.5×: instead of the tape being thrown between the limit
-and the storage governor's cap on every refill (the modelled cause of the
-warble), the scrub — once storage has kept refusing for about a quarter of
-a second, which is what tells that pattern from the few short refills any
-scrub meets on arriving — lowers its own target to a speed storage can hold,
-stays there, and creeps back up only on sustained evidence of headroom. When
-storage keeps up, the scrub is sample-for-sample the st73/st78 one (the
-render gate compares the audio). It applies
-to the sustained scrub only — strokes, master scratch, stem scratch, the
-stationary hold and the release never consult it. The device reports what it
-did: `STSCR2 … ceil=<now>,<lowest>,<times lowered> vmin=<slowest>` in 1/256
-(384 = 1.5×). Detail, model results and the hardware check:
-`docs/stem-tape-fast-upload-st79.md` §6 and §9.5. **Not yet hardware-tested;
-whether it sounds right is the ear's verdict.**
+**st80 — the shuttle holds one speed.** The gesture, the 750 ms hold, the
+climb, the 1.5× limit, the lights and the release are unchanged. What
+changed is what the held shuttle does when storage cannot supply 1.5× —
+continuously, or for a moment:
+
+| | |
+|---|---|
+| Storage keeps up | 1.5×, sample for sample st73's shuttle (the render gate compares the audio). |
+| Storage does not | Within one held shuttle the speed asked for **only ever comes down**: to 15/16 of what storage is measured to supply, in one step, about half a second into the first hold; then a sixteenth (or an eighth) more for as long as the tape is still being reached. It then **stays there** for the rest of the hold. It never rises while the rocker is held. |
+| The next hold | Starts at the speed the last one settled on, so it is steady from the start and the same speed every time. It does not creep back up between holds. Remembered across stop/play; forgotten at power-off. |
+| Ends of the song | Being eased into the first or last frame is not treated as a storage shortage and is not learned. |
+| Floor | 0.5× (0.75× for momentary hiccups). |
+| Not affected | Strokes, master scratch, stem scratch, stationary hold, release. |
+
+The speed a device settles at is what that device's storage can hold, which
+may be well under 1.5× and is not known until it is read off the device:
+`STSCR2 … ceil=<now>,<lowest>,<times lowered> vmin= lrn=<next start> sh=<short
+windows> brk=<shuttles ended with FUNCTION still down>` (1/256 units, 384 =
+1.5×). `brk` climbing while the rocker is held steady means the rocker is
+being read as released — a different fault from the one st80 addresses.
+
+st79's ceiling (which could rise again during a hold, and so wandered) is
+removed. Root cause, model results, costs and the hardware check:
+`docs/stem-tape-shuttle-st80.md`. **Not yet hardware-tested; whether it
+sounds right is the ear's verdict.**
 
 ---
 
@@ -919,8 +929,10 @@ is in the named source.
 
 ## 18. Known limitations and edge cases (whole system)
 
-1. **st79 is not hardware-tested** — the upload stream and the scrub's
-   ceiling. Every throughput figure for st79 is modelled, not measured.
+1. **st80's shuttle is not hardware-tested**, and st79's upload stream has
+   no hardware result recorded here yet. Every throughput figure for st79
+   is modelled, not measured. st79's scrub ceiling was tested on hardware
+   and **failed** (§11); st80 replaces it.
    (st77's independent stem scratch and st78's song library and navigation
    were tested on hardware with st78 and accepted.)
 2. The **side-row direction** (S1 at the PLAY end) is not hardware-confirmed.
