@@ -466,81 +466,109 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
 #define ST_SCR_CAP_FREE       UINT32_MAX
 
 /*
- * ---- THE SCRUB'S CEILING (st79) --------------------------------------------
+ * ---- THE SHUTTLE'S CEILING (st80; st79's is replaced) ----------------------
  *
- * WHAT WAS WRONG. The governor is right about each block and wrong about a
- * sustained run. A scrub that storage cannot quite feed at ST_SCR_SUSTAIN_Q16
- * was thrown down to the cap by the fast slew, climbed back at the gentle one,
- * reached the same edge and was thrown down again -- every batch. In the
- * gates' storage model, with the streamer given 3500 us a block instead of
- * the 3700 that 1.5x needs, the tape ran
+ * A SUSTAINED SHUTTLE IS THE ONE PLACE THE HAND ASKS STORAGE FOR MORE THAN
+ * PLAYBACK DOES, FOR AS LONG AS IT LIKES. A stroke is a throw out of tape
+ * already in memory. A scrub at ST_SCR_SUSTAIN_Q16 reads half as much again as
+ * playing does, continuously, through a read-ahead of a few tens of
+ * milliseconds -- and the only thing between that request and the end of
+ * memory is the governor, which is right about each block and is not a speed
+ * control: when it caps, the fast slew throws the tape DOWN to the cap in one
+ * block, and the gentle one lets it climb back a thirty-second of the song's
+ * speed at a time. Every intervention is a drop and a ramp.
  *
- *     1.41  1.44  1.47  1.23  0.41  1.41  1.44  1.47  1.24  0.41 ...
+ * So the speed a held rocker produces is st73's steady 1.5x ONLY while
+ * storage can supply 1.5x with something to spare. The gates' storage model,
+ * swept (tests/test_scratch_gate.c, "the shuttle holds one speed"), shows
+ * what happens otherwise, in st73's code and every build since:
  *
- * a six-block, 31 Hz swing between 0.41x and 1.5x. That is the "warble" of a
- * sustained fast-forward or rewind reported from hardware on st77 and st78:
- * not a resampler fault and not a stall (none is counted), but the speed
- * itself being shaken at the batch rate. st73 on the device had the headroom
- * not to be there; every build since has asked a little more of the audio
- * block, and on this device audio-thread cycles come straight out of the
- * streamer's read throughput.
+ *   NOT ENOUGH, ALL THE TIME   the streamer a few percent short of what
+ *       1.5x needs: 1.41 1.44 1.47 1.23 0.41, over and over. A swing between
+ *       0.4x and 1.5x every batch for as long as the button is down.
+ *   ENOUGH, BUT NOT JUST NOW   storage that does supply 1.5x, and one block
+ *       in which the streamer does not get the CPU (a slow read, a burst of
+ *       control work): 1.5x is thrown to 0.49x and spends a sixth of a
+ *       second climbing back. At 1.5x there is nothing in hand to absorb it.
  *
- * WHAT THIS DOES. While one direction is being scrubbed, the speed the hand
- * asks for is the LOWER of ST_SCR_SUSTAIN_Q16 and a ceiling that remembers
- * what storage has just said:
+ * st79 put a ceiling over the scrub that came down when storage refused and
+ * WENT BACK UP when it thought it could. In the model that turned the first
+ * into a slower wander -- the tape sagging and recovering over a 20 to 45%
+ * range for as long as it was held -- and did nothing about the second.
+ * Hardware said so: "accelerating and decelerating unpredictably despite
+ * constant physical input".
  *
- *   DROP    a cap more than 1/16 under what the tape would do this block is
- *           storage saying that speed cannot be held -- for this block. A
- *           healthy scrub meets a few of those on ARRIVING: turning from a
- *           forward scrub straight into a backward one, st73 is capped
- *           deep twice in nine blocks while the ring refills for the new
- *           direction, and then runs at the limit untouched for as long as
- *           the button is down. st73 eased for those blocks and went on,
- *           and so does this: the ceiling does not move for them. What it
- *           moves for is PERSISTENCE -- deep caps that keep coming, each
- *           within ST_SCR_CEIL_WIN blocks of the last, for
- *           ST_SCR_CEIL_PERSIST blocks. That is the pattern above and not
- *           an arrival, and the ceiling then goes halfway from the tape's
- *           speed to the GENTLEST of those caps. The tape is then HELD
- *           there -- it does not climb back to the edge it was just pushed
- *           off. A ceiling already lowered drops at once, and settles on
- *           any cap under it however small.
- *   RISE    only on evidence: the lowest cap of the last ST_SCR_CEIL_WIN
- *           to 2x that many blocks is at least 1/8 above the ceiling, or
- *           within 1/32 of the limit itself. Then 1/64 a block, and it
- *           stops by itself where that stops being true.
- *           Not for ST_SCR_CEIL_HOLD_MIN blocks after a drop, and twice as
- *           long after each further one (to ST_SCR_CEIL_HOLD_MAX): a ceiling
- *           that keeps being knocked back down stops trying so often.
- *   RESET   leaving the scrub, or turning, forgets it: the next scrub starts
- *           by asking for the full ST_SCR_SUSTAIN_Q16 again.
+ * WHAT THIS DOES. One held shuttle in one direction has a ceiling, and
+ * WITHIN THAT HOLD THE CEILING ONLY EVER COMES DOWN. A speed that can only
+ * fall, and has a floor, settles; one that may also rise can hunt, and st79's
+ * did. What it comes down ON is what the tape actually did, measured a
+ * window (ST_SCR_SH_WIN blocks) at a time once it has reached its ceiling:
  *
- * WHAT IT DOES NOT TOUCH. A cap within 1/16 of the tape's speed is left to
- * the governor exactly as before, so a scrub on storage that keeps up is st73's
- * block for block: the same 1.5x with the same one-block 1.5% easings, and
- * the ceiling never moves (the gate holds this). A stroke has no ceiling at
- * all. The governor still has the last word on every block -- the ceiling
- * only ever asks for LESS -- so nothing here can reach the edge of memory
- * sooner than before.
+ *   SHORT   a window whose mean speed is more than 1/128 under the ceiling,
+ *           or in which the tape was at any moment more than 5/256 under it
+ *           -- AND in which storage pushed it down afresh. A window the tape
+ *           spends only climbing back out of an earlier hole is that hole's
+ *           tail, not a second one, and counts for nothing either way.
+ *           st73's own shuttle is never short: its easings are exactly
+ *           1/64 deep and average out at 1/256.
  *
- * In the same model the 3500 us scrub is shaken as before for the quarter
- * second it takes to tell a pattern from an arrival, settles within its
- * first second, and then holds its speed to a few percent, where it was
- * 0.41x to 1.5x for as long as the button was down. Slower than the swing's
- * own average (1.19x): a steady tape is the point, and the governor's cap is
- * conservative. It is a model: what the device settles at is read off
- * "STSCR2 ... ceil=" after a session.
+ *   ARRIVING is not measured at all. For ST_SCR_SH_GRACE blocks after the
+ *           tape first gets to its ceiling the ring is still being
+ *           re-centred for the new direction: turning from a forward scrub
+ *           straight into a backward one, st73 is capped deep twice in nine
+ *           blocks and then runs at the limit untouched. So does this,
+ *           sample for sample.
+ *   ONE short window after that is let pass, once per hold.
+ *   TWO IN A ROW is storage not supplying what is asked. The tape cannot
+ *           have used more than it was given, so the mean of the second
+ *           window IS what storage supplies; the ceiling goes to 15/16 of
+ *           that, which leaves the streamer a sixteenth to keep the ring
+ *           full with.
+ *   A SECOND short window ANYWHERE in the hold, not following another, is
+ *           the tape still being reached -- by the brief kind coming back,
+ *           or by a ceiling that is under the supply but not far enough
+ *           under for the governor's taste. The ceiling comes down a
+ *           sixteenth (an eighth, if the tape was thrown a quarter down or
+ *           more): more in hand each time, until nothing reaches the
+ *           tape -- and never, for that reason, below the drag a shuttle
+ *           climbs out of (ST_SCR_DRAG_Q16).
+ *
+ * After any of those the tape is given time to arrive at its new ceiling
+ * before it is measured again, so the step itself is never counted.
+ *
+ * AND IT IS REMEMBERED. What a hold learned is where the next one starts --
+ * the tape climbs straight to a speed storage is known to hold, and stays
+ * there, instead of climbing to 1.5x and being knocked down again each time.
+ * A long hold with nothing short in it lets the NEXT one ask for a
+ * thirty-second more, so the speed finds its way back up, between holds,
+ * if what was in the way has gone. Stopping the transport does not forget it
+ * (st_scr_xport_rest()); only power does.
+ *
+ * WHAT IT DOES NOT TOUCH. With storage that keeps up, no window is ever
+ * short, the ceiling is ST_SCR_SUSTAIN_Q16 from the first block to the last
+ * and the shuttle is st73's block for block -- the render gate compares the
+ * audio. A stroke has no ceiling at all. The governor still has the last
+ * word on every block: the ceiling only ever asks for LESS.
+ *
+ * WHAT IT COSTS. The first shuttle after power-on, on a device that cannot
+ * supply 1.5x, is shaken for about half a second -- the time it takes to tell
+ * a shortage from an arrival -- before it settles; and the speed it settles
+ * at is whatever the device can hold, which is not 1.5x. Both are the
+ * device's to report: "STSCR2 ... ceil= lrn=".
  */
-#define ST_SCR_CEIL_DEEP_SHIFT 4                      /* drop: cap < ceiling - 1/16  */
-#define ST_SCR_CEIL_HEAD_SHIFT 3                      /* rise: low >= ceiling + 1/8  */
-#define ST_SCR_CEIL_TOP_SHIFT  5                      /* ...or low >= limit - 1/32   */
-#define ST_SCR_CEIL_WIN        32u                    /* blocks per evidence bucket  */
-#define ST_SCR_CEIL_PERSIST    48u                    /* deep caps for this long: a
-						       * pattern, not an arrival (256 ms) */
-#define ST_SCR_CEIL_RISE_Q16   (ST_RS_ONE / 64u)
-#define ST_SCR_CEIL_FLOOR_Q16  (ST_RS_ONE / 2u)       /* never asked to scrub slower */
-#define ST_SCR_CEIL_HOLD_MIN   64u                    /* blocks held after a drop... */
-#define ST_SCR_CEIL_HOLD_MAX   512u                   /* ...doubling to this: 2.7 s  */
+#define ST_SCR_SH_WIN         24u                    /* blocks per window: 128 ms    */
+#define ST_SCR_SH_GRACE       24u                    /* after arriving: not measured */
+#define ST_SCR_SH_ARRIVE_MAX  64u                    /* ...arrived by now regardless */
+#define ST_SCR_SH_NEAR_SHIFT  5                      /* arrived: within 1/32 of it   */
+#define ST_SCR_SH_MEAN_SHIFT  7                      /* short: mean 1/128 under      */
+#define ST_SCR_SH_MARGIN_SHIFT 4                     /* settle 1/16 under the supply */
+#define ST_SCR_SH_STEP_SHIFT  4                      /* a recurring hiccup: 1/16 down */
+#define ST_SCR_SH_DEEP_SHIFT  3                      /* ...a deep one: 1/8            */
+#define ST_SCR_SH_CLEAN       375u                   /* a clean hold this long (2 s) */
+#define ST_SCR_SH_PROBE_SHIFT 5                      /* ...lets the next ask 1/32 more */
+#define ST_SCR_CEIL_FLOOR_Q16 (ST_RS_ONE / 2u)       /* never asked to shuttle slower */
+_Static_assert(ST_SCR_SH_WIN % 4u == 0u && ST_SCR_SH_WIN <= 255u,
+	       "a window is a whole number of st73's four-block easings");
 
 _Static_assert(ST_SCR_PEAK_Q16 <= ST_RS_RATE_MAX,
 	       "a stroke may not ask the resampler for more than it can do");
@@ -561,19 +589,25 @@ typedef struct {
 	uint8_t  seq;         /* the stroke it belonged to */
 	bool     governed;    /* this block: the runway lowered the target */
 	bool     struck;      /* this block: a new stroke began */
-	/* st79: the scrub's ceiling. Meaningful only while ceil_dir != 0. */
-	uint32_t ceil_q16;    /* the most a scrub asks for; SUSTAIN when untouched */
-	uint32_t low_cur;     /* lowest cap in the bucket being filled */
-	uint32_t low_prev;    /* ... and in the one before it */
-	bool     low_full;    /* a whole bucket has been seen since the last reset */
-	uint32_t arm_cap;     /* the gentlest deep cap of the run now being watched */
-	uint16_t hold_n;      /* blocks before a lowered ceiling may rise again */
-	uint16_t hold_len;    /* ... and how long that wait was last time (it doubles) */
-	uint8_t  low_n;       /* blocks in the current bucket */
-	uint8_t  arm_n;       /* blocks left in which another deep cap continues the run */
-	uint16_t chain_n;     /* blocks that run of deep caps has lasted */
-	int8_t   ceil_dir;    /* the direction it belongs to; 0 = no scrub */
-	bool     ceil_dropped; /* this block: storage lowered the ceiling */
+	/* st80: the shuttle's ceiling. Meaningful only while ceil_dir != 0,
+	 * except learned_q16, which is what the last hold left for the next. */
+	uint32_t ceil_q16;    /* the most this hold asks for; it only comes down */
+	uint32_t learned_q16; /* where the next hold starts; 0 = at the limit */
+	uint32_t win_sum;     /* this window: the tape's speeds, summed */
+	uint32_t win_min;     /* ... and the slowest of them */
+	uint16_t run_n;       /* blocks this hold has lasted (saturating) */
+	uint32_t v_last;      /* the speed it had on the block before */
+	uint8_t  win_n;       /* blocks in this window */
+	uint8_t  win_hits;    /* ...on which storage pushed the tape down (saturating) */
+	uint8_t  arrive_n;    /* blocks spent getting to the ceiling */
+	uint8_t  grace_n;     /* blocks left before a tape that has arrived is measured */
+	uint8_t  shorts;      /* short windows this hold (saturating) */
+	int8_t   ceil_dir;    /* the direction it belongs to; 0 = no shuttle */
+	bool     arrived;     /* the tape has reached its ceiling: measure it */
+	bool     prev_short;  /* the last window that counted was short */
+	bool     lowered;     /* this hold has had its ceiling lowered */
+	bool     ceil_dropped; /* this block: the ceiling came down */
+	bool     win_short;   /* this block: a window closed, and it was short */
 } st_scr_xport_t;
 
 static inline void st_scr_xport_reset(st_scr_xport_t *x)
@@ -620,149 +654,190 @@ static inline int32_t st_scr_step(int32_t v, int32_t t, bool scrub)
 }
 
 /*
- * st79: the scrub's ceiling for this block (see THE SCRUB'S CEILING above).
- * `cap` is the governor's, already floored at the crawl; `v_q16` the velocity
- * the block starts from. Returns what the scrub should ask for:
- * ST_SCR_SUSTAIN_Q16 or less.
- *
- * "CANNOT BE HELD" IS JUDGED AGAINST WHAT THE TAPE WOULD DO THIS BLOCK, not
- * against the ceiling. On the way up into a scrub the tape is still far under
- * the ceiling and the ring is still filling for the new speed; a cap that is
- * under the ceiling but over the tape is not storage refusing anything, and
- * dropping on it lowered a healthy scrub before it had arrived.
+ * HOW FAR UNDER ITS CEILING IS "PUSHED DOWN". st73's governor, keeping up,
+ * eases the tape by exactly 1/64 one block in four (the cap of a ring a batch
+ * deep, aged); that is the shuttle everyone accepted and it is not to be
+ * taken for anything. A quarter as much again is.
  */
-static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, uint32_t cap,
-				      int32_t v_q16)
+static inline uint32_t st_scr_sh_dip(uint32_t ceil_q16)
 {
-	uint32_t low;
-	int32_t vn;
+	return (ceil_q16 >> 6) + (ceil_q16 >> 8);
+}
+
+/* A hold has ended: what it leaves for the next one. */
+static inline void st_scr_ceiling_end(st_scr_xport_t *x)
+{
+	if (x->ceil_dir == 0) {
+		return;
+	}
+	if (x->lowered) {
+		x->learned_q16 = x->ceil_q16;
+	} else if (x->learned_q16 != 0u && x->shorts == 0u && x->run_n >= ST_SCR_SH_CLEAN) {
+		/* Long, and nothing short in it: the next may ask for a little
+		 * more. BETWEEN holds -- never during one. */
+		x->learned_q16 += x->learned_q16 >> ST_SCR_SH_PROBE_SHIFT;
+		if (x->learned_q16 >= ST_SCR_SUSTAIN_Q16) {
+			x->learned_q16 = 0u;
+		}
+	}
+	x->ceil_dir = 0;
+}
+
+/*
+ * st80: the shuttle's ceiling for this block (THE SHUTTLE'S CEILING, above).
+ * `v_q16` is the velocity the tape HAS -- the last block's -- which is what
+ * there is to measure; `cap` is not consulted: what storage allowed is
+ * already in what the tape did. Returns the most a scrub may ask for.
+ */
+static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, int32_t v_q16)
+{
+	uint32_t vmag;
 
 	x->ceil_dropped = false;
+	x->win_short    = false;
 	if (!scrub) {
-		x->ceil_dir = 0;
+		st_scr_ceiling_end(x);
 		return ST_SCR_SUSTAIN_Q16;
 	}
 	if ((int)x->ceil_dir != dir) {
-		x->ceil_dir = (int8_t)dir;
-		x->ceil_q16 = ST_SCR_SUSTAIN_Q16;
-		x->low_cur  = ST_SCR_CAP_FREE;
-		x->low_prev = ST_SCR_CAP_FREE;
-		x->low_full = false;
-		x->low_n    = 0u;
-		x->arm_n    = 0u;
-		x->chain_n  = 0u;
-		x->hold_n   = 0u;
-		x->hold_len = 0u;
+		st_scr_ceiling_end(x);                 /* a turn ends the other one */
+		x->ceil_dir   = (int8_t)dir;
+		x->ceil_q16   = (x->learned_q16 != 0u) ? x->learned_q16 : ST_SCR_SUSTAIN_Q16;
+		x->run_n      = 0u;
+		x->win_n      = 0u;
+		x->win_sum    = 0u;
+		x->win_min    = UINT32_MAX;
+		x->arrive_n   = 0u;
+		x->grace_n    = (uint8_t)ST_SCR_SH_GRACE;
+		x->v_last     = 0u;
+		x->win_hits   = 0u;
+		x->shorts     = 0u;
+		x->arrived    = false;
+		x->prev_short = false;
+		x->lowered    = false;
 	}
-	if (cap < x->low_cur) {
-		x->low_cur = cap;
+	if (x->run_n != UINT16_MAX) {
+		x->run_n++;
 	}
-	if (++x->low_n >= ST_SCR_CEIL_WIN) {
-		x->low_prev = x->low_cur;
-		x->low_full = true;
-		x->low_cur  = ST_SCR_CAP_FREE;
-		x->low_n    = 0u;
-	}
-	low = (x->low_cur < x->low_prev) ? x->low_cur : x->low_prev;
-
-	/* The speed the tape would have this block with nothing in the way,
-	 * as a magnitude in the scrub's direction (<= 0: it is still turning). */
-	vn = v_q16 + st_scr_step(v_q16, (dir > 0) ? (int32_t)x->ceil_q16
-						  : -(int32_t)x->ceil_q16, true);
-	if (dir < 0) {
-		vn = -vn;
+	/* The speed the tape has, in the direction it is being taken. Still
+	 * turning counts as none. */
+	if (dir > 0) {
+		vmag = (v_q16 > 0) ? (uint32_t)v_q16 : 0u;
+	} else {
+		vmag = (v_q16 < 0) ? (uint32_t)(-v_q16) : 0u;
 	}
 
-	if (x->arm_n != 0u) {
-		x->arm_n--;
-		if (x->chain_n != UINT16_MAX) {
-			x->chain_n++;
+	if (!x->arrived) {
+		/* GETTING THERE IS NOT MEASURED: the climb from the drag, or
+		 * the fall to a ceiling just lowered. It has got there on the
+		 * block the tape is within 1/32 of its ceiling -- or the block
+		 * storage first pushes it back down on the way, which is as
+		 * far as it is going to get; or, failing both, after
+		 * ST_SCR_SH_ARRIVE_MAX blocks. */
+		if (vmag + (x->ceil_q16 >> ST_SCR_SH_NEAR_SHIFT) >= x->ceil_q16 ||
+		    vmag + st_scr_sh_dip(x->ceil_q16) < x->v_last ||
+		    ++x->arrive_n >= ST_SCR_SH_ARRIVE_MAX) {
+			x->arrived = true;
+			x->win_n    = 0u;
+			x->win_hits = 0u;
+			x->win_sum  = 0u;
+			x->win_min  = UINT32_MAX;
 		}
+		x->v_last = vmag;
+		return x->ceil_q16;
 	}
-	if (vn > 0 && cap < (uint32_t)vn - ((uint32_t)vn >> ST_SCR_CEIL_DEEP_SHIFT)) {
-		bool drop = true;
-		uint32_t to = cap;
+	if (x->grace_n != 0u) {
+		/* ...NOR IS HAVING JUST ARRIVED, the first time in a hold. */
+		x->grace_n--;
+		x->v_last = vmag;
+		return x->ceil_q16;
+	}
 
-		if (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16) {
-			/* AT FULL SPEED A DEEP CAP IS ONLY WATCHED. A new run
-			 * of them starts its clock; one inside the window of
-			 * the last continues it. Until the run has lasted
-			 * ST_SCR_CEIL_PERSIST blocks it is an arrival, st73
-			 * eased for it and went on, and so does this. */
-			if (x->arm_n == 0u) {
-				x->chain_n = 0u;
-				x->arm_cap = cap;
-			} else if (cap > x->arm_cap) {
-				x->arm_cap = cap;
+	x->win_sum += vmag;
+	if (vmag < x->win_min) {
+		x->win_min = vmag;
+	}
+	/* PUSHED DOWN AFRESH: slower than the block before by more than the
+	 * easing st73 makes of its own accord. Climbing back is not this. */
+	if (vmag + st_scr_sh_dip(x->ceil_q16) < x->v_last && x->win_hits != UINT8_MAX) {
+		x->win_hits++;
+	}
+	x->v_last = vmag;
+	if (++x->win_n >= ST_SCR_SH_WIN) {
+		const uint32_t mean = x->win_sum / ST_SCR_SH_WIN;
+		const bool under =
+			mean + (x->ceil_q16 >> ST_SCR_SH_MEAN_SHIFT) < x->ceil_q16 ||
+			x->win_min + st_scr_sh_dip(x->ceil_q16) < x->ceil_q16;
+		const bool is_short = under && x->win_hits != 0u;
+		uint32_t to = 0u;
+
+		x->win_short = is_short;
+		if (is_short) {
+			if (x->prev_short) {
+				/* TWO IN A ROW: this is what storage supplies.
+				 * A sixteenth under it. */
+				to = mean - (mean >> ST_SCR_SH_MARGIN_SHIFT);
+			} else if (x->shorts != 0u && x->ceil_q16 > ST_SCR_DRAG_Q16) {
+				/* AGAIN, later in the same hold: more in hand.
+				 * But not below the drag a shuttle climbs out
+				 * of: slower than that for a hiccup would be
+				 * giving up the shuttle to save it. */
+				to = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_STEP_SHIFT);
+				if (x->win_min + (x->ceil_q16 >> 2) < x->ceil_q16) {
+					/* THROWN A QUARTER DOWN OR MORE: what is
+					 * in hand is nowhere near enough, and
+					 * each sixteenth costs another such
+					 * throw to find out. An eighth. */
+					to = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_DEEP_SHIFT);
+				}
+				if (to < ST_SCR_DRAG_Q16) {
+					to = ST_SCR_DRAG_Q16;
+				}
 			}
-			x->arm_n = (uint8_t)ST_SCR_CEIL_WIN;
-			drop = (x->chain_n >= ST_SCR_CEIL_PERSIST);
-			/* ...and when it is a pattern, the ceiling goes toward
-			 * the GENTLEST objection of the run, not the deepest:
-			 * the deep ones followed from ignoring the first. */
-			to = x->arm_cap;
+			if (x->shorts != UINT8_MAX) {
+				x->shorts++;
+			}
 		}
-		if (drop) {
-			/* DROP -- a run that persisted, or any deep cap once the
-			 * ceiling is already lowered. And the evidence starts
-			 * again: what was seen while asking for more says
-			 * nothing about asking for this.
-			 *
-			 * HALFWAY from where the tape was to what storage said.
-			 * The governor's cap is the most that is safe for ONE
-			 * block at the end of a short batch -- less than what
-			 * can be held -- so going all the way to it gives up
-			 * speed the device has. If halfway is still too much the
-			 * next cap says so and this runs again. */
-			if ((uint32_t)vn > to) {
-				to += ((uint32_t)vn - to) / 2u;
-			}
+		if (to != 0u) {
 			if (to < ST_SCR_CEIL_FLOOR_Q16) {
 				to = ST_SCR_CEIL_FLOOR_Q16;
 			}
-			x->ceil_q16 = to;
-			x->arm_n    = 0u;
-			/* AND IT WAITS LONGER EACH TIME before trying for more:
-			 * a ceiling that rose on evidence and was dropped again
-			 * was hunting, and a hunt is a slow warble. */
-			x->hold_len = (x->hold_len == 0u) ? ST_SCR_CEIL_HOLD_MIN
-				    : (x->hold_len >= ST_SCR_CEIL_HOLD_MAX / 2u)
-				      ? ST_SCR_CEIL_HOLD_MAX : (uint16_t)(x->hold_len * 2u);
-			x->hold_n   = x->hold_len;
-			x->low_cur  = ST_SCR_CAP_FREE;
-			x->low_prev = ST_SCR_CAP_FREE;
-			x->low_full = false;
-			x->low_n    = 0u;
-			x->ceil_dropped = true;
+			if (to < x->ceil_q16) {
+				/* DOWN, and never back up while this hold lasts. */
+				x->ceil_q16     = to;
+				x->lowered      = true;
+				x->ceil_dropped = true;
+			}
+			/* ...and the tape is given time to get there before
+			 * it is measured again. */
+			x->arrived    = false;
+			x->arrive_n   = 0u;
+			x->prev_short = false;
+		} else if (is_short || !under) {
+			/* a window that is only the tail of an earlier hole
+			 * says nothing about the one after it */
+			x->prev_short = is_short;
 		}
-	} else if (x->ceil_q16 < ST_SCR_SUSTAIN_Q16 && vn > 0 && cap < (uint32_t)vn) {
-		/* A LOWERED CEILING HAS NO TOLERANCE. At full speed a cap a
-		 * little under the tape is st73's own one-block easing and is
-		 * left alone. Once storage has lowered the ceiling there is no
-		 * st73 behaviour left to preserve, and the same small cap every
-		 * batch is the same warble, smaller: the ceiling goes down to
-		 * it and the easing stops recurring. */
-		x->ceil_q16 = (cap < ST_SCR_CEIL_FLOOR_Q16) ? ST_SCR_CEIL_FLOOR_Q16 : cap;
-		if (x->hold_n != 0u) {
-			x->hold_n--;
-		}
-	} else if (x->hold_n != 0u) {
-		x->hold_n--;
-	} else if (x->ceil_q16 < ST_SCR_SUSTAIN_Q16 && x->low_full &&
-		   (low >= x->ceil_q16 + (x->ceil_q16 >> ST_SCR_CEIL_HEAD_SHIFT) ||
-		    low >= ST_SCR_SUSTAIN_Q16 - (ST_SCR_SUSTAIN_Q16 >> ST_SCR_CEIL_TOP_SHIFT))) {
-		/* RISE, on a whole bucket's evidence and no less: caps an
-		 * eighth above the ceiling -- or caps that would carry the
-		 * limit itself. The second is what brings a healthy scrub all
-		 * the way back: at the limit st73's own scrub runs with caps
-		 * only a percent or two under it, which is not an eighth of
-		 * headroom and never will be. */
-		x->ceil_q16 += ST_SCR_CEIL_RISE_Q16;
-		if (x->ceil_q16 > ST_SCR_SUSTAIN_Q16) {
-			x->ceil_q16 = ST_SCR_SUSTAIN_Q16;
-		}
+		x->win_n    = 0u;
+		x->win_hits = 0u;
+		x->win_sum  = 0u;
+		x->win_min  = UINT32_MAX;
 	}
 	return x->ceil_q16;
+}
+
+/* THE TRANSPORT HAS STOPPED EXISTING UNDER THE HAND (main.c's
+ * stem_scratch_abort()): the session is dropped, and what the shuttle has
+ * learned about this device's storage is not -- that is no less true for the
+ * reel having come to rest. st_scr_xport_reset() forgets that too. */
+static inline void st_scr_xport_rest(st_scr_xport_t *x)
+{
+	uint32_t learned;
+
+	st_scr_ceiling_end(x);
+	learned = x->learned_q16;
+	memset(x, 0, sizeof(*x));
+	x->learned_q16 = learned;
 }
 
 /*
@@ -807,18 +882,18 @@ static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
 	if (!on) {
 		target = free_target = (int32_t)normal_q16;
 		x->dir = 0;
-		(void)st_scr_ceiling(x, false, 0, ST_SCR_CAP_FREE, 0);
+		(void)st_scr_ceiling(x, false, 0, 0);
 	} else if (dir == 0) {
 		target = free_target = 0;
 		x->dir = 0;
 		x->stroke_q16 = ST_SCR_DRAG_Q16;
-		(void)st_scr_ceiling(x, false, 0, ST_SCR_CAP_FREE, 0);
+		(void)st_scr_ceiling(x, false, 0, 0);
 	} else {
 		const uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16
 								    : cap_q16;
-		/* st79: what a scrub asks for. SUSTAIN unless storage has said,
-		 * on this run in this direction, that it cannot be held. */
-		const uint32_t ceil = st_scr_ceiling(x, scrub, dir, cap, x->v_q16);
+		/* st80: what a shuttle asks for. SUSTAIN unless this device's
+		 * storage has shown that it cannot be held. */
+		const uint32_t ceil = st_scr_ceiling(x, scrub, dir, x->v_q16);
 
 		/* A NEW STROKE: a direction that was not being commanded, or
 		 * the same direction pressed again. */
@@ -915,12 +990,17 @@ typedef struct {
 	uint32_t governed;       /* blocks the runway lowered a stroke           */
 	uint32_t scrub_blocks;   /* blocks under a scrub command                 */
 	uint32_t runway_min;     /* least runway seen at a stroke's first block  */
-	/* st79: the scrub's ceiling (st_scr_ceiling()) */
+	/* st79, st80: the shuttle's ceiling (st_scr_ceiling()) */
 	uint32_t ceil_q16;       /* where it stood on the last scrubbed block     */
 	uint32_t ceil_min_q16;   /* the lowest storage has ever put it            */
 	uint32_t ceil_drops;     /* times storage lowered it                      */
 	uint32_t scrub_vmin_q16; /* slowest block of a scrub once it had reached
 				  * its ceiling: with ceil_min, how steady it was  */
+	uint32_t learned_q16;    /* what the next shuttle will start at; 0 = limit */
+	uint32_t short_windows;  /* measured windows that were short              */
+	uint32_t scrub_breaks;   /* times the scrub command went away with the
+				  * session still open: the ROCKER'S side of a
+				  * shuttle that will not hold                    */
 } st_scr_diag_t;
 
 #endif /* STEMTAPE_PLAYER_SCRATCH_H_ */

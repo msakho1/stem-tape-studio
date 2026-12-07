@@ -294,7 +294,7 @@ MUTATIONS = [
     ("SM-40 the storage cap is ignored", SCR,
      # st79: the same clamp, now written after the scrub's ceiling.
      "\t\tif (mag > cap) {\n\t\t\tmag = cap;\n\t\t}\n\t\ttarget = (dir > 0)",
-     "\t\ttarget = (dir > 0)", [],
+     "\t\t(void)cap;\n\t\ttarget = (dir > 0)", [],
      "A stroke runs off the edge of memory at full speed and stalls: st72's "
      "hard gap at a turn, at twice the speed."),
 

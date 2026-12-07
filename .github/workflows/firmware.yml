@@ -3182,7 +3182,7 @@ jobs:
                    'the response, through the real control pass' \
                    'the scrub: not before 750 ms' \
                    'transient and sustained: a stroke goes above the sustained limit' \
-                   "the scrub's ceiling (st79)" \
+                   'the shuttle holds one speed (st80)' \
                    'a stroke back then the same stroke forward' \
                    'a thousand changes of direction' \
                    'storage: sustained backward costs what forward costs' \
@@ -3406,8 +3406,9 @@ jobs:
         # Its device is a TRANSCRIPTION of main.c's xfer_fast_burst() and
         # xfer_fast_service(); the wiring check's section O holds main.c to
         # it. tests/test_crc32.c holds the table-driven CRC-32 to the
-        # bit-at-a-time one it replaced. The scrub's ceiling is in the
-        # scratch gate above; its mutations are here because it is st79's.
+        # bit-at-a-time one it replaced. The shuttle's ceiling (st80, which
+        # replaced st79's) is in the scratch gate above -- "the shuttle holds
+        # one speed" -- and its mutations run here with the stream's.
         #
         # WHAT NONE OF THIS CAN SAY: how fast it is. Bytes per second is the
         # USB controller's, the card's and the companion's to decide, and
@@ -3460,9 +3461,9 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_fast_upload_mutations.py \
             audit/fast-upload-mutations.md | tee audit/fast-upload-mut.txt
-          grep -q 'All 68 mutations compile and turn their gate red' audit/fast-upload-mutations.md
+          grep -q 'All 72 mutations compile and turn their gate red' audit/fast-upload-mutations.md
           {
-            echo '### Stem Tape fast upload stream, CRC-32 and the scrub ceiling (st79)'
+            echo '### Stem Tape fast upload stream, CRC-32 (st79) and the shuttle ceiling (st80)'
             echo '```text'
             grep -hE '^-- |FIXTURE|TRACE|cut points|uploads|cases,|FAST UPLOAD|CRC32' audit/fast-upload-gate.txt audit/crc32-gate.txt
             echo '```'

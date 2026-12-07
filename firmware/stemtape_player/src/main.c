@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st79-VOLCAL"
+#define ST_BUILD_TAG "st80-VOLCAL"
 #else
-#define ST_BUILD_TAG "st79"
+#define ST_BUILD_TAG "st80"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2947,6 +2947,8 @@ static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
 /* st79, diagnostics only: this scrub has reached its ceiling at least once. */
 static bool            s_scr_at_ceiling;
+/* st80, diagnostics only: the last block under the hand was a scrub. */
+static bool            s_scr_was_scrub;
 static st_xport_gov_t  s_scr_gov;
 static int8_t          s_stem_xdir = 1;
 
@@ -3468,7 +3470,10 @@ static void stem_scratch_abort(void)
 		g_stem_scr_diag.pos_release =
 			g_stem_stream[s_stem_transport].song_frame;
 	}
-	st_scr_xport_reset(&s_scr);
+	/* st80: the session is dropped; what the shuttle has learned about
+	 * this device's storage is kept (st_scratch.h, st_scr_xport_rest()). */
+	st_scr_xport_rest(&s_scr);
+	s_scr_was_scrub = false;
 	st_xport_gov_reset(&s_scr_gov);
 	atomic_set(&g_stem_scr_pub, 0);
 	/* st77: and no stem is under a hand, or on its way back. The streams
@@ -4633,9 +4638,24 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		}
 		if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
 			g_stem_scr_diag.scrub_blocks++;
+			s_scr_was_scrub = true;
+		} else {
+			/* st80: A SHUTTLE THAT ENDED WITH THE SESSION STILL OPEN.
+			 * The rocker went to rest or the other way -- or was READ
+			 * as having done so. Held steady by a hand, this does not
+			 * count; if it does, the unsteadiness is the gesture's
+			 * and not storage's. */
+			if (s_scr_was_scrub && (scr_cmd & ST_SCR_CMD_ON) != 0u) {
+				g_stem_scr_diag.scrub_breaks++;
+			}
+			s_scr_was_scrub = false;
 		}
-		/* st79: THE SCRUB'S CEILING, for "STSCR2 ceil=". Read off the
-		 * model the block just ran; nothing here feeds back into it. */
+		g_stem_scr_diag.learned_q16 = s_scr.learned_q16;
+		if (s_scr.win_short) {
+			g_stem_scr_diag.short_windows++;
+		}
+		/* st79, st80: THE SHUTTLE'S CEILING, for "STSCR2 ceil=". Read off
+		 * the model the block just ran; nothing here feeds back into it. */
 		if (s_scr.ceil_dir != 0) {
 			const uint32_t vmag = (uint32_t)((s_scr.v_q16 < 0) ? -s_scr.v_q16
 									    : s_scr.v_q16);
@@ -4664,6 +4684,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		g_stem_scr_diag.releases++;
 		g_stem_scr_diag.pos_release =
 			g_stem_stream[s_stem_transport].song_frame;
+		s_scr_was_scrub = false;
 	}
 
 	const uint32_t xp_runs0 = s_xp_diag.runs;
@@ -10466,7 +10487,8 @@ static void controls_diag(void)
 	 *                                               at a stroke's first block
 	 */
 	printk("STSCR2 raw=%u,%u deb=%u,%u cmd=%u,%u stk=%u,%u vblk=%u,%u vpk=%u,%u "
-	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u ceil=%u,%u,%u vmin=%u\n",
+	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u ceil=%u,%u,%u vmin=%u "
+	       "lrn=%u sh=%u brk=%u\n",
 	       (unsigned)g_stem_scr_cdiag.raw[0], (unsigned)g_stem_scr_cdiag.raw[1],
 	       (unsigned)g_stem_scr_cdiag.deb[0], (unsigned)g_stem_scr_cdiag.deb[1],
 	       (unsigned)g_stem_scr_cdiag.strokes[0], (unsigned)g_stem_scr_cdiag.strokes[1],
@@ -10477,16 +10499,24 @@ static void controls_diag(void)
 	       (unsigned)g_stem_scr_diag.rest_blocks, (unsigned)g_stem_scr_diag.governed,
 	       (unsigned)g_stem_scr_diag.scrub_blocks,
 	       (unsigned)g_stem_scr_diag.runway_min,
-	       /* st79: the scrub's ceiling, 256 = the song's speed (384 = 1.5x):
-	        * where it stood on the last scrubbed block, the lowest storage
-	        * has put it, how many times it was lowered -- and the slowest
-	        * block of a scrub that had reached its ceiling. ceil=384,384,0
-	        * is a scrub storage kept up with; a lower pair is the steady
-	        * speed it was held to instead of being shaken. */
+	       /* st79, st80: the shuttle's ceiling, 256 = the song's speed (384 =
+	        * 1.5x): where it stood on the last scrubbed block, the lowest
+	        * storage has put it, how many times it was lowered -- and the
+	        * slowest block of a shuttle that had reached its ceiling.
+	        * ceil=384,384,0 is a shuttle storage kept up with. st80 adds
+	        *   lrn=  what the next shuttle will start at (0: the limit)
+	        *   sh=   measured windows in which the tape fell short of it
+	        *   brk=  shuttles that ended with FUNCTION still down. Holding
+	        *         the rocker steady this stays put; if it climbs, the
+	        *         rocker is being read as let go, and that -- not
+	        *         storage -- is what is shaking the tape. */
 	       (unsigned)(g_stem_scr_diag.ceil_q16 >> 8),
 	       (unsigned)(g_stem_scr_diag.ceil_min_q16 >> 8),
 	       (unsigned)g_stem_scr_diag.ceil_drops,
-	       (unsigned)(g_stem_scr_diag.scrub_vmin_q16 >> 8));
+	       (unsigned)(g_stem_scr_diag.scrub_vmin_q16 >> 8),
+	       (unsigned)(g_stem_scr_diag.learned_q16 >> 8),
+	       (unsigned)g_stem_scr_diag.short_windows,
+	       (unsigned)g_stem_scr_diag.scrub_breaks);
 	diag_breathe();
 	/*
 	 * st74: THE GESTURE'S TIMING, and the loop under the hand.

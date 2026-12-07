@@ -2392,7 +2392,7 @@ def main() -> int:
     # ceiling is st_scratch.h's and the scratch gate holds it; what is
     # checked here is only that main.c reads it out and writes nothing back.
     report.append("")
-    report.append("## O. Fast upload stream and the scrub's ceiling (st_fastup.h, st_scratch.h, st79)")
+    report.append("## O. Fast upload stream (st_fastup.h, st79) and the shuttle's ceiling (st_scratch.h, st80)")
     report.append("")
     fastb = code_only(substrings_in_function(lines, func_of_line, "xfer_fast_burst"))
     fasts = code_only(substrings_in_function(lines, func_of_line, "xfer_fast_service"))
@@ -2533,14 +2533,22 @@ def main() -> int:
                 "st_fu_rx_resume(&FU)", "st_fu_poll(&FU, T, &say);", "#define WRITE_TRIES 3u",
                 "#define RX_CHUNK_MAX 1024u")) and
             re.search(r"#define XFER_FAST_WRITE_TRIES\s+3u", open(main_c_path, errors="ignore").read()),
-        "THE SCRUB'S CEILING IS READ OUT, NEVER WRITTEN: stem_audio_block() copies "
-        "it to the diagnostics from the block st_scr_xport_block() just ran, and "
-        "nothing in main.c assigns it":
+        "THE SHUTTLE'S CEILING IS READ OUT, NEVER WRITTEN (st79, st80): "
+        "stem_audio_block() copies it to the diagnostics from the block "
+        "st_scr_xport_block() just ran, nothing in main.c assigns it or what it has "
+        "learned, and the one place the scratch state is dropped keeps what was "
+        "learned (st_scr_xport_rest(), not st_scr_xport_reset())":
             "g_stem_scr_diag.ceil_q16 = s_scr.ceil_q16;" in sab and
+            "g_stem_scr_diag.learned_q16 = s_scr.learned_q16;" in sab and
             len(re.findall(r"\bst_scr_xport_block\(", full_src)) == 1 and
-            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|low_cur|low_prev|hold_n|hold_len|arm_n|arm_cap|chain_n)"
-                          r"\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
-            not re.search(r"\bst_scr_ceiling\(", full_src),
+            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|learned_q16|win_sum|win_min|win_n|"
+                          r"win_hits|v_last|run_n|arrive_n|grace_n|shorts|arrived|prev_short|"
+                          r"lowered)\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
+            not re.search(r"\bst_scr_ceiling\(", full_src) and
+            len(re.findall(r"\bst_scr_xport_rest\(&s_scr\);", full_src)) == 1 and
+            "st_scr_xport_rest(&s_scr);" in code_only(substrings_in_function(
+                lines, func_of_line, "stem_scratch_abort")) and
+            not re.search(r"\bst_scr_xport_reset\(", full_src),
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
         "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
         "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "
