@@ -384,7 +384,9 @@ MUTATIONS = [
      "test never meets."),
 
     # ------------------------------------------------------------------ SC
-    # st80: the shuttle's ceiling (st79's is gone, and so are its mutants).
+    # st80, st81: the shuttle's ceiling (st79's is gone, and so are its mutants;
+    # st81 removed what st80 kept between holds and its step for every hiccup,
+    # and SC-4, SC-6 and SC-12 put each of those back to show the gate sees it).
     ("SC-1 the shuttle has no ceiling", "SC", SCRATCH,
      "\t\tmag = scrub ? ceil : want;\n",
      "\t\tmag = want;\n\t\t(void)ceil;\n", [],
@@ -392,13 +394,9 @@ MUTATIONS = [
      "cap every batch. The warble."),
 
     ("SC-2 the ceiling goes back up while the rocker is held", "SC", SCRATCH,
-     "\t\t} else if (is_short || !under) {\n"
-     "\t\t\t/* a window that is only the tail of an earlier hole\n"
-     "\t\t\t * says nothing about the one after it */\n"
-     "\t\t\tx->prev_short = is_short;\n\t\t}\n",
-     "\t\t} else if (is_short || !under) {\n"
-     "\t\t\tx->prev_short = is_short;\n"
-     "\t\t\tif (!under && x->ceil_q16 < ST_SCR_SUSTAIN_Q16) {\n"
+     "\t\t\t * the one after it, and leaves the count as it is) */\n\t\t\tx->short_run = 0u;\n\t\t}\n",
+     "\t\t\t * the one after it, and leaves the count as it is) */\n\t\t\tx->short_run = 0u;\n"
+     "\t\t\tif (x->ceil_q16 < ST_SCR_SUSTAIN_Q16) {\n"
      "\t\t\t\tx->ceil_q16 += ST_RS_ONE / 16u;\n"
      "\t\t\t\tif (x->ceil_q16 > ST_SCR_SUSTAIN_Q16) {\n"
      "\t\t\t\t\tx->ceil_q16 = ST_SCR_SUSTAIN_Q16;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n", [],
@@ -412,24 +410,29 @@ MUTATIONS = [
      "The two short batches a healthy shuttle meets while the ring is "
      "re-centred are taken for a shortage: st73's scrub, held below 1.5x."),
 
-    ("SC-4 the first short window of a hold is not let pass", "SC", SCRATCH,
-     "\t\t\t} else if (x->shorts != 0u && x->ceil_q16 > ST_SCR_DRAG_Q16) {\n",
-     "\t\t\t} else if (x->ceil_q16 > ST_SCR_DRAG_Q16) {\n", [],
-     "Once is a pattern: one slow read in a long healthy hold and the "
-     "shuttle is slower for the rest of it, and for the holds after."),
+    ("SC-4 two short windows running are taken for a shortage (st80)", "SC", SCRATCH,
+     "\t\t\tif (x->short_run >= ST_SCR_SH_RUN) {\n",
+     "\t\t\tif (x->short_run >= 2u) {\n", [],
+     "st80's rule. Two running is what ONE hiccup looks like -- the throw, "
+     "and the ring finding its place as the tape arrives back -- so every "
+     "slow read of 10 ms or more takes the ceiling down, for the rest of "
+     "the hold."),
 
-    ("SC-5 a shortage is taken a sixteenth at a time", "SC", SCRATCH,
-     "\t\t\tif (x->prev_short) {\n",
+    ("SC-5 a shortage is never acted on", "SC", SCRATCH,
+     "\t\t\tif (x->short_run >= ST_SCR_SH_RUN) {\n",
      "\t\t\tif (false) {\n", [],
-     "Storage a fifth short of what is asked is found out in steps of a "
-     "sixteenth, each one paid for with another window of the tape being "
-     "thrown about."),
+     "Storage a fifth short of what is asked, and the tape thrown between "
+     "the limit and the cap every batch for as long as the button is down: "
+     "st78."),
 
-    ("SC-6 a hiccup that keeps coming back is never acted on", "SC", SCRATCH,
-     "\t\t\t} else if (x->shorts != 0u && x->ceil_q16 > ST_SCR_DRAG_Q16) {\n",
-     "\t\t\t} else if (false) {\n", [],
-     "A shuttle with nothing in hand is thrown to half speed by every slow "
-     "read, for as long as the button is down."),
+    ("SC-6 every later short window takes a sixteenth off (st80's ratchet)", "SC", SCRATCH,
+     "\t\t\tif (x->shorts != UINT8_MAX) {\n\t\t\t\tx->shorts++;\n\t\t\t}\n\t\t} else if (!under) {\n",
+     "\t\t\tif (to == 0u && x->shorts != 0u && x->ceil_q16 > ST_SCR_DRAG_Q16) {\n"
+     "\t\t\t\tto = x->ceil_q16 - (x->ceil_q16 >> 4);\n\t\t\t}\n"
+     "\t\t\tif (x->shorts != UINT8_MAX) {\n\t\t\t\tx->shorts++;\n\t\t\t}\n\t\t} else if (!under) {\n", [],
+     "WHAT FAILED ON THE DEVICE. Hiccups a slower tape does nothing to "
+     "prevent each take a step off the ceiling: 1.5x at power-on, the "
+     "song's own speed fifteen seconds of shuttling later."),
 
     ("SC-7 the ceiling is set AT what storage supplies", "SC", SCRATCH,
      "\t\t\t\tto = mean - (mean >> ST_SCR_SH_MARGIN_SHIFT);\n",
@@ -438,8 +441,8 @@ MUTATIONS = [
      "asked for a little more than there is, which is where it started."),
 
     ("SC-8 the fall to a new ceiling is measured", "SC", SCRATCH,
-     "\t\t\tx->arrived    = false;\n\t\t\tx->arrive_n   = 0u;\n\t\t\tx->prev_short = false;\n",
-     "\t\t\tx->arrive_n   = 0u;\n\t\t\tx->prev_short = false;\n", [],
+     "\t\t\tx->arrived   = false;\n\t\t\tx->arrive_n  = 0u;\n\t\t\tx->short_run = 0u;\n",
+     "\t\t\tx->arrive_n  = 0u;\n", [],
      "A tape that was in a hole when its ceiling came down is counted short "
      "again for the climb out of it, and the ceiling comes down twice for "
      "one shortage."),
@@ -447,8 +450,8 @@ MUTATIONS = [
     ("SC-9 the tail of a hole counts as another hole", "SC", SCRATCH,
      "\t\tconst bool is_short = under && x->win_hits != 0u;\n",
      "\t\tconst bool is_short = under;\n\t\t(void)x->win_hits;\n", [],
-     "One slow read that takes two windows to climb out of reads as two in "
-     "a row: a healthy shuttle is cut to the mean of its own recovery."),
+     "One slow read that takes several windows to climb out of reads as a "
+     "run of them: a healthy shuttle is cut to the mean of its own recovery."),
 
     ("SC-10 st73's own easing is taken for being pushed down", "SC", SCRATCH,
      "\treturn (ceil_q16 >> 6) + (ceil_q16 >> 8);\n",
@@ -462,32 +465,34 @@ MUTATIONS = [
      "A ceiling just under the supply, and the governor still clipping the "
      "tape by a few percent every batch: a quieter warble, left alone."),
 
-    ("SC-12 what a hold learned is not kept", "SC", SCRATCH,
-     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n\t}\n",
-     "\tif (x->lowered) {\n\t\t(void)x->ceil_q16;\n\t}\n", [],
-     "Every shuttle climbs to 1.5x and is knocked down again: the half "
-     "second of shaking, every time the rocker is held."),
+    ("SC-12 a hold starts from the ceiling the last one ended at (st80)", "SC", SCRATCH,
+     "\t\t/* st81: every hold, either way, from the top */\n"
+     "\t\tx->ceil_q16   = ST_SCR_SUSTAIN_Q16;\n",
+     "\t\tif (x->ceil_q16 == 0u || x->ceil_q16 > ST_SCR_SUSTAIN_Q16) {\n"
+     "\t\t\tx->ceil_q16 = ST_SCR_SUSTAIN_Q16;\n\t\t}\n", [],
+     "WHAT FAILED ON THE DEVICE. What one hold was slowed to is where the "
+     "next starts, in either direction: a shuttle slowed once stays slowed "
+     "after the cause has gone -- 'subsequent forward shuttle attempts do "
+     "not restore the intended behavior'."),
 
-    ("SC-13 the next hold does not start from what was learned", "SC", SCRATCH,
-     "\t\tx->ceil_q16   = (x->learned_q16 != 0u) ? x->learned_q16 : ST_SCR_SUSTAIN_Q16;\n",
-     "\t\tx->ceil_q16   = ST_SCR_SUSTAIN_Q16;\n", [],
-     "The same, from the other end: it is remembered and not used."),
+    ("SC-13 short windows anywhere in a hold add up", "SC", SCRATCH,
+     "\t\t\t * the one after it, and leaves the count as it is) */\n\t\t\tx->short_run = 0u;\n",
+     "\t\t\t * the one after it, and leaves the count as it is) */\n", [],
+     "Four hiccups, minutes apart, read as a shortage: the ratchet again, "
+     "one step for every four."),
 
-    ("SC-14 stopping the transport forgets it", "SC", SCRATCH,
-     "\tmemset(x, 0, sizeof(*x));\n\tx->learned_q16 = learned;\n",
-     "\tmemset(x, 0, sizeof(*x));\n\t(void)learned;\n", [],
-     "Stop, play, shuttle: shaken again. What was learned was about the "
-     "device, and the device has not changed."),
+    ("SC-14 the floor is the drag, under the song's own speed", "SC", SCRATCH,
+     "\t\t\t\tto = ST_SCR_CEIL_FLOOR_Q16;\n",
+     "\t\t\t\tto = ST_SCR_DRAG_Q16;\n", [],
+     "Storage that supplies less than the song's speed takes the shuttle "
+     "under it: a 'fast-forward' slower than playing. Not acceptable at any "
+     "supply."),
 
-    ("SC-15 a clean hold lets the next ask for more", "SC", SCRATCH,
-     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n\t}\n",
-     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n"
-     "\t} else if (x->learned_q16 != 0u && x->shorts == 0u) {\n"
-     "\t\tx->learned_q16 += x->learned_q16 >> 5;\n"
-     "\t\tif (x->learned_q16 >= ST_SCR_SUSTAIN_Q16) {\n\t\t\tx->learned_q16 = 0u;\n\t\t}\n\t}\n", [],
-     "The first st80: the speed creeps back up between holds, and every few "
-     "holds one is pushed over what storage holds and has to find it out "
-     "again. A wobble every few holds, on a device whose supply never changed."),
+    ("SC-15 stopping the transport keeps the ceiling", "SC", SCRATCH,
+     "static inline void st_scr_xport_rest(st_scr_xport_t *x)\n{\n\tst_scr_xport_reset(x);\n}\n",
+     "static inline void st_scr_xport_rest(st_scr_xport_t *x)\n{\n\tx->active = false;\n}\n", [],
+     "Stop and play leave the last hold's state in place for the next one "
+     "to trip over."),
 
     ("SC-16 a stroke is held under the ceiling", "SC", SCRATCH,
      "\t\tmag = scrub ? ceil : want;\n",
@@ -504,26 +509,28 @@ MUTATIONS = [
     ("SC-18 the ceiling has no floor", "SC", SCRATCH,
      "\t\t\tif (to < ST_SCR_CEIL_FLOOR_Q16) {\n\t\t\t\tto = ST_SCR_CEIL_FLOOR_Q16;\n\t\t\t}\n",
      "", [],
-     "One window of starved tape and the shuttle is asked to crawl for the "
-     "rest of the hold."),
+     "Starved storage and the shuttle is asked to crawl for the rest of the "
+     "hold: under the song's own speed, which st81 rules out at any supply."),
 
-    ("SC-19 a hiccup can take the shuttle below the drag", "SC", SCRATCH,
-     "\t\t\t\tif (to < ST_SCR_DRAG_Q16) {\n\t\t\t\t\tto = ST_SCR_DRAG_Q16;\n\t\t\t\t}\n",
-     "", [],
-     "Hiccups nothing in hand can absorb ratchet the shuttle down to half "
-     "speed, a sixteenth at a time."),
+    ("SC-19 one short window is taken for a shortage", "SC", SCRATCH,
+     "\t\t\tif (x->short_run >= ST_SCR_SH_RUN) {\n",
+     "\t\t\tif (x->short_run >= 1u) {\n", [],
+     "Once is a pattern: one slow read of any length in a healthy hold and "
+     "the shuttle is slower for the rest of it."),
 
     ("SC-20 leaving the shuttle does not end the hold", "SC", SCRATCH,
      "\tif (!scrub) {\n\t\tst_scr_ceiling_end(x);\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n",
      "\tif (!scrub) {\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n", [],
-     "The rocker let go and held again is the same hold: nothing is learned "
-     "from the first, and its count of short windows runs into the second."),
+     "The rocker let go and held again is the same hold: the ceiling the "
+     "first was slowed to, and its run of short windows, carry into the "
+     "second."),
 
-    ("SC-21 a deep hiccup takes only a sixteenth", "SC", SCRATCH,
-     "\t\t\t\t\tto = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_DEEP_SHIFT);\n",
-     "\t\t\t\t\tto = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_STEP_SHIFT);\n", [],
-     "A tape being thrown to half speed finds what it needs in hand twice "
-     "as slowly: twice as many throws."),
+    ("SC-21 the settle margin is a sixteenth (st80)", "SC", SCRATCH,
+     "\t\t\t\tto = mean - (mean >> ST_SCR_SH_MARGIN_SHIFT);\n",
+     "\t\t\t\tto = mean - (mean >> 4);\n", [],
+     "Under the supply, but not by what the governor wants in hand: the "
+     "tape is still pushed back every batch, and the shortage takes a "
+     "second step -- another half second of shaking -- to find."),
 
     ("SC-22 the tape is not given up on reaching its ceiling", "SC", SCRATCH,
      "\t\t    vmag + st_scr_sh_dip(x->ceil_q16) < x->v_last ||\n"
@@ -536,8 +543,8 @@ MUTATIONS = [
      "\tif (song_edge) {\n",
      "\tif (song_edge && x->ceil_q16 == 0u) {\n", [],
      "A shuttle run into the last frame is eased to a crawl by the governor, "
-     "and that crawl is learned: the next shuttle, anywhere in the song, "
-     "starts at half speed."),
+     "and that crawl is taken for storage falling short: the hold's ceiling "
+     "comes down for the end of the song."),
 
     ("SC-24 the audio block does not say when the edge is the song's", "SC", SCRATCH,
      "", "", ["-DTG_SCR_EDGE_UNTOLD"],
@@ -635,7 +642,7 @@ def main() -> int:
                       "the rules of the stream, the value of the checksum and the shape "
                       "of the scrub's speed against a modelled companion, card and "
                       "storage budget. Throughput, and what the shuttle settles at, are "
-                      "the device's to report (L XSTATS, \"STFUP\", \"STSCR2 ceil= lrn=\").")
+                      "the device's to report (L XSTATS, \"STFUP\", \"STSCR2 ceil= cf= cb=\").")
     if len(sys.argv) > 1:
         with open(sys.argv[1], "w", encoding="utf-8") as fh:
             fh.write("\n".join(report) + "\n")

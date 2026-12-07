@@ -2535,22 +2535,41 @@ def main() -> int:
                 "st_fu_rx_resume(&FU)", "st_fu_poll(&FU, T, &say);", "#define WRITE_TRIES 3u",
                 "#define RX_CHUNK_MAX 1024u")) and
             re.search(r"#define XFER_FAST_WRITE_TRIES\s+3u", open(main_c_path, errors="ignore").read()),
-        "THE SHUTTLE'S CEILING IS READ OUT, NEVER WRITTEN (st79, st80): "
-        "stem_audio_block() copies it to the diagnostics from the block "
-        "st_scr_xport_block() just ran, nothing in main.c assigns it or what it has "
-        "learned, and the one place the scratch state is dropped keeps what was "
-        "learned (st_scr_xport_rest(), not st_scr_xport_reset())":
+        "THE SHUTTLE'S CEILING IS READ OUT, NEVER WRITTEN, AND NOTHING OF IT IS KEPT "
+        "(st79, st80, st81): stem_audio_block() copies it to the diagnostics from the "
+        "block st_scr_xport_block() just ran -- by direction too -- nothing in main.c "
+        "assigns it, the scratch model has no field that outlives a hold "
+        "(learned_q16 is gone from st_scratch.h and from main.c), and the one place "
+        "the scratch state is dropped is st_scr_xport_rest()":
             "g_stem_scr_diag.ceil_q16 = s_scr.ceil_q16;" in sab and
-            "g_stem_scr_diag.learned_q16 = s_scr.learned_q16;" in sab and
+            "g_stem_scr_diag.hold_ceil_min_q16[cd] = s_scr.ceil_q16;" in sab and
+            "g_stem_scr_diag.scrub_dir_gov[sd]++;" in sab and
+            "learned_q16" not in full_src and
+            "learned_q16" not in open(os.path.join(os.path.dirname(main_c_path),
+                                                   "st_scratch.h"), errors="ignore").read() and
             len(re.findall(r"\bst_scr_xport_block\(", full_src)) == 1 and
-            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|learned_q16|win_sum|win_min|win_n|"
-                          r"win_hits|v_last|arrive_n|grace_n|shorts|arrived|prev_short|song_edge|"
-                          r"lowered)\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
+            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|win_sum|win_min|win_n|"
+                          r"win_hits|v_last|arrive_n|grace_n|shorts|arrived|short_run|song_edge)"
+                          r"\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
             not re.search(r"\bst_scr_ceiling\(", full_src) and
             len(re.findall(r"\bst_scr_xport_rest\(&s_scr\);", full_src)) == 1 and
             "st_scr_xport_rest(&s_scr);" in code_only(substrings_in_function(
                 lines, func_of_line, "stem_scratch_abort")) and
             not re.search(r"\bst_scr_xport_reset\(", full_src),
+        "A REQUEST THAT MOVES WAKES THE STREAMER (st81): the audio block gives "
+        "g_stem_stream_wake when any stem's requested sector has changed, after the "
+        "four requests are posted; streamer_thread()'s idle wait is a take of that "
+        "semaphore with the old sleep's 2 ms as its timeout, and is the only take; "
+        "the semaphore holds one count":
+            re.search(r"static K_SEM_DEFINE\(g_stem_stream_wake,\s*0,\s*1\);", full_src) and
+            len(re.findall(r"\bk_sem_give\(&g_stem_stream_wake\);", full_src)) == 1 and
+            len(re.findall(r"\bk_sem_take\(&g_stem_stream_wake,\s*K_MSEC\(2\)\);", full_src)) == 1 and
+            len(re.findall(r"g_stem_stream_wake", code_only(full_src))) == 3 and
+            0 <= sab.find("st_stem_mbox_set_requested_sector(")
+              < sab.find("if (rq != s_stem_rq_posted[sk]) {")
+              < sab.find("k_sem_give(&g_stem_stream_wake);") and
+            "k_sem_take(&g_stem_stream_wake, K_MSEC(2));" in code_only(substrings_in_function(
+                lines, func_of_line, "streamer_thread")),
         "THE SHUTTLE IS TOLD WHEN THE EDGE IS THE SONG'S OWN (st80): the audio block "
         "asks st_xport_edge_is_song() of the same runway and edge the governor's cap "
         "was taken from, and says so to st_scr_xport_edge() on every block, before "

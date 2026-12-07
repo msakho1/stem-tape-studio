@@ -1,5 +1,13 @@
 # STEM TAPE st80 — The Sustained Shuttle Holds One Speed
 
+> **SUPERSEDED IN PART BY st81.** st80's forward shuttle **failed on
+> hardware**: it worked for about 15 seconds after power-on, then lost its
+> fast-forward function until the next power cycle. The cause is in this
+> document's own §5 — the ceiling that "is remembered" and the step taken
+> for every recurring hiccup. Both are removed in st81. Sections 1–4 (the
+> st73/st79 comparison and the two model findings) stand; §5–§7 describe
+> code that no longer exists. Current: `docs/stem-tape-shuttle-st81.md`.
+
 st80 changes one thing: what a held FUNCTION + rocker does once it has become
 a shuttle (the "scrub", 750 ms into the hold). Everything else is st79.
 

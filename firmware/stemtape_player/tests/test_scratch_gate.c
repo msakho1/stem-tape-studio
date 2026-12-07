@@ -1404,7 +1404,7 @@ static uint32_t ceil_blk(st_scr_xport_t *x, int dir, uint32_t cap)
 }
 
 /* A shuttle that has arrived at its ceiling, with nothing in its way, on a
- * transport that has learned nothing. */
+ * transport that has only just been reset. */
 static void ceil_arrive(st_scr_xport_t *x, int dir)
 {
 	uint32_t i;
@@ -1522,7 +1522,8 @@ static void case_scrub_ceiling(void)
 	unsigned dir;
 
 	CASE("the shuttle holds one speed (st80): storage that keeps up is st73's scrub block "
-	     "for block; storage that does not is a slower tape, not a shaken one");
+	     "for block; storage that does not is a slower tape, not a shaken one -- and "
+	     "(st81) a hiccup costs nothing and no hold leaves anything for the next");
 
 	/* ---- THE RULES, on chosen caps ---------------------------------------- */
 	for (dir = 0; dir < 2u; dir++) {
@@ -1533,7 +1534,7 @@ static void case_scrub_ceiling(void)
 
 		ceil_arrive(&x, d);
 		CHECK(vabs(&x) == ST_SCR_SUSTAIN_Q16 && x.ceil_q16 == ST_SCR_SUSTAIN_Q16 &&
-		      x.ceil_dir == d && x.learned_q16 == 0u,
+		      x.ceil_dir == d,
 		      "%s: an unhindered shuttle runs at the sustained limit under a ceiling of it",
 		      nm);
 
@@ -1572,7 +1573,8 @@ static void case_scrub_ceiling(void)
 				break;
 			}
 		}
-		CHECK(i == 2000u && v == ST_SCR_SUSTAIN_Q16 && x.shorts == 0u && !x.lowered,
+		CHECK(i == 2000u && v == ST_SCR_SUSTAIN_Q16 && x.shorts == 0u &&
+		      x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
 		      "%s: two deep caps on arriving, then nothing: not measured, the ceiling "
 		      "untouched, the tape at the limit (block %u, %u short)", nm, (unsigned)i,
 		      (unsigned)x.shorts);
@@ -1611,8 +1613,9 @@ static void case_scrub_ceiling(void)
 			       "%u.%03ux .. %u.%03ux, %u swings\n", nm, (unsigned)first_drop,
 			       (unsigned)drops, X1000(x.ceil_q16), X1000(t.vmin), X1000(t.vmax),
 			       (unsigned)t.swings);
-			CHECK(first_drop != 0u && first_drop <= 2u * ST_SCR_SH_WIN + ST_SCR_SH_ARRIVE_MAX + 40u,
-			      "%s: a shortage is acted on within two windows of arriving (block %u)",
+			CHECK(first_drop != 0u &&
+			      first_drop <= ST_SCR_SH_RUN * ST_SCR_SH_WIN + ST_SCR_SH_ARRIVE_MAX + 40u,
+			      "%s: a shortage is acted on within ST_SCR_SH_RUN windows of arriving (block %u)",
 			      nm, (unsigned)first_drop);
 			CHECK(x.ceil_q16 < supply_q16 && x.ceil_q16 >= supply_q16 * 3u / 4u,
 			      "%s: the ceiling settles under what storage supplies, and not far "
@@ -1624,7 +1627,7 @@ static void case_scrub_ceiling(void)
 			CHECK(t.swings == 0u && t.vmax - t.vmin <= ST_RS_ONE / 50u,
 			      "%s: once settled the tape holds its speed: %u swings of 1%%, range %u",
 			      nm, (unsigned)t.swings, (unsigned)(t.vmax - t.vmin));
-			/* IN ONE STEP: the second short window says what storage
+			/* IN ONE STEP: the last short window of the run says what storage
 			 * supplies, and that is where the ceiling goes -- not down
 			 * a sixteenth at a time, each one paid for with more of
 			 * the tape being thrown about */
@@ -1632,116 +1635,164 @@ static void case_scrub_ceiling(void)
 			      (unsigned)drops);
 		}
 
-		/* AND IT IS REMEMBERED: the next hold climbs to what this one
-		 * found, and stays there from its first block */
+		/* st81: AND NOTHING IS REMEMBERED. The hold ends and leaves no
+		 * trace: the next one, either way, starts from the limit -- and on
+		 * the same storage finds the same speed again, by itself. */
 		{
 			const uint32_t found = x.ceil_q16;
-			uint32_t top = 0u, drops = 0u;
+			st_scr_xport_t fresh;
+			uint32_t drops = 0u, first = 0u;
 
 			ceil_rest(&x, 20u);
-			CHECK(x.ceil_dir == 0 && x.learned_q16 == found,
-			      "%s: the hold ends and leaves what it learned (%u, found %u)", nm,
-			      (unsigned)x.learned_q16, (unsigned)found);
+			CHECK(x.ceil_dir == 0, "%s: the hold has ended", nm);
 			b.level = 3060;
 			for (i = 0; i < 1500u; i++) {
 				v = bucket_blk(&x, d, &b);
+				if (i == 0u) {
+					first = x.ceil_q16;
+				}
 				drops += x.ceil_dropped ? 1u : 0u;
-				if (v > top) {
-					top = v;
-				}
 			}
-			CHECK(top == found && v == found && drops == 0u,
-			      "%s: the next hold climbs to %u and holds it for 8 s: peak %u, end %u, "
-			      "ceiling lowered %u times", nm, (unsigned)found, (unsigned)top,
-			      (unsigned)v, (unsigned)drops);
-			/* and the other way, and after the transport has stopped */
+			CHECK(first == ST_SCR_SUSTAIN_Q16,
+			      "%s: THE NEXT HOLD STARTED UNDER A CEILING OF %u, not the limit: "
+			      "something of the last hold was kept", nm, (unsigned)first);
+			CHECK(drops == 1u && x.ceil_q16 + (found >> 5) >= found &&
+			      x.ceil_q16 <= found + (found >> 5) && v == x.ceil_q16,
+			      "%s: on the same storage it finds the same speed again: %u, was %u "
+			      "(%u steps)", nm, (unsigned)x.ceil_q16, (unsigned)found, (unsigned)drops);
+			/* the other way, on storage with nothing wrong with it */
 			ceil_rest(&x, 4u);
-			st_scr_xport_rest(&x);
-			CHECK(x.learned_q16 >= found && !x.active && x.ceil_dir == 0,
-			      "%s: stopping the transport keeps it (%u)", nm, (unsigned)x.learned_q16);
-			for (i = 0; i < 200u; i++) {
+			for (i = 0; i < 400u; i++) {
 				v = ceil_blk(&x, -d, ST_SCR_CAP_FREE);
-			}
-			CHECK(v == x.ceil_q16 && v < ST_SCR_SUSTAIN_Q16,
-			      "%s: and a shuttle the other way starts from it too (%u)", nm, (unsigned)v);
-			st_scr_xport_reset(&x);
-			CHECK(x.learned_q16 == 0u, "%s: only a reset forgets", nm);
-		}
-
-		/* AND IT DOES NOT CREEP BACK UP: not during a hold, and not between
-		 * holds however long and clean they are. One speed, and the same
-		 * one next time. */
-		st_scr_xport_reset(&x);
-		x.learned_q16 = ST_RS_ONE;
-		{
-			uint32_t h;
-
-			for (h = 0; h < 8u; h++) {
-				for (i = 0; i < 600u; i++) {
-					(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
-					if (x.ceil_q16 != ST_RS_ONE) {
-						break;
-					}
+				if (x.ceil_q16 != ST_SCR_SUSTAIN_Q16) {
+					break;
 				}
-				CHECK(i == 600u && vabs(&x) == ST_RS_ONE,
-				      "%s: clean hold %u: the ceiling moved (block %u, %u)", nm,
-				      (unsigned)h + 1u, (unsigned)i, (unsigned)x.ceil_q16);
-				ceil_rest(&x, 3u);
-				CHECK(x.learned_q16 == ST_RS_ONE,
-				      "%s: after clean hold %u the next would start at %u, not %u",
-				      nm, (unsigned)h + 1u, (unsigned)x.learned_q16, (unsigned)ST_RS_ONE);
 			}
+			CHECK(i == 400u && v == ST_SCR_SUSTAIN_Q16,
+			      "%s: A SHUTTLE THE OTHER WAY, AFTER ONE THAT WAS SLOWED, did not "
+			      "run at the limit (block %u, ceiling %u, speed %u)", nm, (unsigned)i,
+			      (unsigned)x.ceil_q16, (unsigned)v);
+			/* and back again: what slowed it has gone, and so has the slowing */
+			ceil_rest(&x, 4u);
+			for (i = 0; i < 400u; i++) {
+				v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+			}
+			CHECK(v == ST_SCR_SUSTAIN_Q16 && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+			      "%s: the shortage has gone and the shuttle is still slowed (%u)", nm,
+			      (unsigned)v);
+			/* stopping the transport leaves exactly a reset behind */
+			st_scr_xport_rest(&x);
+			st_scr_xport_reset(&fresh);
+			CHECK(memcmp(&x, &fresh, sizeof(x)) == 0,
+			      "%s: st_scr_xport_rest() left something behind", nm);
 		}
 
-		/* ENOUGH, BUT NOT JUST NOW: one cap, long after arriving, and again
-		 * later. The first is let pass; each one after takes a sixteenth
-		 * -- an eighth if it threw the tape a quarter down or more -- and
-		 * never below the drag for that. Even hiccups are deep, odd ones
-		 * shallow. */
+		/* ENOUGH, BUT NOT JUST NOW (st81): one cap, long after arriving, and
+		 * again later, thirty times -- deep ones and shallow ones. EACH IS
+		 * LET PASS. st80 took an eighth or a sixteenth off the ceiling for
+		 * every one after the first and ended this loop at the drag: a
+		 * shuttle slower than the song, for hiccups no slower speed would
+		 * have prevented. */
 		ceil_arrive(&x, d);
 		for (i = 0; i < 200u; i++) {
 			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
 		}
 		{
-			uint32_t k, drops = 0u, expect = ST_SCR_SUSTAIN_Q16;
+			uint32_t k, drops = 0u, back_by = 0u;
 
 			for (k = 0; k < 30u; k++) {
-				const uint32_t before = x.ceil_q16;
-				uint32_t dropped = 0u;
-
 				const bool is_deep = (k % 2u == 0u);
+				uint32_t at = 0u;
 
-				(void)ceil_blk(&x, d, is_deep ? before / 2u
-							      : before - before / 10u);   /* the hiccup */
+				(void)ceil_blk(&x, d, is_deep ? ST_SCR_SUSTAIN_Q16 / 2u
+							      : ST_SCR_SUSTAIN_Q16 -
+								ST_SCR_SUSTAIN_Q16 / 10u);   /* the hiccup */
 				for (i = 0; i < 200u; i++) {
-					(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
-					dropped += x.ceil_dropped ? 1u : 0u;
-				}
-				if (k == 0u) {
-					CHECK(dropped == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
-					      "%s: one hiccup in a long hold: let pass", nm);
-				} else if (before > ST_SCR_DRAG_Q16) {
-					expect -= expect >> (is_deep ? ST_SCR_SH_DEEP_SHIFT
-								     : ST_SCR_SH_STEP_SHIFT);
-					if (expect < ST_SCR_DRAG_Q16) {
-						expect = ST_SCR_DRAG_Q16;
+					v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+					drops += x.ceil_dropped ? 1u : 0u;
+					if (at == 0u && v == ST_SCR_SUSTAIN_Q16) {
+						at = i + 1u;
 					}
-					CHECK(dropped == 1u && x.ceil_q16 == expect,
-					      "%s: hiccup %u (%s): the ceiling comes down %s, once "
-					      "(%u, want %u, %u drops)", nm, k + 1u,
-					      is_deep ? "deep" : "shallow",
-					      is_deep ? "an eighth" : "a sixteenth", (unsigned)x.ceil_q16,
-					      (unsigned)expect, (unsigned)dropped);
-				} else {
-					CHECK(dropped == 0u && x.ceil_q16 == ST_SCR_DRAG_Q16,
-					      "%s: hiccup %u, at the drag: no lower for that (%u)", nm,
-					      k + 1u, (unsigned)x.ceil_q16);
 				}
-				drops += dropped;
-				CHECK(vabs(&x) == x.ceil_q16, "%s: and the tape is back at its ceiling", nm);
+				if (at > back_by) {
+					back_by = at;
+				}
+				if (x.ceil_q16 != ST_SCR_SUSTAIN_Q16 || v != ST_SCR_SUSTAIN_Q16) {
+					break;
+				}
 			}
-			CHECK(x.ceil_q16 == ST_SCR_DRAG_Q16 && drops >= 5u, "%s: thirty hiccups end at "
-			      "the drag (%u)", nm, (unsigned)x.ceil_q16);
+			CHECK(k == 30u && drops == 0u,
+			      "%s: HICCUP %u (of 30, a second apart) LOWERED THE CEILING to %u -- "
+			      "st80's ratchet (%u drops)", nm, k + 1u, (unsigned)x.ceil_q16,
+			      (unsigned)drops);
+			CHECK(back_by != 0u && back_by <= 32u,
+			      "%s: and after each the tape is back at the limit within %u blocks",
+			      nm, (unsigned)back_by);
+			CHECK(x.shorts >= 30u, "%s: (they were seen: %u short windows)", nm,
+			      (unsigned)x.shorts);
+		}
+		/* THREE HICCUPS IN HALF A SECOND, each throwing the tape to just over
+		 * the drag -- from where the climb back is at its slowest, a whole
+		 * window of it. Five windows running are under the ceiling and only
+		 * three of them were pushed there; the others are the climb, which
+		 * is the same hole and not another one. Still hiccups. */
+		ceil_arrive(&x, d);
+		for (i = 0; i < 200u; i++) {
+			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+		}
+		{
+			uint32_t k, drops = 0u;
+
+			for (k = 0; k < 10u; k++) {
+				for (i = 0; i < 400u; i++) {
+					v = ceil_blk(&x, d, (i == 0u || i == 40u || i == 80u)
+							    ? ST_SCR_DRAG_Q16 + ST_RS_ONE / 32u
+							    : ST_SCR_CAP_FREE);
+					drops += x.ceil_dropped ? 1u : 0u;
+				}
+			}
+			CHECK(drops == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16 && v == ST_SCR_SUSTAIN_Q16,
+			      "%s: ten bursts of three hiccups: the climb out of a hole was counted "
+			      "as more holes (ceiling %u, %u drops)", nm,
+			      (unsigned)x.ceil_q16, (unsigned)drops);
+		}
+		/* ...but two short windows running are not a hiccup, at any point in
+		 * a hold: that is storage not keeping up, and it is acted on */
+		ceil_arrive(&x, d);
+		for (i = 0; i < 1000u; i++) {
+			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+		}
+		for (i = 0; i < 8u * ST_SCR_SH_WIN && x.ceil_q16 == ST_SCR_SUSTAIN_Q16; i++) {
+			(void)ceil_blk(&x, d, (i % 4u == 3u) ? ST_RS_ONE : ST_SCR_CAP_FREE);
+		}
+		CHECK(x.ceil_q16 < ST_SCR_SUSTAIN_Q16 && x.ceil_q16 >= ST_SCR_CEIL_FLOOR_Q16 &&
+		      i > (ST_SCR_SH_RUN - 1u) * ST_SCR_SH_WIN && i <= (ST_SCR_SH_RUN + 1u) * ST_SCR_SH_WIN,
+		      "%s: a shortage that begins five seconds into a hold is acted on after "
+		      "ST_SCR_SH_RUN windows of it, and not before (block %u, ceiling %u)", nm,
+		      (unsigned)i, (unsigned)x.ceil_q16);
+
+		/* st81: AND NEVER TO THE SONG'S OWN SPEED OR UNDER IT. Storage that
+		 * supplies next to nothing: the governor holds the tape to what
+		 * there is, block by block, and the ceiling stops a sixteenth over
+		 * the song's speed. */
+		ceil_arrive(&x, d);
+		memset(&b, 0, sizeof(b));
+		b.level = 3060;
+		b.supply = 128u;                                  /* half the song's speed */
+		b.batch = 1530u;
+		{
+			uint32_t lowest = UINT32_MAX;
+
+			for (i = 0; i < 6000u; i++) {
+				(void)bucket_blk(&x, d, &b);
+				if (x.ceil_q16 < lowest) {
+					lowest = x.ceil_q16;
+				}
+			}
+			CHECK(lowest == ST_SCR_CEIL_FLOOR_Q16 && lowest > ST_RS_ONE,
+			      "%s: on storage that supplies half the song's speed the ceiling "
+			      "went to %u (floor %u, the song's speed %u)", nm, (unsigned)lowest,
+			      (unsigned)ST_SCR_CEIL_FLOOR_Q16, (unsigned)ST_RS_ONE);
 		}
 
 		/* THE STEP ITSELF IS NOT MEASURED: a ceiling just lowered, and the
@@ -1751,7 +1802,7 @@ static void case_scrub_ceiling(void)
 		b.level = 3060;
 		b.supply = 306u;
 		b.batch = 1530u;
-		for (i = 0; i < 400u && !x.lowered; i++) {
+		for (i = 0; i < 400u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16; i++) {
 			(void)bucket_blk(&x, d, &b);
 		}
 		{
@@ -1809,7 +1860,6 @@ static void case_scrub_ceiling(void)
 
 	/* ---- A STROKE HAS NO CEILING ---------------------------------------- */
 	st_scr_xport_reset(&x);
-	x.learned_q16 = ST_RS_ONE;                    /* even with one learned */
 	for (i = 0; i < 400u; i++) {
 		const uint32_t cmd = ST_SCR_CMD_ON | ((i / 40u) % 2u ? ST_SCR_CMD_FWD : ST_SCR_CMD_BACK) |
 				     (((i / 40u) & ST_SCR_CMD_SEQ_MASK >> ST_SCR_CMD_SEQ_SHIFT)
@@ -1821,14 +1871,31 @@ static void case_scrub_ceiling(void)
 		}
 	}
 	CHECK(i == 400u, "ten governed strokes: a stroke acquired a ceiling at block %u", (unsigned)i);
-	st_scr_xport_reset(&x);
-	x.learned_q16 = ST_RS_ONE;
+	/* ...nor does a shuttle that was slowed leave one for the stroke after */
+	ceil_arrive(&x, 1);
+	{
+		bucket_t b;
+
+		memset(&b, 0, sizeof(b));
+		b.level = 3060;
+		b.supply = 306u;
+		b.batch = 1530u;
+		for (i = 0; i < 600u; i++) {
+			(void)bucket_blk(&x, 1, &b);
+		}
+		CHECK(x.ceil_q16 < ST_SCR_SUSTAIN_Q16, "(the shuttle before the stroke was slowed)");
+	}
+	ceil_rest(&x, 30u);
+	for (i = 0; i < 40u; i++) {
+		(void)st_scr_xport_block(&x, 0u, 0u, ST_SCR_CAP_FREE);     /* let go */
+	}
+	CHECK(!x.active, "(and the hand is off the tape)");
 	(void)st_scr_xport_block(&x, CMD_FWD, 0u, ST_SCR_CAP_FREE);
 	v = vabs(&x);
 	(void)st_scr_xport_block(&x, CMD_FWD, 0u, ST_SCR_CAP_FREE);
 	v = (vabs(&x) > v) ? vabs(&x) : v;
 	CHECK(v == ST_SCR_PEAK_Q16, "a stroke is thrown to the peak whatever the shuttle "
-	      "has learned (%u)", (unsigned)v);
+	      "before it did (%u)", (unsigned)v);
 
 	/* ---- ON THE STORAGE MODEL: THE ROCKER HELD, AND NOTHING ELSE -----------
 	 *
@@ -1843,7 +1910,12 @@ static void case_scrub_ceiling(void)
 	 * eight seconds. A held rocker is allowed one speed.
 	 */
 	{
-		static const uint32_t avail[] = { 4300u, 3700u, 3500u, 3200u, 2900u, 2600u, 2300u };
+		/* st81: down to 3200 us, where storage supplies 1.196x and the
+		 * shuttle settles at 1.12x. Under that the model cannot supply
+		 * even the song's speed and a sixteenth (2900 us is 0.997x):
+		 * there is no fast-forward to be had, and what the ceiling does
+		 * then -- stop at its floor -- is in the rules above. */
+		static const uint32_t avail[] = { 4300u, 3700u, 3500u, 3200u };
 		unsigned a;
 
 		for (a = 0; a < sizeof(avail) / sizeof(avail[0]); a++) {
@@ -1856,7 +1928,7 @@ static void case_scrub_ceiling(void)
 				uint32_t drops2 = 0u, top2 = 0u;
 				const bool healthy = (avail[a] >= 3700u);
 
-				machine(0, dir ? 60000u : 6000u);
+				machine(0, dir ? 112000u : 6000u);
 				ST.avail_us = avail[a];
 				cmd_blocks(go, 150u);
 				O.scr_stalled = 0u;
@@ -1891,8 +1963,7 @@ static void case_scrub_ceiling(void)
 				if (healthy) {
 					/* st73's shuttle, block for block: the ceiling never
 					 * moves, so min(ceiling, cap) is min(limit, cap) */
-					CHECK(drops == 0u && found == ST_SCR_SUSTAIN_Q16 &&
-					      SCR.learned_q16 == 0u,
+					CHECK(drops == 0u && found == ST_SCR_SUSTAIN_Q16,
 					      "%s on storage that keeps up: the ceiling was lowered %u "
 					      "times", nm, (unsigned)drops);
 					CHECK(t.vmax == ST_SCR_SUSTAIN_Q16 &&
@@ -1930,91 +2001,56 @@ static void case_scrub_ceiling(void)
 					      (unsigned)found);
 				}
 
-				/* THE ROCKER LET GO, AND HELD AGAIN. The second hold is
-				 * steady from the block it arrives: smooth up to a speed
-				 * already known, and no relearning. */
-				cmd_blocks(CMD_REST, 60u);
-				cmd_blocks(go, 150u);
-				steady_reset(&t2, ST_RS_ONE / 100u);
+				/* THE ROCKER LET GO, AND HELD AGAIN, SEVEN TIMES (st81).
+				 * Every hold starts from the limit -- nothing is carried --
+				 * and every one ends up where the first did: no hold is
+				 * any slower for the ones before it. */
+				(void)t2; (void)drops2; (void)top2;
 				{
-					uint32_t prev = vabs(&SCR), fell = 0u;
+					uint32_t h, hi = 0u, lo = UINT32_MAX, swings7 = 0u, carried = 0u;
 
-					for (i = 0; i < 1500u; i++) {
-						const uint32_t vv_before = vabs(&SCR);
-
-						cmd_blocks(sh, 1u);
-						drops2 += SCR.ceil_dropped ? 1u : 0u;
-						if (vabs(&SCR) > top2) {
-							top2 = vabs(&SCR);
-						}
-						/* the way up is a climb: it does not fall back */
-						if (!healthy && i < 64u && vabs(&SCR) + ST_RS_ONE / 50u < vv_before) {
-							fell++;
-						}
-						if (i >= 64u) {
-							steady_feed(&t2, vabs(&SCR));
-						}
-						prev = vabs(&SCR);
-					}
-					(void)prev;
-					printf("    %s, streamer %u us, held again: climbs to %u.%03ux; "
-					       "from 0.34 s on %u.%03ux .. %u.%03ux, %u swings, ceiling "
-					       "lowered %u times\n", nm, (unsigned)avail[a], X1000(top2),
-					       X1000(t2.vmin), X1000(t2.vmax), (unsigned)t2.swings,
-					       (unsigned)drops2);
-					CHECK(fell == 0u, "%s %u us, held again: the climb fell back %u "
-					      "times", nm, (unsigned)avail[a], (unsigned)fell);
-				}
-				CHECK(top2 <= found, "%s %u us, held again: it climbed to %u, past the "
-				      "%u the first hold found", nm, (unsigned)avail[a], (unsigned)top2,
-				      (unsigned)found);
-				if (!healthy) {
-					CHECK(drops2 == 0u && t2.swings == 0u &&
-					      t2.vmax - t2.vmin <= ST_RS_ONE / 50u,
-					      "%s %u us, HELD AGAIN: steady from the start is %u.%03ux .. "
-					      "%u.%03ux, %u swings, %u steps", nm, (unsigned)avail[a],
-					      X1000(t2.vmin), X1000(t2.vmax), (unsigned)t2.swings,
-					      (unsigned)drops2);
-				}
-
-				/* AND AGAIN, SIX TIMES. No hold after the first relearns:
-				 * what one found, the next starts at -- it is not pushed a
-				 * little over the edge every few holds to find it again. */
-				if (!healthy) {
-					uint32_t h, drops6 = 0u, swings6 = 0u, hi = 0u, lo = UINT32_MAX;
-
-					for (h = 0; h < 6u; h++) {
-						steady_t t6;
+					for (h = 0; h < 7u; h++) {
+						steady_t t7;
 
 						cmd_blocks(CMD_REST, 40u);
 						cmd_blocks(go, 150u);
-						steady_reset(&t6, ST_RS_ONE / 100u);
-						for (i = 0; i < 560u; i++) {            /* 3 s each */
+						steady_reset(&t7, ST_RS_ONE / 100u);
+						for (i = 0; i < 750u; i++) {            /* 4 s each */
 							cmd_blocks(sh, 1u);
-							drops6 += SCR.ceil_dropped ? 1u : 0u;
-							if (i >= 64u) {
-								steady_feed(&t6, vabs(&SCR));
+							if (i == 0u && SCR.ceil_q16 != ST_SCR_SUSTAIN_Q16) {
+								carried++;
+							}
+							if (i >= 375u) {
+								steady_feed(&t7, vabs(&SCR));
 							}
 						}
-						swings6 += t6.swings;
-						if (t6.vmax > hi) {
-							hi = t6.vmax;
+						swings7 += t7.swings;
+						if (t7.vmax > hi) {
+							hi = t7.vmax;
 						}
-						if (t6.vmin < lo) {
-							lo = t6.vmin;
+						if (t7.vmin < lo) {
+							lo = t7.vmin;
 						}
 					}
-					printf("    %s, streamer %u us, six more holds of 3 s: %u.%03ux .. "
-					       "%u.%03ux across all six, %u swings, ceiling lowered %u "
-					       "times\n", nm, (unsigned)avail[a], X1000(lo), X1000(hi),
-					       (unsigned)swings6, (unsigned)drops6);
-					CHECK(drops6 == 0u && swings6 == 0u,
-					      "%s %u us: SIX MORE HOLDS, and %u of them had to relearn "
-					      "(%u swings)", nm, (unsigned)avail[a], (unsigned)drops6,
-					      (unsigned)swings6);
-					CHECK(hi - lo <= ST_RS_ONE / 16u,
-					      "%s %u us: six holds ran at speeds %u apart", nm,
-					      (unsigned)avail[a], (unsigned)(hi - lo));
+					printf("    %s, streamer %u us, seven more holds of 4 s: their second "
+					       "halves run %u.%03ux .. %u.%03ux across all seven, %u swings\n",
+					       nm, (unsigned)avail[a], X1000(lo), X1000(hi), (unsigned)swings7);
+					CHECK(carried == 0u,
+					      "%s %u us: %u OF SEVEN LATER HOLDS STARTED UNDER A CEILING "
+					      "LEFT BY AN EARLIER ONE", nm, (unsigned)avail[a], (unsigned)carried);
+					/* (on storage that keeps up the 1% detector sees st73's
+					 * own 1/64 easing, every batch: that is the shuttle
+					 * everyone accepted, and its range is what is held) */
+					CHECK(healthy ? (lo >= ST_SCR_SUSTAIN_Q16 * 97u / 100u)
+						      : (swings7 == 0u),
+					      "%s %u us: seven more holds, and their settled halves ran "
+					      "%u.%03ux .. %u.%03ux with %u swings", nm, (unsigned)avail[a],
+					      X1000(lo), X1000(hi), (unsigned)swings7);
+					/* NO PROGRESSIVE DEGRADATION: the slowest of seven
+					 * holds is within a sixteenth of what the first found */
+					CHECK(lo + (found >> 4) >= found - (found >> 6) && hi <= ST_SCR_SUSTAIN_Q16,
+					      "%s %u us: THE FIRST HOLD RAN AT %u.%03ux AND A LATER ONE AT "
+					      "%u.%03ux", nm, (unsigned)avail[a], X1000(found), X1000(lo));
 				}
 
 				/* RELEASE: the hand comes off, the tape goes back to the
@@ -2044,9 +2080,8 @@ static void case_scrub_ceiling(void)
 	 *
 	 * Storage that keeps up, and a shuttle run into the last frame, then
 	 * into the first. The governor eases the tape into both -- deeply, for
-	 * a second or so -- and none of it is storage refusing anything. If it
-	 * were learned, the next shuttle anywhere in the song would start at
-	 * whatever the tape was doing as it ran out of song.
+	 * a second or so -- and none of it is storage refusing anything, and
+	 * the ceiling of the hold it happens in does not move for it.
 	 */
 	for (dir = 0; dir < 2u; dir++) {
 		const char *const nm = dir ? "backward into the first frame" : "forward into the last frame";
@@ -2085,8 +2120,7 @@ static void case_scrub_ceiling(void)
 		      "lowered %u times to %u, %u short windows", nm, (unsigned)drops,
 		      (unsigned)SCR.ceil_q16, (unsigned)shorts);
 		cmd_blocks(CMD_REST, 10u);
-		CHECK(SCR.learned_q16 == 0u, "%s: and nothing was learned from it (%u)", nm,
-		      (unsigned)SCR.learned_q16);
+		CHECK(SCR.ceil_dir == 0, "%s: and the hold is over", nm);
 		check_invariants("the shuttle at the ends of the song");
 	}
 	/* ...and the rule itself: told the edge is the song's, the deepest caps
@@ -2104,79 +2138,280 @@ static void case_scrub_ceiling(void)
 	}
 	CHECK(i == 600u && x.shorts == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
 	      "caps at the song's own edge were measured (block %u)", (unsigned)i);
-	for (i = 0; i < 600u && !x.lowered; i++) {
+	for (i = 0; i < 600u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16; i++) {
 		(void)ceil_blk(&x, 1, (i % 7u == 6u) ? ST_SCR_CRAWL_Q16 : ST_SCR_CAP_FREE);
 	}
-	CHECK(x.lowered && i < 200u, "the same caps, not at the song's edge, are storage "
+	CHECK(x.ceil_q16 < ST_SCR_SUSTAIN_Q16 && i < 200u, "the same caps, not at the song's edge, are storage "
 	      "falling short: the say-so lasts one block and no longer (block %u)", (unsigned)i);
 
-	/* ---- AND WITH STORAGE THAT STUMBLES -------------------------------------
+	/* ---- st81: WHAT ST80 DID ON THE DEVICE, REPRODUCED ---------------------
 	 *
-	 * The same hold, the streamer's time a block now varying by 300 us
-	 * either way at random, and once every two seconds a block in which it
-	 * gets none at all -- a slow read, a burst of control work. In st73's
-	 * code and st79's every one of those throws a 1.5x shuttle to half
-	 * speed, for as long as the rocker is held. Here the first few are how
-	 * the ceiling finds a speed with enough in hand, and after that they
-	 * do not reach the tape.
+	 * "Forward shuttle works as intended for approximately 15 seconds after
+	 * power-on. Forward shuttle then begins fluctuating in speed and
+	 * eventually loses its fast-forward functionality. Subsequent forward
+	 * shuttle attempts do not restore the intended behavior. Power cycling
+	 * temporarily restores [it], but the problem returns. Backward shuttle
+	 * works perfectly."
+	 *
+	 * Storage that DOES keep up with 1.5x, and every 2.5 s a hiccup it cannot
+	 * hide: the streamer gets nothing for one, two or three blocks (5 to
+	 * 16 ms -- this device's own measured worst read is 16.1 ms,
+	 * ST_LAT_READ_WORST_US, and a 1.5x shuttle has 2.6 ms in hand). One
+	 * forward hold of 24 s, then three more: forward, backward, forward.
+	 *
+	 * st80, on exactly this (measured with its own st_scratch.h; the two-
+	 * block row): the hold's 2 s means run 1.46 1.49 1.33 1.21 1.10 1.00
+	 * 1.00 1.00 0.97 0.94 0.94 0.94 -- under the song's own speed from the
+	 * sixteenth second -- and every later hold, either way, runs at 0.94x.
+	 * Forward that is no fast-forward at all. Backward it is still a tape
+	 * going backward, and steady. ONE state, shared by both directions and
+	 * kept until power-off, heard as one direction failing.
+	 *
+	 * What is required of a hold here is what the report asks for: it is as
+	 * fast in its last two seconds as in its first, every later hold is as
+	 * fast as the first, in both directions, and none of them comes down to
+	 * the song's own speed.
 	 */
 	{
-		static const uint32_t avail[] = { 4300u, 3500u, 2900u };
-		unsigned a;
+		static const uint32_t hole[] = { 1u, 2u, 3u };
+		unsigned hsel;
 
-		for (a = 0; a < sizeof(avail) / sizeof(avail[0]); a++) {
-			for (dir = 0; dir < 2u; dir++) {
-				const char *const nm = dir ? "backward" : "forward ";
-				const uint32_t sh = dir ? CMD_BAKS : CMD_FWDS;
-				steady_t early, late;
-				uint32_t drops = 0u, rose = 0u, last = ST_SCR_SUSTAIN_Q16;
-				uint32_t deep_late = 0u;
+		for (hsel = 0; hsel < sizeof(hole) / sizeof(hole[0]); hsel++) {
+			static const struct {
+				const char *nm;
+				int back;
+				uint32_t blocks;
+			} holds[] = {
+				{ "forward, 24 s", 0, 4500u }, { "forward again", 0, 1500u },
+				{ "backward", 1, 1500u },      { "forward again", 0, 1500u },
+				{ "backward again", 1, 1500u },
+			};
+			unsigned hd;
+			uint32_t tick = 0u, first_bucket = 0u;
 
-				machine(0, dir ? 100000u : 6000u);
-				ST.avail_us = avail[a];
-				cmd_blocks(dir ? CMD_BACK : CMD_FWD, 150u);
-				O.scr_stalled = 0u;
-				g_cseed = 0xBEEFu + avail[a] + dir;
-				steady_reset(&early, ST_RS_ONE / 20u);
-				steady_reset(&late, ST_RS_ONE / 20u);
-				for (i = 0; i < 9000u; i++) {                 /* 48 s */
-					ST.avail_us = avail[a] - 300u + (crnd() % 601u);
-					if (i % 375u == 374u) {
-						ST.avail_us = 0u;
+			machine(0, 6000u);
+			ST.avail_us = 4300u;
+			O.scr_stalled = 0u;
+			for (hd = 0; hd < sizeof(holds) / sizeof(holds[0]); hd++) {
+				const uint32_t go = holds[hd].back ? CMD_BACK : CMD_FWD;
+				const uint32_t sh = holds[hd].back ? CMD_BAKS : CMD_FWDS;
+				uint32_t drops = 0u, slowest_bucket = UINT32_MAX, last_bucket = 0u;
+				uint32_t under_song = 0u, n = 0u, carried = 0u;
+				uint64_t sum = 0u;
+				const int64_t at0 = xq16();
+				int64_t gained;
+
+				for (i = 0; i < 150u + holds[hd].blocks; i++) {
+					ST.avail_us = (++tick % 470u < hole[hsel]) ? 0u : 4300u;
+					cmd_blocks(i < 150u ? go : sh, 1u);
+					if (i < 150u) {
+						continue;
 					}
-					cmd_blocks(sh, 1u);
+					if (i == 150u && SCR.ceil_q16 != ST_SCR_SUSTAIN_Q16) {
+						carried++;
+					}
 					drops += SCR.ceil_dropped ? 1u : 0u;
-					rose += (SCR.ceil_q16 > last) ? 1u : 0u;
-					last = SCR.ceil_q16;
-					if (i >= 188u && i < 3000u) {
-						steady_feed(&early, vabs(&SCR));
-					} else if (i >= 6000u) {
-						steady_feed(&late, vabs(&SCR));
-						if (vabs(&SCR) + (SCR.ceil_q16 >> 2) < SCR.ceil_q16) {
-							deep_late++;
+					sum += vabs(&SCR);
+					n++;
+					if ((i - 150u) % 375u == 374u) {              /* a 2 s bucket */
+						const uint32_t mean = (uint32_t)(sum / n);
+
+						if (hd == 0u && first_bucket == 0u && i >= 150u + 749u) {
+							first_bucket = mean;      /* the first settled one */
 						}
+						if (i >= 150u + 749u && mean < slowest_bucket) {
+							slowest_bucket = mean;
+						}
+						under_song += (mean <= ST_RS_ONE) ? 1u : 0u;
+						last_bucket = mean;
+						sum = 0u;
+						n = 0u;
 					}
 				}
-				printf("    %s, streamer %u us +-300 and a hole every 2 s: first 16 s "
-				       "%u.%03ux .. %u.%03ux, %u swings of 5%%; last 16 s %u.%03ux .. "
-				       "%u.%03ux, %u swings; ceiling %u.%03ux after %u steps\n", nm,
-				       (unsigned)avail[a], X1000(early.vmin), X1000(early.vmax),
-				       (unsigned)early.swings, X1000(late.vmin), X1000(late.vmax),
-				       (unsigned)late.swings, X1000(SCR.ceil_q16), (unsigned)drops);
-				CHECK(O.scr_stalled == 0u, "%s %u us, stumbling: %u blocks stalled", nm,
-				      (unsigned)avail[a], (unsigned)O.scr_stalled);
-				CHECK(rose == 0u, "%s %u us, stumbling: the ceiling rose %u times", nm,
-				      (unsigned)avail[a], (unsigned)rose);
-				/* eight holes fall in the last 16 s. A shuttle with nothing
-				 * in hand swings twice for each. */
-				CHECK(late.swings <= 4u && deep_late <= 40u,
-				      "%s %u us, stumbling: IN THE LAST 16 s THE SPEED STILL SWUNG %u "
-				      "TIMES (%u blocks a quarter under its ceiling)", nm,
-				      (unsigned)avail[a], (unsigned)late.swings, (unsigned)deep_late);
-				CHECK(SCR.ceil_q16 >= ST_SCR_CEIL_FLOOR_Q16 && drops <= 12u,
-				      "%s %u us, stumbling: ceiling %u after %u steps", nm,
-				      (unsigned)avail[a], (unsigned)SCR.ceil_q16, (unsigned)drops);
-				check_invariants("the shuttle on storage that stumbles");
+				/* what the hold was FOR: tape gained on the song (forward)
+				 * or taken back (backward), against simply playing */
+				gained = (xq16() - at0) / 65536 -
+					 (int64_t)(150u + holds[hd].blocks) * BLK_FRAMES;
+				printf("    a %u-block hiccup every 2.5 s, %s: slowest 2 s mean "
+				       "%u.%03ux, last %u.%03ux, ceiling %u.%03ux (lowered %u times); "
+				       "%+lld s of tape against playing\n", (unsigned)hole[hsel],
+				       holds[hd].nm, X1000(slowest_bucket), X1000(last_bucket),
+				       X1000(SCR.ceil_q16), (unsigned)drops, (long long)(gained / 48000));
+				CHECK(carried == 0u, "%u-block hiccups, %s: THE HOLD STARTED UNDER A "
+				      "CEILING AN EARLIER ONE LEFT", (unsigned)hole[hsel], holds[hd].nm);
+				CHECK(drops == 0u && SCR.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+				      "%u-block hiccups, %s: A HICCUP LOWERED THE CEILING (%u times, to "
+				      "%u.%03ux) -- st80's ratchet", (unsigned)hole[hsel], holds[hd].nm,
+				      (unsigned)drops, X1000(SCR.ceil_q16));
+				CHECK(under_song == 0u,
+				      "%u-block hiccups, %s: %u TWO-SECOND STRETCHES AT OR UNDER THE "
+				      "SONG'S OWN SPEED: the fast-forward was lost", (unsigned)hole[hsel],
+				      holds[hd].nm, (unsigned)under_song);
+				/* NO DEGRADATION: within a hold, and from hold to hold */
+				CHECK(first_bucket != 0u &&
+				      /* (a 16 ms hole every 2.5 s is itself 2% of the tape) */
+				      slowest_bucket + (first_bucket >> 5) >= first_bucket &&
+				      last_bucket + (first_bucket >> 5) >= first_bucket,
+				      "%u-block hiccups, %s: IT SLOWED AS IT WENT ON -- %u.%03ux at "
+				      "first, %u.%03ux at its slowest, %u.%03ux at the end",
+				      (unsigned)hole[hsel], holds[hd].nm, X1000(first_bucket),
+				      X1000(slowest_bucket), X1000(last_bucket));
+				CHECK(holds[hd].back
+					? gained < -(int64_t)holds[hd].blocks * BLK_FRAMES * 2
+					: gained > (int64_t)holds[hd].blocks * BLK_FRAMES * 2 / 5,
+				      "%u-block hiccups, %s: %lld frames against playing: not a "
+				      "shuttle", (unsigned)hole[hsel], holds[hd].nm, (long long)gained);
+				cmd_blocks(CMD_REST, 30u);
+				cmd_blocks(0u, 170u);
+			}
+			CHECK(O.scr_stalled == 0u, "%u-block hiccups: %u blocks stalled",
+			      (unsigned)hole[hsel], (unsigned)O.scr_stalled);
+			check_invariants("the shuttle through hiccups");
+		}
+	}
+
+	/* ---- st81: ONE DIRECTION'S TROUBLE IS ITS OWN, AND GOES WHEN IT GOES ----
+	 *
+	 * Storage that is NOT the same both ways -- which the model above never
+	 * was, and a device may be. The streamer short of 1.5x while the tape
+	 * goes one way and not the other: the short direction settles under its
+	 * supply, in that hold; the other runs at the limit as if nothing had
+	 * happened; and when the shortage is gone, so is the slowing. st80 took
+	 * the slower direction's ceiling for both, for good.
+	 */
+	for (dir = 0; dir < 2u; dir++) {
+		const char *const nm = dir ? "backward short, forward not"
+					   : "forward short, backward not";
+		const uint32_t slow_go = dir ? CMD_BACK : CMD_FWD, slow_sh = dir ? CMD_BAKS : CMD_FWDS;
+		const uint32_t fast_go = dir ? CMD_FWD : CMD_BACK, fast_sh = dir ? CMD_FWDS : CMD_BAKS;
+		uint32_t round, slow_ceil = 0u;
+
+		machine(0, 40000u);
+		for (round = 0; round < 3u; round++) {
+			steady_t t;
+			uint32_t drops = 0u;
+
+			/* the short direction */
+			ST.avail_us = 3200u;
+			cmd_blocks(slow_go, 150u);
+			steady_reset(&t, ST_RS_ONE / 100u);
+			for (i = 0; i < 1125u; i++) {
+				cmd_blocks(slow_sh, 1u);
+				if (i >= 563u) {
+					steady_feed(&t, vabs(&SCR));
+				}
+			}
+			if (round == 0u) {
+				slow_ceil = SCR.ceil_q16;
+			}
+			CHECK(SCR.ceil_q16 < ST_SCR_SUSTAIN_Q16 && SCR.ceil_q16 > ST_RS_ONE &&
+			      t.swings == 0u && SCR.ceil_q16 + (slow_ceil >> 5) >= slow_ceil,
+			      "%s, round %u: the short direction settled at %u.%03ux (first round "
+			      "%u.%03ux), %u swings", nm, round + 1u, X1000(SCR.ceil_q16),
+			      X1000(slow_ceil), (unsigned)t.swings);
+			cmd_blocks(CMD_REST, 30u);
+			/* the other one */
+			ST.avail_us = 4300u;
+			cmd_blocks(fast_go, 150u);
+			steady_reset(&t, ST_RS_ONE / 100u);
+			for (i = 0; i < 1125u; i++) {
+				cmd_blocks(fast_sh, 1u);
+				drops += SCR.ceil_dropped ? 1u : 0u;
+				if (i >= 188u) {
+					steady_feed(&t, vabs(&SCR));
+				}
+			}
+			CHECK(drops == 0u && SCR.ceil_q16 == ST_SCR_SUSTAIN_Q16 &&
+			      t.vmin >= ST_SCR_SUSTAIN_Q16 * 97u / 100u,
+			      "%s, round %u: THE OTHER DIRECTION PAID FOR IT: ceiling %u.%03ux, "
+			      "slowest %u.%03ux", nm, round + 1u, X1000(SCR.ceil_q16), X1000(t.vmin));
+			cmd_blocks(CMD_REST, 30u);
+		}
+		/* and the shortage gone */
+		{
+			steady_t t;
+
+			ST.avail_us = 4300u;
+			cmd_blocks(slow_go, 150u);
+			steady_reset(&t, ST_RS_ONE / 100u);
+			for (i = 0; i < 1125u; i++) {
+				cmd_blocks(slow_sh, 1u);
+				if (i >= 188u) {
+					steady_feed(&t, vabs(&SCR));
+				}
+			}
+			printf("    %s: settled at %u.%03ux while it was short; with the shortage "
+			       "gone, %u.%03ux .. %u.%03ux\n", nm, X1000(slow_ceil), X1000(t.vmin),
+			       X1000(t.vmax));
+			CHECK(SCR.ceil_q16 == ST_SCR_SUSTAIN_Q16 &&
+			      t.vmin >= ST_SCR_SUSTAIN_Q16 * 97u / 100u,
+			      "%s: THE SHORTAGE HAS GONE AND THE SHUTTLE IS STILL SLOWED: ceiling "
+			      "%u.%03ux, slowest %u.%03ux", nm, X1000(SCR.ceil_q16), X1000(t.vmin));
+		}
+		check_invariants("the shuttle on storage that differs by direction");
+	}
+
+	/* ---- st81: THE STREAMER'S IDLE SLEEP ------------------------------------
+	 *
+	 * Until st81 a request posted while the streamer slept waited out the
+	 * sleep, up to 2 ms (main.c, g_stem_stream_wake). The model had no such
+	 * sleep; ST.poll_us gives it one. Where the streamer has time to spare
+	 * the sleep is invisible. Where it has just enough, the sleep is what
+	 * decides -- and it does not make the shuttle slower, it makes it
+	 * IRREGULAR: thrown to half speed at random, by where in the sleep each
+	 * request fell. With the streamer woken by the request, that band is
+	 * steady.
+	 */
+	{
+		static const uint32_t avail[] = { 4300u, 3750u, 3700u };
+		unsigned a, poll;
+
+		for (a = 0; a < sizeof(avail) / sizeof(avail[0]); a++) {
+			uint32_t thrown[2] = { 0u, 0u }, slowest[2] = { UINT32_MAX, UINT32_MAX };
+
+			for (poll = 0; poll < 2u; poll++) {
+				uint32_t prev;
+
+				machine(0, 6000u);
+				ST.poll_us = poll ? 2000u : 0u;
+				ST.avail_us = avail[a];
+				cmd_blocks(CMD_FWD, 150u);
+				cmd_blocks(CMD_FWDS, 188u);
+				prev = vabs(&SCR);
+				for (i = 0; i < 3000u; i++) {
+					/* no ceiling in this one: the request is st73's,
+					 * so what is seen is the supply and nothing else */
+					SCR.ceil_q16 = ST_SCR_SUSTAIN_Q16;
+					SCR.short_run = 0u;
+					cmd_blocks(CMD_FWDS, 1u);
+					if (vabs(&SCR) + ST_RS_ONE / 8u < prev) {
+						thrown[poll]++;
+					}
+					if (vabs(&SCR) < slowest[poll]) {
+						slowest[poll] = vabs(&SCR);
+					}
+					prev = vabs(&SCR);
+				}
+				check_invariants("the shuttle and the streamer's sleep");
+			}
+			printf("    streamer %u us, 16 s at 1.5x: woken by the request, thrown an "
+			       "eighth down %u times (slowest %u.%03ux); sleeping 2 ms when idle, "
+			       "%u times (slowest %u.%03ux)\n", (unsigned)avail[a], (unsigned)thrown[0],
+			       X1000(slowest[0]), (unsigned)thrown[1], X1000(slowest[1]));
+			CHECK(thrown[0] == 0u && slowest[0] >= ST_SCR_SUSTAIN_Q16 * 97u / 100u,
+			      "streamer %u us, woken by the request: thrown %u times, slowest "
+			      "%u.%03ux", (unsigned)avail[a], (unsigned)thrown[0], X1000(slowest[0]));
+			if (avail[a] >= 4300u) {
+				CHECK(thrown[1] == 0u, "streamer %u us has time to spare and the "
+				      "sleep still cost %u throws", (unsigned)avail[a], (unsigned)thrown[1]);
+			} else {
+				/* the model's record of what the sleep costs when there
+				 * is nothing to spare: if this ever reads 0 the model has
+				 * stopped modelling it */
+				CHECK(thrown[1] >= 50u && slowest[1] < ST_RS_ONE,
+				      "streamer %u us, sleeping 2 ms when idle: only %u throws "
+				      "(slowest %u.%03ux) -- the sleep is no longer modelled",
+				      (unsigned)avail[a], (unsigned)thrown[1], X1000(slowest[1]));
 			}
 		}
 	}

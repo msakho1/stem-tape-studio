@@ -203,6 +203,12 @@ static struct {
 	uint32_t   read_us[NS];
 	int64_t    blackout_us[NS];   /* reads for this stem fail while > 0 */
 	uint32_t   avail_us;          /* streamer CPU per audio block */
+	/* st81: THE STREAMER'S IDLE SLEEP. streamer_thread() sleeps when a pass
+	 * finds nothing to read, and until st81 that was k_msleep(2): a request
+	 * the audio thread posted during the sleep waited for the sleep to end.
+	 * poll_us is that sleep; 0 is st81's streamer, which the request wakes. */
+	uint32_t   poll_us;
+	int64_t    nap_us;            /* what is left of the sleep it is in */
 	bool       pin_enabled, pin_just_loaded;
 	int64_t    slow_us[NS];       /* this stem's reads are slow while > 0 */
 	uint32_t   reads, stale, claim_lost;
@@ -469,9 +475,31 @@ static void streamer_run(int64_t us)
 			}
 		}
 	}
+	/* a sleep runs on the wall clock: through the audio thread's part of
+	 * the block as well as the streamer's own */
+	if (ST.nap_us > 0) {
+		ST.nap_us -= (int64_t)ST_XPORT_BLOCK_US - us;
+		if (ST.nap_us < 0) {
+			ST.nap_us = 0;
+		}
+	}
 	while (us > 0) {
-		if (!ST.in.active && !streamer_start()) {
-			break;
+		if (!ST.in.active) {
+			if (ST.nap_us > 0) {
+				if (ST.nap_us >= us) {
+					ST.nap_us -= us;
+					break;
+				}
+				us -= ST.nap_us;
+				ST.nap_us = 0;
+			}
+			if (!streamer_start()) {
+				if (ST.poll_us == 0u) {
+					break;          /* woken by the next request */
+				}
+				ST.nap_us = (int64_t)ST.poll_us;
+				continue;
+			}
 		}
 		if (ST.in.remain_us > us) {
 			ST.in.remain_us -= us;

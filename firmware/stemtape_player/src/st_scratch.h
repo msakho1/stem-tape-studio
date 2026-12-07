@@ -499,10 +499,11 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * constant physical input".
  *
  * WHAT THIS DOES. One held shuttle in one direction has a ceiling, and
- * WITHIN THAT HOLD THE CEILING ONLY EVER COMES DOWN. A speed that can only
- * fall, and has a floor, settles; one that may also rise can hunt, and st79's
- * did. What it comes down ON is what the tape actually did, measured a
- * window (ST_SCR_SH_WIN blocks) at a time once it has reached its ceiling:
+ * WITHIN THAT HOLD THE CEILING ONLY EVER COMES DOWN -- and only for ONE
+ * reason, a shortage that does not stop (ST_SCR_SH_RUN windows running). A speed that can only fall, and has
+ * a floor, settles; one that may also rise can hunt, and st79's did. What it
+ * comes down ON is what the tape actually did, measured a window
+ * (ST_SCR_SH_WIN blocks) at a time once it has reached its ceiling:
  *
  *   SHORT   a window whose mean speed is more than 1/128 under the ceiling,
  *           or in which the tape was at any moment more than 5/256 under it
@@ -518,20 +519,25 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  *           straight into a backward one, st73 is capped deep twice in nine
  *           blocks and then runs at the limit untouched. So does this,
  *           sample for sample.
- *   ONE short window after that is let pass, once per hold.
- *   TWO IN A ROW is storage not supplying what is asked. The tape cannot
- *           have used more than it was given, so the mean of the second
- *           window IS what storage supplies; the ceiling goes to 15/16 of
- *           that, which leaves the streamer a sixteenth to keep the ring
- *           full with.
- *   A SECOND short window ANYWHERE in the hold, not following another, is
- *           the tape still being reached -- by the brief kind coming back,
- *           or by a ceiling that is under the supply but not far enough
- *           under for the governor's taste. The ceiling comes down a
- *           sixteenth (an eighth, if the tape was thrown a quarter down or
- *           more): more in hand each time, until nothing reaches the
- *           tape -- and never, for that reason, below the drag a shuttle
- *           climbs out of (ST_SCR_DRAG_Q16).
+ *   ONE short window, or TWO running, is a HICCUP: a slow read, a burst of
+ *           control work. On the storage model a single hole of 5 to 21 ms
+ *           in the streamer's time makes one short window or two in a row
+ *           -- the throw, and the ring finding its place again as the tape
+ *           arrives back -- and never three (tests/test_scratch_gate.c).
+ *           It is let pass, every time, however many there are in a hold
+ *           (st81, below).
+ *   ST_SCR_SH_RUN IN A ROW -- twice what any one hiccup makes -- is storage
+ *           not supplying what is asked. The tape cannot have used more
+ *           than it was given, so the mean of the last of them IS what
+ *           storage supplies; the ceiling goes to 7/8 of that. An eighth,
+ *           because that is what the governor wants in hand: it will not
+ *           let the tape nearer the end of memory than a block and a half,
+ *           and a batch takes four or five blocks to read, so a tape asked
+ *           for everything storage supplies is still pushed back every
+ *           batch. (st80 took a sixteenth and then found the rest a
+ *           sixteenth at a time, with the rule st81 removed.) And never to
+ *           ST_SCR_CEIL_FLOOR_Q16 or under it, which is still faster than
+ *           the song plays.
  *
  *   THE SONG'S OWN ENDS are not storage. The governor eases a shuttle into
  *           the first and last frame exactly as it eases it into the end
@@ -541,21 +547,38 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * After any of those the tape is given time to arrive at its new ceiling
  * before it is measured again, so the step itself is never counted.
  *
- * AND IT IS REMEMBERED. What a hold learned is where the next one starts --
- * the tape climbs straight to a speed storage is known to hold, and stays
- * there, instead of climbing to 1.5x and being knocked down again each time.
- * Stopping the transport does not forget it (st_scr_xport_rest()); only power
- * does.
+ * st81: A HICCUP COSTS NOTHING, AND NOTHING IS REMEMBERED. st80 did two
+ * more things, and hardware showed what they add up to: "forward shuttle
+ * works as intended for approximately 15 seconds after power-on ... then
+ * begins fluctuating in speed and eventually loses its fast-forward
+ * functionality. Subsequent forward shuttle attempts do not restore the
+ * intended behavior. Power cycling temporarily restores [it], but the problem
+ * returns."
  *
- * AND IT DOES NOT CREEP BACK UP BETWEEN HOLDS EITHER. The first st80 let a
- * long clean hold raise the next one a thirty-second, so the speed could
- * recover if what was in the way had gone. On the storage model that meant
- * two holds in every six were pushed just over what storage holds and had to
- * find it out again -- a brief wobble every few holds, for ever, on a device
- * whose supply had not changed at all. A held rocker is to give one speed,
- * and the same one next time. What it costs is that a shuttle slowed by
- * something temporary stays slowed until the power is cycled; "lrn=" says
- * what it is.
+ *   IT TOOK TWO SHORT WINDOWS RUNNING FOR A SHORTAGE -- which is what one
+ *   hiccup looks like -- AND A SIXTEENTH OR AN EIGHTH OFF THE CEILING FOR
+ *   EVERY LATER SHORT WINDOW IN A HOLD, "until nothing reaches the tape". But something always
+ *   does: this device's own measured worst read is 16.1 ms
+ *   (ST_LAT_READ_WORST_US) and a shuttle at 1.5x has 2.6 ms in hand. A
+ *   hiccup storage cannot hide every 2.5 s -- two blocks of nothing, in the
+ *   gates' storage model -- walked st80's ceiling 1.50, 1.31, 1.15, 1.00,
+ *   0.94 in sixteen seconds. That is a ratchet, not a regulator: each step
+ *   is paid for a hiccup that the step does nothing to prevent.
+ *
+ *   AND IT KEPT WHAT IT HAD LEARNED -- for the next hold, for the other
+ *   direction, across stop and play, until the power went off. So the loss
+ *   was permanent, and it was one number for both directions: at 0.94x a
+ *   forward shuttle is slower than the song and is no fast-forward at all,
+ *   while a backward one at the same 0.94x is still a tape running
+ *   backward. The same state, heard as one direction failing.
+ *
+ * Both are gone. The ceiling belongs to ONE HOLD: every hold starts from
+ * ST_SCR_SUSTAIN_Q16, in either direction, whatever any earlier one did, and
+ * nothing a hold sees outlives it. Within a hold only a shortage that does
+ * not stop lowers it, to what storage is measured to supply; a hiccup is
+ * what it was in st73 -- the governor's one drop and climb back to the SAME
+ * speed -- and the ceiling does not move. Nothing here can take a shuttle to
+ * the song's own speed or below.
  *
  * WHAT IT DOES NOT TOUCH. With storage that keeps up, no window is ever
  * short, the ceiling is ST_SCR_SUSTAIN_Q16 from the first block to the last
@@ -563,21 +586,25 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * audio. A stroke has no ceiling at all. The governor still has the last
  * word on every block: the ceiling only ever asks for LESS.
  *
- * WHAT IT COSTS. The first shuttle after power-on, on a device that cannot
- * supply 1.5x, is shaken for about half a second -- the time it takes to tell
- * a shortage from an arrival -- before it settles; and the speed it settles
- * at is whatever the device can hold, which is not 1.5x. Both are the
- * device's to report: "STSCR2 ... ceil= lrn=".
+ * WHAT IT COSTS. A shuttle on a device that cannot supply 1.5x is shaken for
+ * about three quarters of a second -- the time it takes to tell a shortage from an arrival
+ * -- before it settles, on every hold now and not only the first; and the
+ * speed it settles at is whatever the device can hold, which is not 1.5x.
+ * Both are the device's to report, by direction: "STSCR2 ... cf= cb=".
  */
 #define ST_SCR_SH_WIN         24u                    /* blocks per window: 128 ms    */
 #define ST_SCR_SH_GRACE       24u                    /* after arriving: not measured */
 #define ST_SCR_SH_ARRIVE_MAX  64u                    /* ...arrived by now regardless */
 #define ST_SCR_SH_NEAR_SHIFT  5                      /* arrived: within 1/32 of it   */
 #define ST_SCR_SH_MEAN_SHIFT  7                      /* short: mean 1/128 under      */
-#define ST_SCR_SH_MARGIN_SHIFT 4                     /* settle 1/16 under the supply */
-#define ST_SCR_SH_STEP_SHIFT  4                      /* a recurring hiccup: 1/16 down */
-#define ST_SCR_SH_DEEP_SHIFT  3                      /* ...a deep one: 1/8            */
-#define ST_SCR_CEIL_FLOOR_Q16 (ST_RS_ONE / 2u)       /* never asked to shuttle slower */
+#define ST_SCR_SH_MARGIN_SHIFT 3                     /* settle 1/8 under the supply  */
+#define ST_SCR_SH_RUN         4u                     /* short windows running: a shortage */
+/* st81: a shuttle is never asked to go slower than this -- a sixteenth over
+ * the song's own speed. Under it there is no fast-forward to protect. */
+#define ST_SCR_CEIL_FLOOR_Q16 (ST_RS_ONE + ST_RS_ONE / 16u)
+_Static_assert(ST_SCR_CEIL_FLOOR_Q16 > ST_RS_ONE &&
+	       ST_SCR_CEIL_FLOOR_Q16 < ST_SCR_SUSTAIN_Q16,
+	       "a shuttle's ceiling stays above the song's own speed");
 _Static_assert(ST_SCR_SH_WIN % 4u == 0u && ST_SCR_SH_WIN <= 255u,
 	       "a window is a whole number of st73's four-block easings");
 
@@ -600,10 +627,9 @@ typedef struct {
 	uint8_t  seq;         /* the stroke it belonged to */
 	bool     governed;    /* this block: the runway lowered the target */
 	bool     struck;      /* this block: a new stroke began */
-	/* st80: the shuttle's ceiling. Meaningful only while ceil_dir != 0,
-	 * except learned_q16, which is what the last hold left for the next. */
+	/* st80: the shuttle's ceiling. Meaningful only while ceil_dir != 0;
+	 * st81: nothing of it outlives the hold it belongs to. */
 	uint32_t ceil_q16;    /* the most this hold asks for; it only comes down */
-	uint32_t learned_q16; /* where the next hold starts; 0 = at the limit */
 	uint32_t win_sum;     /* this window: the tape's speeds, summed */
 	uint32_t win_min;     /* ... and the slowest of them */
 	uint32_t v_last;      /* the speed it had on the block before */
@@ -614,8 +640,7 @@ typedef struct {
 	uint8_t  shorts;      /* short windows this hold (saturating) */
 	int8_t   ceil_dir;    /* the direction it belongs to; 0 = no shuttle */
 	bool     arrived;     /* the tape has reached its ceiling: measure it */
-	bool     prev_short;  /* the last window that counted was short */
-	bool     lowered;     /* this hold has had its ceiling lowered */
+	uint8_t  short_run;   /* short windows running, not counting a hole's tail */
 	bool     ceil_dropped; /* this block: the ceiling came down */
 	bool     win_short;   /* this block: a window closed, and it was short */
 	bool     song_edge;   /* the NEXT block: the edge in front is the song's own
@@ -676,15 +701,9 @@ static inline uint32_t st_scr_sh_dip(uint32_t ceil_q16)
 	return (ceil_q16 >> 6) + (ceil_q16 >> 8);
 }
 
-/* A hold has ended: what it leaves for the next one. */
+/* A hold has ended. st81: IT LEAVES NOTHING FOR THE NEXT ONE. */
 static inline void st_scr_ceiling_end(st_scr_xport_t *x)
 {
-	if (x->ceil_dir == 0) {
-		return;
-	}
-	if (x->lowered) {
-		x->learned_q16 = x->ceil_q16;
-	}
 	x->ceil_dir = 0;
 }
 
@@ -708,7 +727,8 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 	if ((int)x->ceil_dir != dir) {
 		st_scr_ceiling_end(x);                 /* a turn ends the other one */
 		x->ceil_dir   = (int8_t)dir;
-		x->ceil_q16   = (x->learned_q16 != 0u) ? x->learned_q16 : ST_SCR_SUSTAIN_Q16;
+		/* st81: every hold, either way, from the top */
+		x->ceil_q16   = ST_SCR_SUSTAIN_Q16;
 		x->win_n      = 0u;
 		x->win_sum    = 0u;
 		x->win_min    = UINT32_MAX;
@@ -718,8 +738,7 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		x->win_hits   = 0u;
 		x->shorts     = 0u;
 		x->arrived    = false;
-		x->prev_short = false;
-		x->lowered    = false;
+		x->short_run  = 0u;
 	}
 	/* The speed the tape has, in the direction it is being taken. Still
 	 * turning counts as none. */
@@ -737,7 +756,7 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		x->win_hits   = 0u;
 		x->win_sum    = 0u;
 		x->win_min    = UINT32_MAX;
-		x->prev_short = false;
+		x->short_run  = 0u;
 		x->v_last     = vmag;
 		return x->ceil_q16;
 	}
@@ -787,30 +806,26 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 
 		x->win_short = is_short;
 		if (is_short) {
-			if (x->prev_short) {
-				/* TWO IN A ROW: this is what storage supplies.
-				 * A sixteenth under it. */
+			/* st81: ONE, OR TWO RUNNING, IS A HICCUP -- the first in a
+			 * hold or the fiftieth. The governor has already dealt
+			 * with it and the tape is on its way back to the speed it
+			 * had; the ceiling stays where it is. */
+			if (x->short_run != UINT8_MAX) {
+				x->short_run++;
+			}
+			if (x->short_run >= ST_SCR_SH_RUN) {
+				/* ...AND THIS MANY IS WHAT STORAGE SUPPLIES. An
+				 * eighth under it. */
 				to = mean - (mean >> ST_SCR_SH_MARGIN_SHIFT);
-			} else if (x->shorts != 0u && x->ceil_q16 > ST_SCR_DRAG_Q16) {
-				/* AGAIN, later in the same hold: more in hand.
-				 * But not below the drag a shuttle climbs out
-				 * of: slower than that for a hiccup would be
-				 * giving up the shuttle to save it. */
-				to = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_STEP_SHIFT);
-				if (x->win_min + (x->ceil_q16 >> 2) < x->ceil_q16) {
-					/* THROWN A QUARTER DOWN OR MORE: what is
-					 * in hand is nowhere near enough, and
-					 * each sixteenth costs another such
-					 * throw to find out. An eighth. */
-					to = x->ceil_q16 - (x->ceil_q16 >> ST_SCR_SH_DEEP_SHIFT);
-				}
-				if (to < ST_SCR_DRAG_Q16) {
-					to = ST_SCR_DRAG_Q16;
-				}
 			}
 			if (x->shorts != UINT8_MAX) {
 				x->shorts++;
 			}
+		} else if (!under) {
+			/* (a window that is only the tail of an earlier hole --
+			 * under, but not pushed down afresh -- says nothing about
+			 * the one after it, and leaves the count as it is) */
+			x->short_run = 0u;
 		}
 		if (to != 0u) {
 			if (to < ST_SCR_CEIL_FLOOR_Q16) {
@@ -819,18 +834,13 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 			if (to < x->ceil_q16) {
 				/* DOWN, and never back up while this hold lasts. */
 				x->ceil_q16     = to;
-				x->lowered      = true;
 				x->ceil_dropped = true;
 			}
 			/* ...and the tape is given time to get there before
 			 * it is measured again. */
-			x->arrived    = false;
-			x->arrive_n   = 0u;
-			x->prev_short = false;
-		} else if (is_short || !under) {
-			/* a window that is only the tail of an earlier hole
-			 * says nothing about the one after it */
-			x->prev_short = is_short;
+			x->arrived   = false;
+			x->arrive_n  = 0u;
+			x->short_run = 0u;
 		}
 		x->win_n    = 0u;
 		x->win_hits = 0u;
@@ -850,17 +860,12 @@ static inline void st_scr_xport_edge(st_scr_xport_t *x, bool song_edge)
 }
 
 /* THE TRANSPORT HAS STOPPED EXISTING UNDER THE HAND (main.c's
- * stem_scratch_abort()): the session is dropped, and what the shuttle has
- * learned about this device's storage is not -- that is no less true for the
- * reel having come to rest. st_scr_xport_reset() forgets that too. */
+ * stem_scratch_abort()): the session is dropped. st80 kept what the shuttle
+ * had learned across this; st81 has nothing to keep, and this is
+ * st_scr_xport_reset() under the name its caller knows it by. */
 static inline void st_scr_xport_rest(st_scr_xport_t *x)
 {
-	uint32_t learned;
-
-	st_scr_ceiling_end(x);
-	learned = x->learned_q16;
-	memset(x, 0, sizeof(*x));
-	x->learned_q16 = learned;
+	st_scr_xport_reset(x);
 }
 
 /*
@@ -917,8 +922,8 @@ static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
 	} else {
 		const uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16
 								    : cap_q16;
-		/* st80: what a shuttle asks for. SUSTAIN unless this device's
-		 * storage has shown that it cannot be held. */
+		/* st80: what a shuttle asks for. SUSTAIN unless storage has
+		 * shown, in THIS hold, that it cannot be held. */
 		const uint32_t ceil = st_scr_ceiling(x, scrub, dir, x->v_q16, song_edge);
 
 		/* A NEW STROKE: a direction that was not being commanded, or
@@ -1022,7 +1027,16 @@ typedef struct {
 	uint32_t ceil_drops;     /* times storage lowered it                      */
 	uint32_t scrub_vmin_q16; /* slowest block of a scrub once it had reached
 				  * its ceiling: with ceil_min, how steady it was  */
-	uint32_t learned_q16;    /* what the next shuttle will start at; 0 = limit */
+	/* st81, per direction: [0] forward, [1] backward. The report that led
+	 * to st81 was of ONE direction failing; these say which side of the
+	 * tape a shortage is on, and whether there is one. */
+	uint32_t hold_ceil_min_q16[2];  /* lowest ceiling a hold that way has had;
+					 * 0 = never shuttled that way           */
+	uint32_t scrub_dir_blocks[2];   /* blocks under a scrub command that way  */
+	uint32_t scrub_dir_gov[2];      /* ...on which storage held the tape under
+					 * what was asked of it                   */
+	uint32_t scrub_dir_vmin_q16[2]; /* slowest block of a shuttle that way,
+					 * once it had reached its ceiling        */
 	uint32_t short_windows;  /* measured windows that were short              */
 	uint32_t scrub_breaks;   /* times the scrub command went away with the
 				  * session still open: the ROCKER'S side of a

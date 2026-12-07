@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st80-VOLCAL"
+#define ST_BUILD_TAG "st81-VOLCAL"
 #else
-#define ST_BUILD_TAG "st80"
+#define ST_BUILD_TAG "st81"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -1631,6 +1631,32 @@ _Static_assert(((ST_STEM_MBOX_SLOTS - ST_PL_REFILL_GROUPS) *
  * per-track reverse is exactly "one stem's head is elsewhere", and that is a
  * change of the numbers passed in, not of this structure. */
 static st_stem_mbox_t g_stem_mbox[ST_PL_STEMS];
+
+/*
+ * st81: A REQUEST THAT MOVES WAKES THE STREAMER.
+ *
+ * streamer_thread() sleeps when a pass finds nothing to read, and until st81
+ * that sleep was k_msleep(2): a request the audio thread posted while it
+ * slept waited for the sleep to run out -- anything up to 2 ms, by where in
+ * the sleep it fell. Playing, that is 2 ms out of about 14 in hand. Under a
+ * sustained shuttle at 1.5x the batch beyond the runway has to be read for
+ * all four stems in the time the tape takes to cross the batch before it,
+ * and what is in hand is about 2.6 ms (st_scratch.h, THE SHUTTLE'S CEILING):
+ * the sleep could take most of it, at random, batch by batch. The gates'
+ * storage model has no such sleep and showed none of this until it was given
+ * one (tests/test_transport_gate.c, ST.poll_us).
+ *
+ * Given by the audio thread on the block a stem's request changes; taken by
+ * the streamer INSTEAD OF the sleep, with the sleep's own 2 ms as the
+ * timeout -- so nothing that relied on the streamer coming round every 2 ms
+ * waits any longer than it did, and a request no longer waits at all. A
+ * give makes a PREEMPT(1) thread ready from PREEMPT(0): it costs the audio
+ * thread one kernel call and cannot take the CPU from it. One count is all
+ * there is to say ("look again"), so the limit is 1.
+ */
+static K_SEM_DEFINE(g_stem_stream_wake, 0, 1);
+/* What each stem last asked for. Audio thread only. */
+static uint32_t s_stem_rq_posted[ST_PL_STEMS];
 
 /* ===================================================================
  * THE LOOP KIT: ST_LAT_RESIDENCY_SECTORS pinned at each of the window's ends.
@@ -3470,8 +3496,9 @@ static void stem_scratch_abort(void)
 		g_stem_scr_diag.pos_release =
 			g_stem_stream[s_stem_transport].song_frame;
 	}
-	/* st80: the session is dropped; what the shuttle has learned about
-	 * this device's storage is kept (st_scratch.h, st_scr_xport_rest()). */
+	/* st80: the session is dropped. st81: and with it everything the
+	 * shuttle's ceiling held -- nothing a hold saw outlives the hold
+	 * (st_scratch.h, st_scr_xport_rest()). */
 	st_scr_xport_rest(&s_scr);
 	s_scr_was_scrub = false;
 	st_xport_gov_reset(&s_scr_gov);
@@ -4645,7 +4672,16 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			g_stem_scr_diag.governed++;
 		}
 		if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
+			/* st81: BY DIRECTION. What was reported was one
+			 * direction failing; these are counted where the two
+			 * can be told apart. */
+			const uint32_t sd = (st_scr_cmd_dir(scr_cmd) < 0) ? 1u : 0u;
+
 			g_stem_scr_diag.scrub_blocks++;
+			g_stem_scr_diag.scrub_dir_blocks[sd]++;
+			if (s_scr.governed) {
+				g_stem_scr_diag.scrub_dir_gov[sd]++;
+			}
 			s_scr_was_scrub = true;
 		} else {
 			/* st80: A SHUTTLE THAT ENDED WITH THE SESSION STILL OPEN.
@@ -4658,7 +4694,6 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			}
 			s_scr_was_scrub = false;
 		}
-		g_stem_scr_diag.learned_q16 = s_scr.learned_q16;
 		if (s_scr.win_short) {
 			g_stem_scr_diag.short_windows++;
 		}
@@ -4684,6 +4719,20 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			if (s_scr_at_ceiling && (g_stem_scr_diag.scrub_vmin_q16 == 0u ||
 						 vmag < g_stem_scr_diag.scrub_vmin_q16)) {
 				g_stem_scr_diag.scrub_vmin_q16 = vmag;
+			}
+			{
+				/* st81: the same two, by direction */
+				const uint32_t cd = (s_scr.ceil_dir < 0) ? 1u : 0u;
+
+				if (g_stem_scr_diag.hold_ceil_min_q16[cd] == 0u ||
+				    s_scr.ceil_q16 < g_stem_scr_diag.hold_ceil_min_q16[cd]) {
+					g_stem_scr_diag.hold_ceil_min_q16[cd] = s_scr.ceil_q16;
+				}
+				if (s_scr_at_ceiling &&
+				    (g_stem_scr_diag.scrub_dir_vmin_q16[cd] == 0u ||
+				     vmag < g_stem_scr_diag.scrub_dir_vmin_q16[cd])) {
+					g_stem_scr_diag.scrub_dir_vmin_q16[cd] = vmag;
+				}
 			}
 		} else {
 			s_scr_at_ceiling = false;
@@ -5089,6 +5138,25 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					       pin_idx[sk] < ST_LOOP_PIN_ENTRY_SECTORS)
 					      ? st_xport_back_req(lp_hi, ST_PL_REFILL_GROUPS)
 					      : ST_XPORT_NO_REQ));
+		}
+		/* st81: and if any of the four now asks for something it was not
+		 * asking for, the streamer is told so NOW (g_stem_stream_wake)
+		 * rather than finding out when its idle sleep ends. */
+		{
+			bool rq_moved = false;
+
+			for (sk = 0; sk < ST_PL_STEMS; sk++) {
+				const uint32_t rq =
+					st_stem_mbox_producer_requested_sector(&g_stem_mbox[sk]);
+
+				if (rq != s_stem_rq_posted[sk]) {
+					s_stem_rq_posted[sk] = rq;
+					rq_moved = true;
+				}
+			}
+			if (rq_moved) {
+				k_sem_give(&g_stem_stream_wake);
+			}
 		}
 
 		/* ---- THE UNDERRUN POLICY (st67; st_transport.h) --------------
@@ -9562,7 +9630,14 @@ static void streamer_thread(void *a, void *b, void *c)
 				flush_last = nowms;
 				(void)emmc_cache_flush_try();
 			}
+			/* st81: until the audio thread asks for something
+			 * (g_stem_stream_wake), or 2 ms -- which is what this
+			 * was, as a sleep, and is still the longest it waits. */
+#if SP1_XFER_ENABLE
+			(void)k_sem_take(&g_stem_stream_wake, K_MSEC(2));
+#else
 			k_msleep(2);
+#endif
 		} else {
 			/* ANTI-STARVATION: the streamer at PREEMPT(5) outranks main(8),
 			 * the WDT feeder. A long stretch of back-to-back work (or any
@@ -10496,7 +10571,7 @@ static void controls_diag(void)
 	 */
 	printk("STSCR2 raw=%u,%u deb=%u,%u cmd=%u,%u stk=%u,%u vblk=%u,%u vpk=%u,%u "
 	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u ceil=%u,%u,%u vmin=%u "
-	       "lrn=%u sh=%u brk=%u\n",
+	       "sh=%u brk=%u cf=%u cb=%u gf=%u/%u gb=%u/%u vf=%u vb=%u\n",
 	       (unsigned)g_stem_scr_cdiag.raw[0], (unsigned)g_stem_scr_cdiag.raw[1],
 	       (unsigned)g_stem_scr_cdiag.deb[0], (unsigned)g_stem_scr_cdiag.deb[1],
 	       (unsigned)g_stem_scr_cdiag.strokes[0], (unsigned)g_stem_scr_cdiag.strokes[1],
@@ -10512,19 +10587,34 @@ static void controls_diag(void)
 	        * storage has put it, how many times it was lowered -- and the
 	        * slowest block of a shuttle that had reached its ceiling.
 	        * ceil=384,384,0 is a shuttle storage kept up with. st80 adds
-	        *   lrn=  what the next shuttle will start at (0: the limit)
 	        *   sh=   measured windows in which the tape fell short of it
 	        *   brk=  shuttles that ended with FUNCTION still down. Holding
 	        *         the rocker steady this stays put; if it climbs, the
 	        *         rocker is being read as let go, and that -- not
-	        *         storage -- is what is shaking the tape. */
+	        *         storage -- is what is shaking the tape.
+	        * st81, BY DIRECTION (f forward, b backward), since boot:
+	        *   cf= cb=  the lowest ceiling a hold that way has had
+	        *            (384 = never lowered; 0 = never shuttled that way)
+	        *   gf= gb=  blocks storage held a shuttle under what was asked,
+	        *            out of the blocks shuttled that way
+	        *   vf= vb=  the slowest block of a shuttle that way once it had
+	        *            reached its ceiling
+	        * There is no "lrn=": nothing is carried from one hold to the
+	        * next any more. */
 	       (unsigned)(g_stem_scr_diag.ceil_q16 >> 8),
 	       (unsigned)(g_stem_scr_diag.ceil_min_q16 >> 8),
 	       (unsigned)g_stem_scr_diag.ceil_drops,
 	       (unsigned)(g_stem_scr_diag.scrub_vmin_q16 >> 8),
-	       (unsigned)(g_stem_scr_diag.learned_q16 >> 8),
 	       (unsigned)g_stem_scr_diag.short_windows,
-	       (unsigned)g_stem_scr_diag.scrub_breaks);
+	       (unsigned)g_stem_scr_diag.scrub_breaks,
+	       (unsigned)(g_stem_scr_diag.hold_ceil_min_q16[0] >> 8),
+	       (unsigned)(g_stem_scr_diag.hold_ceil_min_q16[1] >> 8),
+	       (unsigned)g_stem_scr_diag.scrub_dir_gov[0],
+	       (unsigned)g_stem_scr_diag.scrub_dir_blocks[0],
+	       (unsigned)g_stem_scr_diag.scrub_dir_gov[1],
+	       (unsigned)g_stem_scr_diag.scrub_dir_blocks[1],
+	       (unsigned)(g_stem_scr_diag.scrub_dir_vmin_q16[0] >> 8),
+	       (unsigned)(g_stem_scr_diag.scrub_dir_vmin_q16[1] >> 8));
 	diag_breathe();
 	/*
 	 * st74: THE GESTURE'S TIMING, and the loop under the hand.

@@ -24,8 +24,9 @@ the public hardware guide.
 Sections 0–2 and 4–13 were verified line by line against the source at st77;
 st78 added §3.2, §14.6, §15.4, §16.1 and rule 3a of §17; st79 changed §16.1
 (the upload stream).
-**st80 changed**: §11 only (the sustained shuttle). **No control, gesture,
-light or timing at the front panel changed in st80.**
+**st80 changed**: §11 only (the sustained shuttle). **st81 changed**: §11
+again, after st80's forward shuttle failed on hardware. **No control,
+gesture, light or timing at the front panel changed in st80 or st81.**
 
 Where the historical documentation, or a source comment, disagrees with the
 code, **the code is described** and the disagreement is listed in §19.
@@ -562,7 +563,7 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
 
 ---
 
-## 11. Scrubbing (sustained shuttle) — VALIDATED (st73, st74, st76); DEFECTIVE on hardware st77–st79; CHANGED st80, not yet hardware-tested
+## 11. Scrubbing (sustained shuttle) — VALIDATED (st73, st74, st76); DEFECTIVE on hardware st77–st80; CHANGED st81, not yet hardware-tested
 
 | | |
 |---|---|
@@ -580,31 +581,46 @@ transport speed repeatedly fluctuates, accelerating and decelerating
 unpredictably despite constant physical input". st73 is the accepted
 reference.
 
-**st80 — the shuttle holds one speed.** The gesture, the 750 ms hold, the
-climb, the 1.5× limit, the lights and the release are unchanged. What
-changed is what the held shuttle does when storage cannot supply 1.5× —
-continuously, or for a moment:
+**st80: forward shuttle FAILED on hardware.** "Backward shuttle works
+perfectly. Forward shuttle works as intended for approximately 15 seconds
+after power-on … then begins fluctuating in speed and eventually loses its
+fast-forward functionality. Subsequent forward shuttle attempts do not
+restore the intended behavior. Power cycling temporarily restores [it], but
+the problem returns."
+
+**st81 — nothing is remembered, and a hiccup costs nothing.** The gesture,
+the 750 ms hold, the climb, the 1.5× limit, the lights and the release are
+unchanged. st80 kept the speed one hold had been slowed to for every later
+hold in either direction until power-off, and took a step off it for every
+recurring hiccup; in the storage model that walks a 1.5× shuttle to the
+song's own speed in about fifteen seconds and leaves it there. Both are
+removed.
 
 | | |
 |---|---|
+| Every hold | Starts from 1.5×, in either direction, whatever any earlier hold did. Nothing on the shuttle's path survives a release, a turn, or stop/play. |
 | Storage keeps up | 1.5×, sample for sample st73's shuttle (the render gate compares the audio). |
-| Storage does not | Within one held shuttle the speed asked for **only ever comes down**: to 15/16 of what storage is measured to supply, in one step, about half a second into the first hold; then a sixteenth (or an eighth) more for as long as the tape is still being reached. It then **stays there** for the rest of the hold. It never rises while the rocker is held. |
-| The next hold | Starts at the speed the last one settled on, so it is steady from the start and the same speed every time. It does not creep back up between holds. Remembered across stop/play; forgotten at power-off. |
-| Ends of the song | Being eased into the first or last frame is not treated as a storage shortage and is not learned. |
-| Floor | 0.5× (0.75× for momentary hiccups). |
-| Not affected | Strokes, master scratch, stem scratch, stationary hold, release. |
+| A hiccup (one slow read, a burst of control work) | The governor's one dip and climb back to the **same** speed, as in st73. The speed asked for does not change — the first time in a hold or the fiftieth. |
+| A shortage that does not stop (four measurement windows running, ≈0.5 s) | For the rest of **that hold only**, the speed asked for comes down in one step to 7/8 of what storage is measured to supply. It never rises during the hold. |
+| Floor | **1.0625×**. Nothing can take a shuttle to the song's own speed or below. |
+| Ends of the song | Being eased into the first or last frame is not treated as a storage shortage. |
+| Streamer | Woken by a new storage request instead of finding it at the end of a 2 ms idle sleep. |
+| Not affected | Strokes, master scratch, stem scratch, stationary hold, release, the governor. |
 
-The speed a device settles at is what that device's storage can hold, which
-may be well under 1.5× and is not known until it is read off the device:
-`STSCR2 … ceil=<now>,<lowest>,<times lowered> vmin= lrn=<next start> sh=<short
-windows> brk=<shuttles ended with FUNCTION still down>` (1/256 units, 384 =
-1.5×). `brk` climbing while the rocker is held steady means the rocker is
-being read as released — a different fault from the one st80 addresses.
+`STSCR2 … ceil=<now>,<lowest>,<times lowered> vmin= sh=<short windows>
+brk=<shuttles ended with FUNCTION still down> cf= cb= gf=a/b gb=a/b vf= vb=`
+(1/256 units, 384 = 1.5×). The last six are **by direction** (f forward,
+b backward): the lowest ceiling a hold that way has had, the blocks storage
+held the tape back out of the blocks shuttled, and the slowest block once at
+speed. `lrn=` is gone with the thing it reported. `brk` climbing while the
+rocker is held steady means the rocker is being read as released — an input
+fault, not storage.
 
-st79's ceiling (which could rise again during a hold, and so wandered) is
-removed. Root cause, model results, costs and the hardware check:
-`docs/stem-tape-shuttle-st80.md`. **Not yet hardware-tested; whether it
-sounds right is the ear's verdict.**
+Investigation (forward against backward, path by path), the model
+reproduction of the st80 failure, what st81 does **not** establish, and the
+exact capture that settles it: `docs/stem-tape-shuttle-st81.md`. **Not yet
+hardware-tested.** A device whose storage hiccups will still dip briefly at
+each one; what st81 removes is the loss that followed.
 
 ---
 
@@ -929,10 +945,13 @@ is in the named source.
 
 ## 18. Known limitations and edge cases (whole system)
 
-1. **st80's shuttle is not hardware-tested**, and st79's upload stream has
+1. **st81's shuttle is not hardware-tested**, and st79's upload stream has
    no hardware result recorded here yet. Every throughput figure for st79
-   is modelled, not measured. st79's scrub ceiling was tested on hardware
-   and **failed** (§11); st80 replaces it.
+   is modelled, not measured. st79's scrub ceiling and st80's were each
+   tested on hardware and **failed** (§11); st81 removes what failed in
+   st80. What causes the storage hiccups on the device, and whether the
+   device can supply 1.5× in both directions, is **not measured**
+   (`docs/stem-tape-shuttle-st81.md` §6–§7).
    (st77's independent stem scratch and st78's song library and navigation
    were tested on hardware with st78 and accepted.)
 2. The **side-row direction** (S1 at the PLAY end) is not hardware-confirmed.
