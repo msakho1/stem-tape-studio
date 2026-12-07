@@ -89,11 +89,12 @@ export function uploadReport(out: import("./flows").UploadOutcome, browserOS: st
 }
 ```
 
-The result is assigned to `client.lastUpload` in memory
-(`src/sp1/library/flows.ts:300`). It is not persisted to IndexedDB or
-localStorage. `lastMeasuredRate` is also session-local
-(`src/sp1/library/stream.ts:170-175`). Reloading or replacing the client loses
-the copied-report source.
+The reported physical run predates report persistence: its result existed only
+in `client.lastUpload`, and the supplied JSON did not include it. The diagnostics
+correction now saves each completed `UploadOutcome` to local storage, restores it
+across refreshes/disconnections, and embeds it in downloaded diagnostic JSON.
+`lastMeasuredRate` remains session-local. The original physical measurements
+cannot be reconstructed retroactively.
 
 ### Requested-field availability
 
@@ -106,8 +107,8 @@ the copied-report source.
 | Device retransmissions | `XSTATS.resends`, `dropped`, `writeRetries` | No physical values supplied |
 | Companion retransmissions | `Companion.resends`, `queries`, `ackResyncBytes`, `cacheFillMs` | No physical values supplied |
 | Fallback yes/no | `Companion.fellBackToU` | No physical value supplied |
-| Negotiated window | STREAM reply `window` (`src/sp1/library/frame.ts:500-508`) | Not included in `UploadOutcome` or the copied report |
-| Fallback count and CLOSE reasons | `StreamResult` internally | Not included in `UploadOutcome` or the copied report; only a boolean survives |
+| Negotiated window | `Companion.negotiatedWindow` plus verbatim `negotiations[]` from STREAM replies | Not captured for the old run; included in new reports |
+| Fallback count and CLOSE reasons | `Companion.fallbacks[]` with sector, reason and CLOSE code | Not captured for the old run; included in new reports |
 
 The specification and mock both use window 6. That is **not evidence that the
 physical run negotiated 6**. Only the physical STREAM reply can establish it.
@@ -167,14 +168,16 @@ query nor proof that storage is empty.
 
 ## 6. Evidence required to close the audit
 
-From the unchanged application, in the original upload session if it is still
-open: `/device` → **library diagnostics** → **Copy upload report**. Paste the
-complete text, including XSTATS, Companion, and STATS.
+For a new physical run: `/device` → **last upload report** → **Copy upload
+report**. The button is outside collapsed diagnostics and remains available
+after disconnect and refresh. The complete text includes XSTATS, Companion,
+STATS, negotiated STREAM windows, transfer path, fallback reasons,
+retransmissions and measured BEGIN→COMMIT throughput. **Download diagnostic
+report** includes the same persisted object and text under `libraryUpload` and
+`libraryUploadReport`.
 
-The negotiated window additionally requires the physical STREAM reply or a
-serial trace of `L INFO` bytes 60–63 plus the STREAM open reply; it is absent
-from the current copied report. Fallback event count/reasons likewise require
-the stream trace because only a boolean is retained.
+The original run cannot be recovered after its page session ended. A new
+physical upload is required to close that run's path and bottleneck questions.
 
 Until those values are supplied, the defensible conclusion is:
 

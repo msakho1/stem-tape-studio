@@ -85,6 +85,9 @@ describe("window, ownership, recovery and fallback", () => {
     expect(dev.received.includes(0x55)).toBe(false); expect(progress).toEqual([...progress].sort((a,b)=>a-b));
     expect(progress.every(n=>n%8192===0)).toBe(true); expect(progress.at(-1)).toBe(40*8192);
     expect(out.xstats).toMatchObject({mode:2,sectors:40}); expect(out.companion.fellBackToU).toBe(false);
+    expect(out.companion).toMatchObject({transferPath:"st79",negotiatedWindow:6,st79MaxNextSeq:40,uSectors:0,uRetries:0,fastUploadEligible:true});
+    expect(out.companion.negotiations).toEqual([{firstSeq:0,nextSeq:0,window:6,burst:3,rxChunk:1024,frameBytes:8208,headerBytes:16,ackBytes:12,streamVersion:1}]);
+    expect(out.companion.wallBytesPerSecond).toBeCloseTo(40*8192*1000/out.companion.wallMs,8);
     expect(dev.streamActive).toBe(false); expect(client.sent.indexOf(OP.COMMIT)).toBeGreaterThan(client.sent.indexOf(OP.STREAM));
   });
   it("shared command lock prevents a live keepalive interleaving", async () => {
@@ -121,7 +124,8 @@ describe("window, ownership, recovery and fallback", () => {
     img.sectors=vi.fn(async(from,count)=>bytes.subarray(from*8192,(from+count)*8192));
     const buffers=new Set<Uint8Array>(); const write=dev.write.bind(dev);
     dev.write=async b=>{if(b.length===8208)buffers.add(b); await write(b);};
-    await uploadSong(client,img,{expectGeneration:0});
+    const out=await uploadSong(client,img,{expectGeneration:0});
+    expect(out.companion.negotiatedWindow).toBe(3); expect(out.companion.negotiations[0]?.window).toBe(3);
     expect(dev.maxOutstanding).toBe(3); expect(buffers.size).toBeLessThanOrEqual(12);
     expect(img.sector).not.toHaveBeenCalled(); expect(img.sectors).toHaveBeenCalled(); expect(dev.order).toEqual([1]);
   });
@@ -141,6 +145,10 @@ describe("window, ownership, recovery and fallback", () => {
     const {dev,client}=await setup({closeAtSeq:3,closeCount,closeReason});
     const out=await uploadSong(client,image(),{expectGeneration:0});
     expect(out.companion.fellBackToU).toBe(true); expect(dev.received.includes(0x55)).toBe(true); expect(dev.order).toEqual([1]);
+    expect(out.companion.transferPath).toBe("mixed-st79-u"); expect(out.companion.uSectors).toBe(37);
+    expect(out.companion.negotiatedWindow).toBe(6); expect(out.companion.fallbacks).toHaveLength(1);
+    expect(out.companion.fallbacks[0]).toMatchObject({fromSeq:3,code:closeReason});
+    expect(out.companion.fallbacks[0]?.reason.length).toBeGreaterThan(0);
   });
   it("UNKNOWN_OP opening STREAM falls back to U", async () => {
     const {dev,client}=await setup({stream:false}); client.capabilityFlags|=CAP_FLAG.FAST_UPLOAD;
@@ -153,7 +161,9 @@ describe("window, ownership, recovery and fallback", () => {
   });
   it("bit 13 clear sends no STREAM, even with st79 INFO", async () => {
     const {dev,client}=await setup(); client.capabilityFlags=CAP_FLAG.MULTI_SONG;
-    await uploadSong(client,image(),{expectGeneration:0}); expect(client.sent).not.toContain(OP.STREAM); expect(dev.order).toEqual([1]);
+    const out=await uploadSong(client,image(),{expectGeneration:0}); expect(client.sent).not.toContain(OP.STREAM); expect(dev.order).toEqual([1]);
+    expect(out.companion).toMatchObject({transferPath:"u",fastUploadEligible:false,negotiatedWindow:null,st79MaxNextSeq:0,uSectors:40});
+    expect(out.companion.fallbacks).toEqual([]);
   });
   it.each([true,false])("BAD_SEQ hashValid=%s reopens or ABORTs and restarts", async hashValid=> {
     const {dev,client}=await setup({badSeqHashValid:hashValid}); await uploadSong(client,image(),{expectGeneration:0});
@@ -240,5 +250,8 @@ describe("event-driven transport and measured diagnostics", () => {
   it("report includes device words, host counters, size and browser/OS", async () => {
     const {client}=await setup(); const out=await uploadSong(client,image(2),{expectGeneration:0}); const report=uploadReport(out,"Chromium / Linux");
     expect(report).toContain('"totalBytesPerSecond":'); expect(report).toContain('"ackResyncBytes":'); expect(report).toContain("16384 bytes"); expect(report).toContain("Chromium / Linux");
+    expect(report).toContain("Transfer path: st79"); expect(report).toContain("Negotiated window: 6");
+    expect(report).toContain("Actual end-to-end throughput (BEGIN → COMMIT):"); expect(report).toContain("Fallback reasons: none");
+    for(const key of XSTATS_KEYS)expect(report).toContain(`"${key}":`);
   });
 });

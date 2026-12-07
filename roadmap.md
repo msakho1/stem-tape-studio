@@ -1,5 +1,13 @@
 # Roadmap
 
+## ST79 diagnostics visibility and persistence
+- [x] Verify the published commit contains ST79 (`2b75365` includes `87b7430`) and inspect public bundles
+- [x] Expose Copy upload report outside collapsed diagnostics and retain it after disconnect
+- [x] Persist the last library upload report across refreshes and include it in diagnostic JSON
+- [x] Record STREAM negotiation, transfer path, fallback reasons, retransmissions and end-to-end rate without protocol changes
+- [x] Suppress the legacy empty-song message in multi-song mode
+- [ ] Run unit/browser verification, publish, and verify the public interface
+
 ## ST79 physical transfer audit (read-only)
 - [ ] Establish STREAM vs U — blocked: the physical upload report/XSTATS was not supplied or persisted
 - [ ] Retrieve physical timing, retransmissions and fallbacks — blocked: session report unavailable

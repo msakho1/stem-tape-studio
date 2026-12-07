@@ -1,6 +1,6 @@
 /** st79 continuous upload. No command-mode bytes or destination addresses here. */
 import { crc32 } from "../crc32";
-import { g32, p32 } from "./frame";
+import { g32, p32, type StreamOpen } from "./frame";
 import type { LibraryLink } from "./client";
 import type { PreparedImage } from "./flows";
 
@@ -44,6 +44,8 @@ export interface StreamResult {
   outcome: "done" | "closed" | "silent";
   nextSeq: number; reason: number; resends: number; queries: number; ackResyncBytes: number;
   cacheFillMs: number; cancelled?: boolean; unsupported?: boolean;
+  /** Verbatim STREAM-open negotiation, retained for diagnostics only. */
+  negotiation?: StreamOpen;
 }
 
 /** Fixed pool; all image reads run in the filler, never in the write loop. */
@@ -174,8 +176,20 @@ export function recordMeasuredRate(rate: number): void {
   if (rate > 0) { measuredRate = rate; for (const fn of rateListeners) fn(); }
 }
 export function subscribeMeasuredRate(fn: () => void): () => void { rateListeners.add(fn); return () => { rateListeners.delete(fn); }; }
-export function uploadReport(out: import("./flows").UploadOutcome, browserOS: string): string {
-  return ["STEM TAPE upload report", `Browser / OS: ${browserOS}`, `Song size: ${out.companion.songBytes} bytes`,
+export function uploadReport(out: import("./flows").UploadOutcome, browserOS: string, savedAt?: string): string {
+  const c = out.companion;
+  return [
+    "STEM TAPE upload report",
+    `Saved at: ${savedAt ?? "not recorded"}`,
+    `Browser / OS: ${browserOS}`,
+    `Song size: ${c.songBytes} bytes`,
+    `Transfer path: ${c.transferPath}`,
+    `Negotiated window: ${c.negotiatedWindow ?? "not negotiated"}`,
+    `Actual end-to-end throughput (BEGIN → COMMIT): ${c.wallBytesPerSecond} B/s over ${c.wallMs} ms`,
+    `Fallback reasons: ${c.fallbacks.length ? c.fallbacks.map(f => `sector ${f.fromSeq}: ${f.reason}`).join(" | ") : "none"}`,
+    `Retransmissions: companion=${c.resends}, U retries=${c.uRetries}, device=${out.xstats?.resends ?? "unavailable"}, dropped=${out.xstats?.dropped ?? "unavailable"}, device write retries=${out.xstats?.writeRetries ?? "unavailable"}`,
     `XSTATS (measured by the SP-1): ${out.xstats ? JSON.stringify(out.xstats) : "unavailable"}`,
-    `Companion: ${JSON.stringify(out.companion)}`, `STATS: ${JSON.stringify(out.stats)}`].join("\n");
+    `Companion: ${JSON.stringify(c)}`,
+    `STATS: ${JSON.stringify(out.stats)}`,
+  ].join("\n");
 }

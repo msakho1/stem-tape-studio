@@ -11,8 +11,8 @@ workflow remain unchanged. No firmware binary or release approval was added.
 Command: `bunx vitest run --maxWorkers=2`
 
 ```text
-Test Files  64 passed (64)
-     Tests  743 passed (743)
+Test Files  65 passed (65)
+     Tests  746 passed (746)
 ```
 
 The new stream test file contains 46 cases: firmware fixtures, fragmented ACKs,
@@ -52,11 +52,21 @@ At 420×757, three injected STALL closures finished through U with
 and no open upload, and preserved a resumable local queue. Both states had
 zero horizontally overflowing elements and page errors `[]`.
 
+Diagnostics correction: a byte-level library upload produced a visible **Copy
+upload report** button; the same report survived Disconnect and page reload and
+was present in downloaded JSON. At 420×757, a persisted mixed ST79/U report
+showed all 24 XSTATS words, negotiated window 6, fallback reason and measured
+wall rate with no horizontal overflow. Full suite after this correction: 65
+files, 746 tests.
+
 ## Limitations
 
 Actual USB throughput, eMMC timing, firmware receive-chunk A/B comparison,
 power-loss behavior and disconnect recovery on a physical st79 SP-1 remain
 hardware acceptance items. Mock rates must not be quoted as hardware rates.
-The last measured rate is session-local, and the USB A/B toggle is not persisted.
+The last completed upload report (XSTATS, STREAM negotiation, transfer path,
+fallbacks, retransmissions and BEGIN→COMMIT wall rate) is persisted locally and
+included in downloaded diagnostic JSON. The rolling measured-rate cache and USB
+A/B toggle remain session-local.
 The uploader does not wrap its serial port with the diagnostic flight recorder;
 there is no production 8 KiB per-frame hex trace on this path.

@@ -178,6 +178,7 @@ export class LibraryClient {
       let r: StreamResult = { outcome: "silent", nextSeq: firstSeq, reason: 0, resends: 0, queries: 0, ackResyncBytes: 0, cacheFillMs: 0 };
       let seq = firstSeq;
       let unsupported = false;
+      let negotiation: StreamOpen | undefined;
       try {
         let payload: Uint8Array;
         try { payload = await this.lockedCall(OP.STREAM, encodeStreamOpen(seq, this.streamRxChunk)); }
@@ -196,14 +197,17 @@ export class LibraryClient {
           opened.ackBytes !== 12 || opened.streamVersion !== 1 || opened.window < 1 || opened.window > 255) {
           await this.link.write(FU_CLOSE);
           unsupported = true;
-        } else r = await streamSectors(this.link, img, seq, opened.window, onVerified, signal);
+        } else {
+          negotiation = opened;
+          r = await streamSectors(this.link, img, seq, opened.window, onVerified, signal);
+        }
       } catch (e) {
         if (e instanceof UploadLostError || (e instanceof LibraryError && e.is("NO_UPLOAD"))) throw new UploadLostError("open upload was lost");
         if (e instanceof LibraryError && (e.is("UNKNOWN_OP") || e.is("BAD_ARG"))) unsupported = true;
         // Any other stream exception is an unknown wire outcome. Stop writing,
         // retain the lock, allow firmware to leave stream mode, then query status.
       }
-      if (r.outcome === "done" && !signal?.aborted) return r;
+      if (r.outcome === "done" && !signal?.aborted) return negotiation ? { ...r, negotiation } : r;
       let st: UploadStatus | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         await sleep(600); this.link.drain();
@@ -215,7 +219,7 @@ export class LibraryClient {
         throw new DOMException("Upload cancelled", "AbortError");
       }
       if (!st?.open || !st.hashValid) throw new UploadLostError("open upload or hash state was lost");
-      return { ...r, nextSeq: st.nextSeq, ...(unsupported ? { unsupported: true } : {}) };
+      return { ...r, nextSeq: st.nextSeq, ...(unsupported ? { unsupported: true } : {}), ...(negotiation ? { negotiation } : {}) };
     });
   }
 

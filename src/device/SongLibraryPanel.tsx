@@ -7,7 +7,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { UploadDiagnostics } from "./UploadDiagnostics";
 import { VerifiedRate, lastMeasuredRate } from "@/sp1/library/stream";
 import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "@/sp1/library/client";
 import {
@@ -31,6 +30,8 @@ export interface SongLibraryPanelProps {
   localVersion: number;
   onScreenChange: (s: StorageScreen, info: LibInfo) => void;
   onLog: (text: string, level?: "info" | "success" | "warning" | "error") => void;
+  /** Persist and present every completed upload outside this connection-owned panel. */
+  onUploadOutcome: (outcome: UploadOutcome) => void;
   /** Called when the link is lost — the page tears the session down. */
   onLinkLost: () => void;
 }
@@ -58,7 +59,6 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [batch, setBatch] = useState<BatchView | null>(null);
-  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
   const [rx64, setRx64] = useState(false);
   const cancel = useRef<AbortController | null>(null);
   const [stats, setStats] = useState<UploadStats | null>(null);
@@ -287,7 +287,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       try {
         const out = await uploadSong(client, imageFor(store, l), { expectGeneration: gen, replaceSongId: id });
         if (out.stats) setStats(out.stats);
-        setOutcome(out);
+        p.onUploadOutcome(out);
         onLog(`Replaced song ${id} with “${l.title}”.`, "success");
       } catch (e) {
         if (e instanceof LibraryError && e.is("NO_SPACE")) {
@@ -309,7 +309,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       const i = await client.info();
       const out = await uploadSong(client, imageFor(store, f.local), { expectGeneration: i.generation, position: f.position });
       if (out.stats) setStats(out.stats);
-      setOutcome(out);
+      p.onUploadOutcome(out);
       onLog(`Replaced “${f.local.title}”; it now has song ID ${out.songId}.`, "success");
       await refresh();
     });
@@ -328,7 +328,10 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         const title = (e.localId && localById.get(e.localId)?.title) || "";
         if (e.kind === "start") sentBase = e.committedBytes;
         if (e.kind === "skipped") view.skipped = [...view.skipped, { title, reason: e.message ?? "" }];
-        if (e.kind === "committed") { view.done = [...view.done, title]; setOutcome(client.lastUpload); }
+        if (e.kind === "committed") {
+          view.done = [...view.done, title];
+          if (client.lastUpload) p.onUploadOutcome(client.lastUpload);
+        }
         if (e.kind === "stopped") view.stopped = e.message ?? "stopped";
         view.current = e.kind === "start" || e.kind === "progress" ? title : view.current;
         view.totalBytes = e.totalBytes;
@@ -346,7 +349,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         onDevice: new Set(order.map((s) => contentIdHex(s.descriptor.contentId))), onEvent,
       });
       if (res.stats) setStats(res.stats);
-      setOutcome(client.lastUpload);
+      if (client.lastUpload) p.onUploadOutcome(client.lastUpload);
       const completedRate = client.lastUpload?.xstats?.totalBytesPerSecond ?? client.lastUpload?.stats?.bytesPerSecond;
       setBatch({ ...view, running: false, bytesPerSecond: completedRate || view.bytesPerSecond });
       setPicked(new Set());
@@ -547,7 +550,6 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             ) : (
               <p>no upload this session</p>
             )}
-            {outcome && <UploadDiagnostics outcome={outcome} />}
           </div>
         )}
       </details>

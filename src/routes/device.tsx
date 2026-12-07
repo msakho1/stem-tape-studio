@@ -29,8 +29,11 @@ import {
 import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
 import { SongLibraryPanel } from "@/device/SongLibraryPanel";
+import { UploadDiagnostics } from "@/device/UploadDiagnostics";
 import { LibraryClient, type LibraryLink } from "@/sp1/library/client";
-import { evaluateLibrary, screenFor, deviceKey as libDeviceKey, type StorageScreen } from "@/sp1/library/flows";
+import { evaluateLibrary, screenFor, deviceKey as libDeviceKey, type StorageScreen, type UploadOutcome } from "@/sp1/library/flows";
+import { uploadReport as formatLibraryUploadReport } from "@/sp1/library/stream";
+import { loadLastUploadReport, saveLastUploadReport, type ReportStorage, type StoredUploadReport } from "@/sp1/library/reportStore";
 import { MockLibraryDevice } from "@/sp1/library/mockDevice";
 import { browserLibrary, browserDeviceCache, browserQueue, addPreparedSong } from "@/sp1/library/localLibrary";
 
@@ -106,6 +109,10 @@ interface LogEntry {
   text: string;
 }
 
+function reportStorage(): ReportStorage | null {
+  try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
+}
+
 const fmtMiB = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
 const fmtClock = (s: number) => {
   if (!Number.isFinite(s) || s < 0) return "—";
@@ -166,6 +173,7 @@ function DevicePage() {
     checkpoint: string;
   } | null>(null);
   const [result, setResult] = useState<UploadResult | null>(null);
+  const [lastLibraryUpload, setLastLibraryUpload] = useState<StoredUploadReport | null>(null);
 
   const transportRef = useRef<StemTapeTransport | null>(null);
   /* st78 song library (flag bit 12). Null = firmware without the L verb. */
@@ -178,6 +186,9 @@ function DevicePage() {
     [],
   );
   const libDemoRef = useRef(false);
+  const recordLibraryUpload = useCallback((outcome: UploadOutcome) => {
+    setLastLibraryUpload(saveLastUploadReport(reportStorage(), libKey, outcome));
+  }, [libKey]);
   const abortRef = useRef({ aborted: false });
   /* bulkTransactions lives only on the live Sp1Transport/StemTapeTransport
    * instance, in memory. If the SP-1 drops the connection after a failed
@@ -205,6 +216,7 @@ function DevicePage() {
       typeof navigator !== "undefined" && !!(navigator as Navigator & { serial?: unknown }).serial,
     );
     storageRef.current = browserStorage();
+    setLastLibraryUpload(loadLastUploadReport(reportStorage()));
   }, []);
 
   /* ------------------------------------------------------------ step 1 */
@@ -298,7 +310,9 @@ function DevicePage() {
         say(
           `Active song: generation ${lib.active.generation} · “${lib.active.title || "untitled"}” · song slot ${lib.active.songSlot === 0 ? "A" : "B"} / index slot ${lib.activeIndexSlot === 0 ? "A" : "B"}.`,
         );
-      } else {
+      } else if (libMode === null || libMode === "v13-storage") {
+        // Multi-song devices are read through L INFO/LIST by SongLibraryPanel;
+        // the legacy t.library null state says nothing about their song count.
         say("No song has been written to this SP-1 yet.");
       }
       session.startKeepalive();
@@ -822,6 +836,10 @@ function DevicePage() {
       timing,
       capacity,
       result,
+      libraryUpload: lastLibraryUpload,
+      libraryUploadReport: lastLibraryUpload
+        ? formatLibraryUploadReport(lastLibraryUpload.outcome, navigator.userAgent, lastLibraryUpload.savedAt)
+        : null,
       events: log,
     };
     const url = URL.createObjectURL(
@@ -832,7 +850,7 @@ function DevicePage() {
     a.download = `stem-tape-diagnostic-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [bulkCapable, capacity, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
+  }, [bulkCapable, capacity, lastLibraryUpload, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
 
   const stemRows = useMemo(
     () => STEM_ORDER.map((name) => ({ name, file: files[name], buf: decoded[name] })),
@@ -1076,8 +1094,26 @@ function DevicePage() {
               setLibrary(null);
             }}
             onLog={say}
+            onUploadOutcome={recordLibraryUpload}
             onLinkLost={() => void disconnect()}
           />
+        )}
+
+        {lastLibraryUpload && (
+          <section className="up-card border-2 border-[var(--ink)]" data-testid="last-upload-report">
+            <div className="up-card__head">
+              <span className="up-card__title">last upload report</span>
+              <span className="up-state" data-on><i />saved</span>
+            </div>
+            <p className="mb-4 font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
+              Available after disconnects and page refreshes. Copy it when reporting transfer speed or a failed stream.
+            </p>
+            <UploadDiagnostics
+              outcome={lastLibraryUpload.outcome}
+              savedAt={lastLibraryUpload.savedAt}
+              deviceKey={lastLibraryUpload.deviceKey}
+            />
+          </section>
         )}
 
         {connected && !libScreen && !mockMode && caps && (

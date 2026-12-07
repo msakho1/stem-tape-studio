@@ -177,26 +177,73 @@ export interface UploadOutcome {
   xstats: XStats | null;
   companion: CompanionStats;
 }
+export type TransferPath = "st79" | "mixed-st79-u" | "u" | "unknown";
+export interface StreamNegotiation {
+  firstSeq: number; window: number; burst: number; rxChunk: number;
+  frameBytes: number; headerBytes: number; ackBytes: number; streamVersion: number;
+}
+export interface FallbackEvent {
+  fromSeq: number;
+  reason: string;
+  /** Firmware CLOSE reason, or null for a host-side fallback. */
+  code: number | null;
+}
 export interface CompanionStats {
   queries: number; resends: number; ackResyncBytes: number; cacheFillMs: number;
   fellBackToU: boolean; wallMs: number; wallBytesPerSecond: number; songBytes: number;
+  transferPath: TransferPath;
+  fastUploadEligible: boolean;
+  negotiatedWindow: number | null;
+  negotiations: StreamNegotiation[];
+  fallbacks: FallbackEvent[];
+  /** Highest cumulative nextSeq confirmed through ST79, not a retransmission count. */
+  st79MaxNextSeq: number;
+  /** New sectors accepted through U; retransmissions are counted separately. */
+  uSectors: number;
+  uRetries: number;
 }
 export function useFastUpload(flags: number, info: LibInfo | null): boolean {
   return (flags & CAP_FLAG.FAST_UPLOAD) !== 0 && info?.streamVersion === 1 && (info.streamWindow ?? 0) >= 1;
 }
+function recordFallback(counters: CompanionStats, fromSeq: number, reason: string, code: number | null = null): void {
+  counters.fellBackToU = true;
+  counters.fallbacks.push({ fromSeq, reason, code });
+}
+
+function closeReason(code: number): string {
+  return ({
+    1: "payload CRC", 2: "write", 3: "read-back", 4: "verification", 5: "framing",
+    6: "bounds", 7: "stall", 8: "storage gave up", 9: "short END", 10: "sequence", 11: "host close",
+  } as Record<number, string>)[code] ?? `reason ${code}`;
+}
+
 export async function sendSectorsFast(client: LibraryClient, img: PreparedImage, from: number,
   counters: CompanionStats, onProgress?: (p: UploadProgress) => void, signal?: AbortSignal): Promise<number> {
   let seq = from, closes = 0, reported = from;
   while (seq < img.sectorCount) {
     const r = await client.stream(seq, img, next => {
       reported = Math.max(reported, next);
+      counters.st79MaxNextSeq = Math.max(counters.st79MaxNextSeq, next);
       onProgress?.({ seq: reported, sectorCount: img.sectorCount, bytesSent: reported * 8192, phase: "sending" });
     }, signal);
     counters.queries += r.queries; counters.resends += r.resends;
     counters.ackResyncBytes += r.ackResyncBytes; counters.cacheFillMs += r.cacheFillMs;
+    counters.st79MaxNextSeq = Math.max(counters.st79MaxNextSeq, r.nextSeq);
+    if (r.negotiation) {
+      counters.negotiations.push({ firstSeq: seq, ...r.negotiation });
+      counters.negotiatedWindow = r.negotiation.window;
+    }
     if (r.outcome === "done") return img.sectorCount;
     seq = r.nextSeq; closes++;
-    if (r.unsupported || r.reason === 8 || closes >= 3) { counters.fellBackToU = true; return seq; }
+    if (r.unsupported || r.reason === 8 || closes >= 3) {
+      const reason = r.unsupported
+        ? "ST79 was unsupported or returned invalid stream geometry"
+        : r.reason === 8
+          ? `Device closed ST79: ${closeReason(r.reason)}`
+          : `Three ST79 sessions closed without completion; last close: ${closeReason(r.reason)}`;
+      recordFallback(counters, seq, reason, r.reason || null);
+      return seq;
+    }
   }
   return seq;
 }
@@ -207,6 +254,7 @@ export async function sendSectors(
   from: number,
   img: PreparedImage,
   onProgress?: (p: UploadProgress) => void,
+  counters?: CompanionStats,
 ): Promise<void> {
   const link = client.rawLink;
   for (let seq = from; seq < img.sectorCount; seq++) {
@@ -214,6 +262,7 @@ export async function sendSectors(
     const want = crc32(payload);
     let ok = false;
     for (let attempt = 0; attempt < 4 && !ok; attempt++) {
+      if (counters && attempt > 0) counters.uRetries++;
       const r = await link.writeSector(seq, startBlock + 16 * seq, payload);
       if (r.status === 0 && r.verifiedCrc32 === want) ok = true;
       else if (r.status !== 0 && !bulkStatusIsRetryable(r.status)) {
@@ -221,6 +270,7 @@ export async function sendSectors(
       }
     }
     if (!ok) throw new Error(`sector ${seq} was not accepted after 4 attempts`);
+    if (counters) counters.uSectors++;
     onProgress?.({ seq: seq + 1, sectorCount: img.sectorCount, bytesSent: (seq + 1) * 8192, phase: "sending" });
   }
 }
@@ -237,15 +287,19 @@ export async function uploadSong(
     opts.onProgress?.(p);
     if (signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
   };
-  const companion: CompanionStats = { queries: 0, resends: 0, ackResyncBytes: 0, cacheFillMs: 0, fellBackToU: false,
-    wallMs: 0, wallBytesPerSecond: 0, songBytes: img.sectorCount * 8192 };
   const fast = useFastUpload(client.capabilityFlags, client.negotiatedInfo);
+  const companion: CompanionStats = {
+    queries: 0, resends: 0, ackResyncBytes: 0, cacheFillMs: 0, fellBackToU: false,
+    wallMs: 0, wallBytesPerSecond: 0, songBytes: img.sectorCount * 8192,
+    transferPath: "unknown", fastUploadEligible: fast, negotiatedWindow: null,
+    negotiations: [], fallbacks: [], st79MaxNextSeq: 0, uSectors: 0, uRetries: 0,
+  };
   const transfer = async (start: number, from: number) => {
     const reached = fast && !companion.fellBackToU ? await sendSectorsFast(client, img, from, companion, progress, signal) : from;
     if (reached < img.sectorCount) {
       const st = fast ? await client.uploadStatus() : null;
       if (st && (!st.open || !st.hashValid)) throw new UploadLostError("upload state was lost before fallback");
-      await sendSectors(client, st?.startBlock ?? start, st?.nextSeq ?? reached, img, progress);
+      await sendSectors(client, st?.startBlock ?? start, st?.nextSeq ?? reached, img, progress, companion);
     }
   };
   const blockCount = img.descriptor.blockCount;
@@ -263,8 +317,8 @@ export async function uploadSong(
     b = await client.begin(opts.expectGeneration, blockCount, opts.replaceSongId ?? 0);
     if (b.sectorCount !== img.sectorCount || b.blockCount !== blockCount) { await client.abort(); throw new Error("invalid restarted reservation"); }
     // A lost hash state restarts once, using the proven U path.
-    companion.fellBackToU = true;
-    await sendSectors(client, b.startBlock, 0, img, progress);
+    recordFallback(companion, 0, "Upload state or hash state was lost; restarted with verified-sector U");
+    await sendSectors(client, b.startBlock, 0, img, progress, companion);
   }
   opts.onProgress?.({ seq: img.sectorCount, sectorCount: img.sectorCount, bytesSent: img.sectorCount * 8192, phase: "committing" });
   const desc = buildDescriptor({ ...img.descriptor, songId: 0, startBlock: 0, addedGeneration: 0 });
@@ -287,6 +341,9 @@ export async function uploadSong(
   }
   companion.wallMs = performance.now() - started;
   companion.wallBytesPerSecond = companion.songBytes * 1000 / Math.max(1, companion.wallMs);
+  companion.transferPath = companion.uSectors > 0
+    ? companion.st79MaxNextSeq > 0 ? "mixed-st79-u" : "u"
+    : companion.st79MaxNextSeq === img.sectorCount ? "st79" : "unknown";
   let stats: UploadStats | null = null;
   let xstats: XStats | null = null;
   try {
