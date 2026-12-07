@@ -1,5 +1,14 @@
 # Roadmap
 
+## Existing-account Stripe checkout
+- [x] Connect the owner’s existing STEM TAPE Stripe account securely; no active one-time prices found
+- [ ] Create the SP-1 product and fixed price — confirmed $175 USD, tax inclusive
+- [ ] Build custom on-site checkout and connect the shop purchase action
+- [ ] Connect Shippo and calculate destination-specific shipping — needs origin and package measurements
+- [ ] Enable embedded Stripe payment entry — US only; Shippo connection/origin/package and publishable key pending
+- [ ] Verify checkout UI and test payment flow without charging real money
+- [ ] Wire project contributions — amount/model still pending
+
 ## Direct prepared-song upload
 - [x] Keep newly prepared audio out of the visible library until confirmed device completion
 - [x] Put the existing guarded add action and progress inside Upload Stems
