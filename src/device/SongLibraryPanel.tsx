@@ -498,7 +498,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         {error && <p className="mt-3 font-mono text-[12px] text-[var(--signal)]" data-testid="lib-error">{error}</p>}
       </section>
 
-      <section className="up-card" data-testid="lib-local">
+      <section hidden className="up-card" data-testid="lib-local">
         <div className="up-card__head">
           <span className="up-card__title">your song library</span>
           <span className="font-mono text-[11px] text-[var(--ink-faint)]">saved on this computer</span>
