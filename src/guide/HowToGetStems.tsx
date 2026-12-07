@@ -1,10 +1,10 @@
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-/** App links: App Store searches until exact listings are confirmed by the owner. */
+/** App links: owner-confirmed App Store listings. */
 const APPS = {
-  mp3Converter: "https://apps.apple.com/us/search?term=MP3%20Converter",
-  bandlab: "https://apps.apple.com/us/search?term=BandLab",
-  musiclab: "https://apps.apple.com/us/search?term=MusicLab",
+  mp3Converter: "https://apps.apple.com/app/id1305099161",
+  bandlab: "https://apps.apple.com/app/id968585775",
+  musiclab: "https://apps.apple.com/app/id6479388279",
 };
 
 function App({ href, children }: { href: string; children: string }) {
