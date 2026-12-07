@@ -60,16 +60,6 @@ function AboutPage() {
             </p>
           </div>
 
-          <div className="mt-8 border-t border-[var(--bench-line)] pt-5">
-            <ul className="space-y-2 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--ink)]">
-              <li>No timeline.</li>
-              <li>No arrangement view.</li>
-              <li>No DAW required.</li>
-            </ul>
-            <p className="mt-5 font-mono text-[13px] uppercase tracking-[0.12em] text-[var(--signal)]">
-              Play the recording.
-            </p>
-          </div>
         </section>
 
         <section className="st-section mt-5">
