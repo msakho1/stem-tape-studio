@@ -55,11 +55,11 @@ export function FirmwareDownload() {
       <div className="mt-6 flex flex-wrap items-center gap-3">
         {rel ? (
           <a className="st-btn st-btn--primary" href={rel.url} download={rel.fileName} data-testid="fw-download">
-            Download Firmware (.BIN)
+            Download Free Firmware (.BIN)
           </a>
         ) : (
           <button type="button" className="st-btn st-btn--primary" disabled data-testid="fw-download" aria-describedby="fw-status">
-            Download Firmware (.BIN)
+            Download Free Firmware (.BIN)
           </button>
         )}
         {!rel && (
@@ -68,6 +68,9 @@ export function FirmwareDownload() {
           </span>
         )}
       </div>
+      <p className="mt-3 font-mono text-[11px] leading-[1.7] text-[var(--ink-faint)]">
+        Free and open-source. No purchase required.
+      </p>
       <dl className="mt-6 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 border-t border-[var(--bench-line)] pt-4 font-mono text-[11px]">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
