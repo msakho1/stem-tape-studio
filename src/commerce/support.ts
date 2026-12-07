@@ -8,8 +8,11 @@ export const SUPPORT_TIERS = [
 ] as const;
 
 export const supportAmountSchema = z.number().int().min(50).max(1000000);
-export function parseSupportAmount(dollars:string): number {
+export function parseSupportAmount(input:string): number {
+  const dollars=input.trim().replace(/^\$/,"").replace(/,/g,"").trim();
   if (!/^\d+(\.\d{1,2})?$/.test(dollars)) throw new Error("Enter a USD amount with no more than two decimal places.");
   const [whole,fraction=""] = dollars.split(".");
-  return supportAmountSchema.parse(Number(whole)*100+Number(fraction.padEnd(2,"0")));
+  const cents=Number(whole)*100+Number(fraction.padEnd(2,"0"));
+  if (!supportAmountSchema.safeParse(cents).success) throw new Error("Enter an amount between $0.50 and $10,000 USD.");
+  return cents;
 }

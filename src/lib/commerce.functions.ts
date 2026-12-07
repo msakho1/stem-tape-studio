@@ -17,6 +17,7 @@ export const getShippingQuote = createServerFn({method:"POST"}).inputValidator((
 
 const originSchema = z.string().url().refine(origin => [
   "http://localhost:8080", "https://stem-tape-studio.lovable.app",
+  "https://stemtape.com", "https://www.stemtape.com",
   "https://id-preview--8d712038-3bb5-48fe-bd49-527853c64977.lovable.app",
 ].includes(origin), "Invalid checkout origin.");
 export const createSp1Checkout = createServerFn({method:"POST"}).inputValidator((data) => z.object({
