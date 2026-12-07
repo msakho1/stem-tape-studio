@@ -37,10 +37,10 @@ describe("hardware lesson definitions", () => {
 });
 
 describe("gesture timing respects firmware thresholds", () => {
-  it("power on: FUNCTION alone ≥ 2000 ms", () => {
+  it("power on: guide teaches a 3 s hold, lesson shows ≥ 3000 ms", () => {
     const { spans } = lesson("power-on");
     expect(spans).toHaveLength(1);
-    expect(spans[0]!.up - spans[0]!.down).toBeGreaterThanOrEqual(2000);
+    expect(spans[0]!.up - spans[0]!.down).toBeGreaterThanOrEqual(3000);
   });
   it("power off: FUNCTION alone ≥ 5000 ms", () => {
     const { spans } = lesson("power-off");
