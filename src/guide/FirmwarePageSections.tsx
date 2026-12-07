@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "@tanstack/react-router";
 import { LessonDrawer } from "@/components/LessonDrawer";
 import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
-import { buildInValidation, currentRelease, formatBytes } from "@/firmware/release";
+import { currentRelease, formatBytes } from "@/firmware/release";
 import {
   HARDWARE_LESSONS,
   HW_EFFECTS,
@@ -18,7 +18,6 @@ import {
   type OpenLessons,
 } from "@/guide/lessonCollapse";
 
-import { HARDWARE_FIRMWARE_TIMELINE } from "@/guide/hardwareTimeline";
 import { lastMeasuredRate, subscribeMeasuredRate } from "@/sp1/library/stream";
 
 const UTILITY_URL = "https://solderless.engineering";
@@ -35,7 +34,6 @@ function SectionTitle({ id, kicker, title }: { id?: string; kicker: string; titl
 /* ---------------- 1–4: download + release info ---------------- */
 export function FirmwareDownload() {
   const rel = currentRelease();
-  const pending = buildInValidation();
   const rows: [string, string][] = [
     ["Firmware version", rel?.version ?? "—"],
     ["Release date", rel?.releaseDate ?? "—"],
@@ -67,7 +65,6 @@ export function FirmwareDownload() {
         {!rel && (
           <span id="fw-status" className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--signal)]">
             no approved release yet
-            {pending ? ` · ${pending.buildTag} in hardware validation` : ""}
           </span>
         )}
       </div>
@@ -91,9 +88,6 @@ export function FirmwareDownload() {
           )}
         </dd>
       </dl>
-      <div className="mt-4 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">
-        {HARDWARE_FIRMWARE_TIMELINE.map(item => <p key={item.buildTag}>{item.buildTag} — {item.note}</p>)}
-      </div>
     </section>
   );
 }

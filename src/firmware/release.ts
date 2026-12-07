@@ -8,6 +8,8 @@
  * Builds still in hardware validation are listed with status "validation" and
  * are never offered for download.
  */
+import st81Asset from "@/assets/STEM_TAPE_ST81.bin.asset.json";
+
 export type FirmwareStatus = "approved" | "validation";
 
 export interface FirmwareRelease {
@@ -27,28 +29,31 @@ export interface FirmwareRelease {
 
 export const FIRMWARE_RELEASES: readonly FirmwareRelease[] = [
   {
-    version: "st78",
-    buildTag: "st78",
-    status: "validation",
-    releaseDate: null,
-    fileName: "stemtape-st78.bin",
-    url: null,
-    sizeBytes: null,
-    sha256: null,
+    version: "ST81",
+    buildTag: "st81",
+    status: "approved",
+    releaseDate: "2026-12-07",
+    fileName: "STEM_TAPE_ST81.bin",
+    url: st81Asset.url,
+    sizeBytes: 162092,
+    sha256: "cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f",
     device: "SP-1",
-    notes: ["Song library: up to 64 songs, on-device next / previous / restart (in hardware validation)."],
-  },
-  {
-    version: "st77",
-    buildTag: "st77",
-    status: "validation",
-    releaseDate: null,
-    fileName: "stemtape-st77.bin",
-    url: null,
-    sizeBytes: null,
-    sha256: null,
-    device: "SP-1",
-    notes: ["Independent stem scratch (awaiting hardware validation)."],
+    notes: [
+      "Initial public release of STEM TAPE.",
+      "Four-track stereo stem playback.",
+      "Independent stem volume and solo control.",
+      "Master and independent stem scratching.",
+      "Independent reverse playback.",
+      "Beat-synchronized looping with adjustable lengths.",
+      "Varispeed and half-speed playback.",
+      "Forward and backward shuttle.",
+      "Real-time filter, echo, distortion and stutter effects.",
+      "Master and independent stem FX routing.",
+      "Dynamic LED feedback.",
+      "Multi-song library with approximately 3.8 GB of storage.",
+      "Optimized USB uploads at approximately 300 KB/s.",
+      "Browser-based companion app for song preparation and library management.",
+    ],
   },
 ];
 

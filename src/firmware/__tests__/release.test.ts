@@ -15,8 +15,12 @@ const ok: FirmwareRelease = {
 };
 
 describe("firmware release config", () => {
-  it("ships no downloadable build until one is approved", () => {
-    expect(currentRelease()).toBeNull();
+  it("ST81 is the current public release with the approved binary's size and hash", () => {
+    const r = currentRelease();
+    expect(r?.version).toBe("ST81");
+    expect(r?.releaseDate).toBe("2026-12-07");
+    expect(r?.sizeBytes).toBe(162092);
+    expect(r?.sha256).toBe("cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f");
     expect(FIRMWARE_RELEASES.every((r) => r.status !== "approved" || isDownloadable(r))).toBe(true);
   });
   it("a fully specified approved release is downloadable", () => {

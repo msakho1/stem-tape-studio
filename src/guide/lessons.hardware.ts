@@ -850,7 +850,6 @@ const L: HardwareLesson[] = [
     ],
     limitations: [
       "One stem at a time. A reversed stem cannot be scratched.",
-      "New in st77 and not yet hardware-tested; the lights shown here may change before release.",
     ],
     firmwareRef: "§12",
     firmwareVersion: HW_FIRMWARE_BUILD,
