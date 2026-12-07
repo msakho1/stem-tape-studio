@@ -185,12 +185,12 @@ function ShopPage() {
         </p>
 
         {/* actions */}
-        <button
-          type="button"
-          className="mt-7 w-full bg-[var(--ink)] px-4 py-4 font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--bench)] transition-opacity hover:opacity-90"
+        <Link
+          to="/checkout"
+          className="mt-7 block w-full bg-[var(--ink)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--bench)] transition-opacity hover:opacity-90"
         >
-          support this project
-        </button>
+          buy an sp-1
+        </Link>
         <Link
           to="/"
           className="mt-3 block w-full border border-[var(--bench-line)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--ink)] transition-colors hover:border-[var(--ink-faint)]"
