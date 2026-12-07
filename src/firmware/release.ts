@@ -93,5 +93,5 @@ export function buildInValidation(list: readonly FirmwareRelease[] = FIRMWARE_RE
 }
 
 export function formatBytes(n: number): string {
-  return `${formatSize(n)} (${n.toLocaleString("en-US")} bytes)`;
+  return formatSize(n);
 }
