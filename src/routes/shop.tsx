@@ -2,15 +2,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
 import { useState } from "react";
 import hero from "@/assets/sp1-hero-grey.png.asset.json";
-import whiteFront from "@/assets/sp1-white-front.png.asset.json";
-import whiteBack from "@/assets/sp1-white-back.png.asset.json";
 import whiteSide from "@/assets/sp1-white-side.png.asset.json";
 import { SupportButton } from "@/components/SupportButton";
 
 const GALLERY = [
   { url: hero.url, alt: "Teenage Engineering SP-1 with Stem Tape — front view on grey" },
-  { url: whiteFront.url, alt: "SP-1 front view" },
-  { url: whiteBack.url, alt: "SP-1 rear view" },
   { url: whiteSide.url, alt: "SP-1 side view" },
 ];
 
@@ -54,24 +50,31 @@ const SECTIONS: { id: string; label: string; body: string[] }[] = [
     id: "features",
     label: "features",
     body: [
-      "4-TRACK STEM PLAYBACK — Load a song as four synchronized stems and control each part independently from the SP-1's four physical channels.",
-      "PHYSICAL STEM CONTROL — Four faders give you immediate hands-on control over the mix. Bring vocals, drums, bass, instruments, or any other stem in and out while the song plays.",
-      "INDEPENDENT TRACK CONTROL — Interact with individual stems without breaking synchronization between the four tracks.",
-      "LOOPING — Create and manipulate loops directly from the hardware for live performance, practice, remixing, and experimentation.",
-      "VARISPEED PLAYBACK — Manipulate playback speed from the SP-1 for tape-inspired pitch and speed changes.",
-      "STEM TAPE PERFORMANCE CONTROLS — Stem Tape combines the SP-1's physical interface with an expanded performance-oriented control system designed specifically around manipulating separated music.",
-      "SONG STORAGE — Store songs on the SP-1 and recall them without needing a computer during playback.",
-      "STEM TAPE COMPANION APP — Prepare and transfer your four-stem songs to the SP-1 through the Stem Tape companion experience.",
-      "READY OUT OF THE BOX — Stem Tape comes installed and configured. Each device is tested before shipping so you can start using it immediately.",
+      "4-TRACK STEREO STEM PLAYBACK — Play four synchronized stereo stems at 48 kHz, 16-bit audio quality, with independent control over each track.",
+      "PHYSICAL STEM CONTROL — Four physical faders provide immediate, hands-on control over vocals, drums, bass, instruments, or any combination of separated audio.",
+      "INDEPENDENT TRACK SOLO — Instantly isolate individual stems without interrupting playback or losing synchronization.",
+      "MASTER SCRATCHING — Manipulate the entire mix with expressive, bidirectional, vinyl-inspired scratching directly from the hardware.",
+      "INDEPENDENT STEM SCRATCHING — Scratch individual stems using the physical faders while the remaining tracks continue playing uninterrupted. Release to seamlessly rejoin the mix.",
+      "INDEPENDENT REVERSE PLAYBACK — Reverse individual stems in real time while the remaining tracks continue playing forward.",
+      "BEAT-SYNCHRONIZED LOOPING — Create momentary or sustained loops with adjustable lengths from 1/8 to one bar. Resize loops during playback without interrupting the performance.",
+      "VARISPEED PLAYBACK — Manipulate pitch and playback speed together for tape-inspired performance, with incremental semitone adjustments and instant half-speed playback.",
+      "FAST FORWARD & REWIND — Shuttle through songs in either direction directly from the hardware.",
+      "REAL-TIME EFFECTS RACK — Four built-in effects: low-pass filter, echo, distortion and stutter. Apply effects momentarily or latch them for sustained processing.",
+      "INDEPENDENT FX ROUTING — Apply the effects rack to the entire mix or isolate processing to an individual stem.",
+      "LIVE FX INTENSITY CONTROL — Increase or decrease effect intensity in real time, with support for multiple simultaneous effects.",
+      "DYNAMIC LED FEEDBACK — Responsive LED animations communicate stem activity, loop progression, effect engagement, scratching direction and performance states.",
+      "MULTI-SONG LIBRARY — Approximately 3.8 GB of onboard storage provides capacity for up to 82 minutes of four-stem stereo audio, with direct song navigation, restart and playback controls.",
+      "STANDALONE PERFORMANCE — All audio processing takes place directly on the SP-1. No computer, internet connection, external DSP or additional hardware is required during performance.",
+      "STEM TAPE COMPANION APP — Prepare, organize, upload, reorder, replace and manage your song library through a dedicated browser-based companion with high-speed USB transfer and verified audio integrity.",
+      "READY OUT OF THE BOX — STEM TAPE comes preinstalled and configured. Every device is individually tested before shipping.",
     ],
   },
   {
     id: "support",
-    label: "built to support the project",
+    label: "support the project",
     body: [
-      "Stem Tape is an independent project exploring what the SP-1 can become when its hardware is opened up to a different way of interacting with music.",
-      "The Stem Tape platform and firmware are being developed for the community. Purchasing a preloaded SP-1 is a way to get a ready-to-use physical Stem Tape instrument while directly funding continued development.",
-      "Buy the hardware if you want the ready-to-play experience. The project itself remains for everyone.",
+      "STEM TAPE firmware is independently developed and freely available to everyone. You do not need to purchase an SP-1 through this website to use STEM TAPE.",
+      "While the SP-1 is available through other retailers, purchasing directly from this website supports the independent developer and helps fund the continued development of STEM TAPE.",
     ],
   },
 ];
@@ -190,12 +193,6 @@ function ShopPage() {
           className="mt-7 block w-full bg-[var(--ink)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--bench)] transition-opacity hover:opacity-90"
         >
           buy an sp-1
-        </Link>
-        <Link
-          to="/"
-          className="mt-3 block w-full border border-[var(--bench-line)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--ink)] transition-colors hover:border-[var(--ink-faint)]"
-        >
-          ▷ try demo
         </Link>
 
         {/* accordions */}
