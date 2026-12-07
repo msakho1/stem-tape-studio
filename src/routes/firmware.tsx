@@ -6,6 +6,7 @@ import {
   HardwareGuide,
   CompanionSection,
   RecoverySection,
+  HowToGetStemsSection,
 } from "@/guide/FirmwarePageSections";
 
 export const Route = createFileRoute("/firmware")({
@@ -39,6 +40,7 @@ function FirmwarePage() {
         <InstallSection />
         <HardwareGuide />
         <CompanionSection />
+        <HowToGetStemsSection />
         <RecoverySection />
         <p className="mt-14 text-center font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
           not affiliated with teenage engineering

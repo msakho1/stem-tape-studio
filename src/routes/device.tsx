@@ -58,6 +58,7 @@ import {
   type PrepStorage,
   type PreparedManifest,
 } from "@/sp1/preparation";
+import { HowToGetStemsLink } from "@/guide/HowToGetStems";
 import { sectorsForFrames } from "@/sp1/stemTapeFormat";
 import { assessCapacity, uploadEnabled, type CapabilityQueryState } from "@/sp1/capacity";
 import {
@@ -1254,6 +1255,7 @@ function DevicePage() {
           <div className="up-card__head">
             <span className="up-card__num">3</span>
             <span className="up-card__title">upload stems</span>
+            <HowToGetStemsLink />
           </div>
 
           <fieldset disabled={libraryBusy} className="min-w-0">

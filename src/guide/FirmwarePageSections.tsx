@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "@tanstack/react-router";
+import { HowToGetStemsContent } from "@/guide/HowToGetStems";
 import { LessonDrawer } from "@/components/LessonDrawer";
 import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
 import { currentRelease, formatBytes } from "@/firmware/release";
@@ -286,6 +287,15 @@ export function CompanionSection() {
           Open STEM TAPE Companion
         </Link>
       </div>
+    </section>
+  );
+}
+
+export function HowToGetStemsSection() {
+  return (
+    <section className="st-section mt-16 w-full" aria-labelledby="get-stems">
+      <SectionTitle id="get-stems" kicker="stems" title="How to get stems" />
+      <div className="mt-4 max-w-[62ch]"><HowToGetStemsContent /></div>
     </section>
   );
 }
