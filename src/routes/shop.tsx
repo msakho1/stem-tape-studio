@@ -72,14 +72,6 @@ const SECTIONS: { id: string; label: string; body: string[] }[] = [
       "READY OUT OF THE BOX — STEM TAPE comes preinstalled and configured. Every device is individually tested before shipping.",
     ],
   },
-  {
-    id: "support",
-    label: "support the project",
-    body: [
-      "STEM TAPE firmware is independently developed and freely available to everyone. You do not need to purchase an SP-1 through this website to use STEM TAPE.",
-      "While the SP-1 is available through other retailers, purchasing directly from this website supports the independent developer and helps fund the continued development of STEM TAPE.",
-    ],
-  },
 ];
 
 function ShopPage() {
@@ -166,6 +158,24 @@ function ShopPage() {
           <br />
           No setup — take it out of the box and play.
         </p>
+
+        {/* support the project — permanently visible above the purchase button */}
+        <section
+          className="mt-8 border border-[var(--bench-line)] px-4 py-5"
+          data-testid="shop-support"
+        >
+          <h2 className="font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--ink)]">
+            Support independent development
+          </h2>
+          <p className="mt-3 font-mono text-[11px] leading-[1.9] text-[var(--ink-dim)]">
+            STEM TAPE firmware is freely available to everyone. Purchasing a preconfigured SP-1
+            directly from this website is an optional way to support the project and its continued
+            development.
+          </p>
+          <p className="mt-3 font-mono text-[11px] leading-[1.9] text-[var(--ink-dim)]">
+            You do not need to purchase an SP-1 from us to use STEM TAPE.
+          </p>
+        </section>
 
         {/* actions */}
         {soldOut ? (
