@@ -4,7 +4,7 @@
 - [x] Connect the owner’s existing STEM TAPE Stripe account securely; no active one-time prices found
 - [ ] Create the SP-1 product and fixed price — confirmed $175 USD, tax inclusive
 - [ ] Build custom on-site checkout and connect the shop purchase action
-- [ ] Connect Shippo and calculate destination-specific shipping — needs origin and package measurements
+- [ ] Connect Shippo and calculate destination-specific shipping — origin confirmed (New York); package measurements and connection pending
 - [ ] Enable embedded Stripe payment entry — US only; Shippo connection/origin/package and publishable key pending
 - [ ] Verify checkout UI and test payment flow without charging real money
 - [ ] Wire project contributions — amount/model still pending
