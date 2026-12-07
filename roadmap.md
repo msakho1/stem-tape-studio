@@ -1,5 +1,13 @@
 # Roadmap
 
+## ST79 physical transfer audit (read-only)
+- [ ] Establish STREAM vs U — blocked: the physical upload report/XSTATS was not supplied or persisted
+- [ ] Retrieve physical timing, retransmissions and fallbacks — blocked: session report unavailable
+- [ ] Confirm negotiated window and fallback events — blocked: current report omits STREAM window and CLOSE history
+- [ ] Isolate the remaining bottleneck — blocked on physical XSTATS; 289.935 kB/s estimate is 0.67% above 288 kB/s
+- [x] Explain the false empty-device connection log: library mode skips legacy `readIndex()` but logs its null state
+- [x] Preserve transfer architecture and record evidence in `docs/st79-physical-upload-audit.md`
+
 ## In progress — master scratch correction (S3 rework)
 - [ ] Fix doubled/echo audio: single in-flight migration + retire every stale node voice at worklet takeover
 - [ ] Replace absolute rocker displacement with pointer hand-velocity → signed master velocity
