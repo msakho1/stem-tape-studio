@@ -27,6 +27,8 @@ export interface LocalSong {
   songChecksum: number;
   chunkCount: number;
   addedAt: number;
+  /** Newly prepared audio stays out of the visible library until device commit. */
+  pendingUpload?: boolean;
 }
 
 export interface LibraryStore {
@@ -135,6 +137,7 @@ export async function addPreparedSong(
     songChecksum: songChecksumFromStems(stemChecksums),
     chunkCount: manifest.chunkCount,
     addedAt: Date.now(),
+    pendingUpload: true,
   };
   await lib.put(entry);
   return entry;

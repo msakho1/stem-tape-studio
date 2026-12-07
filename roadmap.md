@@ -1,5 +1,10 @@
 # Roadmap
 
+## Direct prepared-song upload
+- [x] Keep newly prepared audio out of the visible library until confirmed device completion
+- [x] Put the existing guarded add action and progress inside Upload Stems
+- [x] Verify preparation → direct upload → library appearance, cancellation/retry/reconnect, and regression tests (749 passing; mobile browser flow passed)
+
 ## ST79 diagnostics visibility and persistence
 - [x] Verify the published commit contains ST79 (`2b75365` includes `87b7430`) and inspect public bundles
 - [x] Expose Copy upload report outside collapsed diagnostics and retain it after disconnect

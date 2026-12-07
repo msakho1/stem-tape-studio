@@ -181,6 +181,9 @@ function DevicePage() {
   const [libClient, setLibClient] = useState<LibraryClient | null>(null);
   const [libKey, setLibKey] = useState("");
   const [localVersion, setLocalVersion] = useState(0);
+  const [preparedLocalId, setPreparedLocalId] = useState<string | null>(null);
+  const [libraryUploadTarget, setLibraryUploadTarget] = useState<HTMLDivElement | null>(null);
+  const [libraryBusy, setLibraryBusy] = useState(false);
   const libStores = useMemo(
     () => ({ store: browserLibrary(), cache: browserDeviceCache(), queue: browserQueue() }),
     [],
@@ -531,6 +534,7 @@ function DevicePage() {
 
     void (async () => {
       setPrepState("working");
+      setPreparedLocalId(null);
       setPrepDetail("Preparing audio…");
       setPrepFraction(0);
       try {
@@ -569,15 +573,13 @@ function DevicePage() {
           }));
         if (prepTokenRef.current !== token) return;
         setManifest(m);
-        void addPreparedSong(libStores.store, storage, m, prepared)
-          .then((l) => {
-            setLocalVersion((v) => v + 1);
-            say(`Saved “${l.title || "untitled"}” to your song library.`);
-          })
-          .catch((e) => say(`Could not save to your song library: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+        const localSong = await addPreparedSong(libStores.store, storage, m, prepared);
+        if (prepTokenRef.current !== token) return;
+        setPreparedLocalId(localSong.localId);
+        setLocalVersion((v) => v + 1);
         setPrepState("ready");
         setPrepFraction(1);
-        setPrepDetail("Ready to upload");
+        setPrepDetail("Audio processed");
         say(
           cached
             ? `Reused prepared audio for “${title || "untitled"}” (${fmtMiB(m.totalBytes)}).`
@@ -1089,6 +1091,9 @@ function DevicePage() {
             cache={libStores.cache}
             queue={libStores.queue}
             localVersion={localVersion}
+            preparedLocalId={prepState === "ready" ? preparedLocalId : null}
+            uploadTarget={libraryUploadTarget}
+            onBusyChange={setLibraryBusy}
             onScreenChange={(next) => {
               setLibScreen(next);
               setLibrary(null);
@@ -1293,6 +1298,7 @@ function DevicePage() {
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
+            if (libraryBusy) return;
             acceptFiles([...e.dataTransfer.files]);
           }}
         >
@@ -1301,6 +1307,7 @@ function DevicePage() {
             <span className="up-card__title">upload stems</span>
           </div>
 
+          <fieldset disabled={libraryBusy} className="min-w-0">
           <p className="font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
             Select all four stem files, or drag them here.
             <br />
@@ -1526,6 +1533,8 @@ function DevicePage() {
               )}
             </div>
           )}
+          </fieldset>
+          <div ref={setLibraryUploadTarget} data-testid="prepared-upload-actions" />
         {!libActive && (
           <div
             className="mt-6 border-t border-[var(--bench-line)] pt-5"

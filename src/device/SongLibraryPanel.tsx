@@ -6,6 +6,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { completePreparedUpload, visibleLibrarySongs } from "@/device/uploadHandoff";
 import { Button } from "@/components/ui/button";
 import { VerifiedRate, lastMeasuredRate } from "@/sp1/library/stream";
 import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "@/sp1/library/client";
@@ -28,6 +30,9 @@ export interface SongLibraryPanelProps {
   queue: QueueStore;
   /** Bumped by the page whenever a new song is prepared into the local library. */
   localVersion: number;
+  preparedLocalId: string | null;
+  uploadTarget: HTMLDivElement | null;
+  onBusyChange: (busy: boolean) => void;
   onScreenChange: (s: StorageScreen, info: LibInfo) => void;
   onLog: (text: string, level?: "info" | "success" | "warning" | "error") => void;
   /** Persist and present every completed upload outside this connection-owned panel. */
@@ -58,6 +63,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [directUploadId, setDirectUploadId] = useState<string | null>(null);
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [rx64, setRx64] = useState(false);
   const cancel = useRef<AbortController | null>(null);
@@ -112,10 +118,24 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     void store.list().then(setLocal);
   }, [store, p.localVersion]);
 
+  useEffect(() => { p.onBusyChange(!!busy); }, [busy, p.onBusyChange]);
+  const visibleLocal = visibleLibrarySongs(local);
+  const prepared = p.preparedLocalId
+    ? local.find((song) => song.localId === p.preparedLocalId)
+    : p.localVersion === 0 ? local.find((song) => song.localId === directUploadId) ?? local.filter((song) => song.pendingUpload).at(-1) : undefined;
   const info = sync?.info ?? null;
   const match = useMemo(() => matchSongs(order, local.map((l) => ({ ...batchSongFor(store, l) }))), [order, local, store]);
   const localById = useMemo(() => new Map(local.map((l) => [l.localId, l])), [local]);
   const resumeItems = useMemo(() => resumable(pendingQueue, match.localOnDevice).filter((q) => localById.has(q.localId)), [pendingQueue, match, localById]);
+
+  // Reconnect recovers a committed song even if its final reply was lost.
+  useEffect(() => {
+    const confirmed = local.filter((song) => song.pendingUpload && match.localOnDevice.has(song.localId));
+    if (!confirmed.length) return;
+    void Promise.all(confirmed.map((song) => completePreparedUpload(store, song.localId)))
+      .then(() => store.list()).then(setLocal)
+      .catch((e) => onLog(`Could not update the saved library: ${String(e)}`, "warning"));
+  }, [local, match, store, onLog]);
 
   /* ---------- guarded runner ---------- */
 
@@ -141,6 +161,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       onLog(`${label} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
       setBusy(null);
+      setBatch((view) => view ? { ...view, running: false } : null);
       client.uploadSignal = undefined; cancel.current = null;
     }
   }
@@ -327,6 +348,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       rate.update(0, t0);
       const view: BatchView = { current: null, songFraction: 0, committedBytes: 0, sentBytes: 0, totalBytes: 0, bytesPerSecond: 0, etaSeconds: null, done: [], skipped: [], stopped: null, running: true };
       setBatch({ ...view });
+      const promotions: Promise<void>[] = [];
       let sentBase = 0;
       const onEvent = (e: BatchEvent) => {
         const title = (e.localId && localById.get(e.localId)?.title) || "";
@@ -334,6 +356,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         if (e.kind === "skipped") view.skipped = [...view.skipped, { title, reason: e.message ?? "" }];
         if (e.kind === "committed") {
           view.done = [...view.done, title];
+          if (e.localId) promotions.push(completePreparedUpload(store, e.localId));
           if (client.lastUpload) p.onUploadOutcome(client.lastUpload);
         }
         if (e.kind === "stopped") view.stopped = e.message ?? "stopped";
@@ -352,6 +375,12 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         key: deviceKey, queue, generation: gen, freeBlocks: info?.freeBlocks ?? 0,
         onDevice: new Set(order.map((s) => contentIdHex(s.descriptor.contentId))), onEvent,
       });
+      await Promise.all(promotions);
+      // Already-on-device recovery is also a confirmed completed image.
+      for (const skipped of res.skipped) {
+        if (skipped.reason === "already on device") await completePreparedUpload(store, skipped.localId);
+      }
+      setLocal(await store.list());
       if (res.stats) setStats(res.stats);
       if (client.lastUpload) p.onUploadOutcome(client.lastUpload);
       const completedRate = client.lastUpload?.xstats?.totalBytesPerSecond ?? client.lastUpload?.stats?.bytesPerSecond;
@@ -439,14 +468,14 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
                     <button className="st-btn st-btn--quiet" aria-label={`Move ${d.title} up`} disabled={!!busy || i === 0} onClick={() => move(i, i - 1)}><ArrowUp size={12} /></button>
                     <button className="st-btn st-btn--quiet" aria-label={`Move ${d.title} down`} disabled={!!busy || i === order.length - 1} onClick={() => move(i, i + 1)}><ArrowDown size={12} /></button>
                     <button className="st-btn st-btn--quiet" disabled={!!busy || sel} onClick={() => void doSelect(s.id)}>Select</button>
-                    <button className="st-btn st-btn--quiet" disabled={!!busy || local.length === 0} onClick={() => setReplaceFor(replaceFor === s.id ? null : s.id)}>Replace…</button>
+                    <button className="st-btn st-btn--quiet" disabled={!!busy || visibleLocal.length === 0} onClick={() => setReplaceFor(replaceFor === s.id ? null : s.id)}>Replace…</button>
                     <button className="st-btn st-btn--quiet" disabled={!!busy} onClick={() => void doVerify(s.id)}>Verify</button>
                     <button className="st-btn st-btn--quiet" disabled={!!busy} onClick={() => void doDelete(s.id)}>Delete</button>
                   </div>
                   {replaceFor === s.id && (
                     <div className="col-span-full grid gap-1 font-mono text-[12px]" data-testid="lib-replace-picker">
                       <p className="text-[var(--ink-dim)]">Replace with (keeps its place in the playlist):</p>
-                      {local.map((l) => (
+                      {visibleLocal.map((l) => (
                         <button key={l.localId} className="st-btn st-btn--quiet text-left" onClick={() => void doReplace(s.id, l)}>{l.title || "untitled"} · {MiB(l.blockCount * 512)}</button>
                       ))}
                     </div>
@@ -481,11 +510,11 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             <button className="st-btn st-btn--quiet" onClick={() => { queue.save(deviceKey, []); setPendingQueue([]); }}>Discard</button>
           </div>
         )}
-        {local.length === 0 ? (
-          <p className="font-mono text-[12px] text-[var(--ink-dim)]" data-testid="lib-local-empty">Prepare a song below and it is saved here, ready to send to any SP-1.</p>
+        {visibleLocal.length === 0 ? (
+          <p className="font-mono text-[12px] text-[var(--ink-dim)]" data-testid="lib-local-empty">Songs appear here after they have been fully added to the SP-1.</p>
         ) : (
           <ul className="grid gap-2">
-            {local.map((l) => {
+            {visibleLocal.map((l) => {
               const on = match.localOnDevice.has(l.localId);
               const blocked = info ? addBlockedReason(l.blockCount, info) : null;
               return (
@@ -509,15 +538,30 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             })}
           </ul>
         )}
-        <button
+        {visibleLocal.some((song) => !match.localOnDevice.has(song.localId)) && <button
           className="st-btn st-btn--primary mt-4"
           data-testid="lib-add"
           disabled={picked.size === 0 || !!busy}
           onClick={() => void startBatch([...picked])}
         >
           Add {picked.size || ""} song{picked.size === 1 ? "" : "s"} to the SP-1
-        </button>
+        </button>}
 
+      </section>
+
+      {p.uploadTarget && createPortal(
+        <div className="mt-4" data-testid="lib-prepared-upload">
+          {prepared && (
+            <>
+              <button className="st-btn st-btn--primary" data-testid="lib-prepared-add"
+                disabled={!!busy || !info || match.localOnDevice.has(prepared.localId) || !!addBlockedReason(prepared.blockCount, info)}
+                onClick={() => { setDirectUploadId(prepared.localId); void startBatch([prepared.localId]); }}>
+                {busy === "Upload" ? "Adding song…" : match.localOnDevice.has(prepared.localId) ? "Added to the SP-1" : "Add 1 song to the SP-1"}
+              </button>
+              {info && addBlockedReason(prepared.blockCount, info) && <p className="mt-2 font-mono text-[12px] text-[var(--ink-dim)]">{addBlockedReason(prepared.blockCount, info)}</p>}
+            </>
+          )}
+          {error && <p className="mt-2 font-mono text-[12px] text-[var(--signal)]">{error}</p>}
         {batch && (
           <div className="mt-4 grid gap-2 font-mono text-[12px]" data-testid="lib-batch">
             <div className="h-2 w-full overflow-hidden border border-[var(--ink-faint)]">
@@ -535,7 +579,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             {batch.skipped.map((s, i) => <p key={i} className="text-[var(--ink-dim)]">Skipped “{s.title}”: {s.reason}</p>)}
           </div>
         )}
-      </section>
+
+        </div>, p.uploadTarget)}
 
       <details hidden className="up-card" data-testid="lib-diagnostics">
         <summary className="cursor-pointer font-mono text-[13px] uppercase tracking-[0.18em] text-[var(--ink)]">library diagnostics</summary>
