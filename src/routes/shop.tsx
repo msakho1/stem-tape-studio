@@ -150,7 +150,7 @@ function ShopPage() {
 
         {/* title block */}
         <h1 className="mt-10 font-mono text-[26px] uppercase tracking-[0.06em] text-[var(--ink)] md:text-[32px]">
-          Stem Tape for SP-1
+          Stem Tape  SP-1
         </h1>
         <p className="mt-2 font-mono text-[15px] text-[var(--ink)] underline underline-offset-4">${SP1.amount / 100}</p>
         {stock?.left != null && (
