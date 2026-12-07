@@ -74,7 +74,7 @@ export function FirmwareDownload() {
         )}
       </div>
       <p className="mt-3 font-mono text-[11px] leading-[1.7] text-[var(--ink-faint)]">
-        Free and open-source. No purchase required.
+        Free to download. Open-source repository coming soon.
       </p>
       <dl className="mt-6 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 border-t border-[var(--bench-line)] pt-4 font-mono text-[11px]">
         {rows.map(([k, v]) => (
