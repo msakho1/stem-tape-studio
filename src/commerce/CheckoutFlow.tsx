@@ -50,7 +50,7 @@ export function CheckoutFlow({onShipping}:{onShipping:(amount:number|null)=>void
     </div>
     {!quote ? <>
       <h2 className="mt-8 font-mono text-sm uppercase tracking-[0.12em]">Where should we send it?</h2>
-      <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">Shipping within the United States. Your shipping options are calculated by Shippo.</p>
+      <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">Shipping within the United States. Your shipping options are calculated below.</p>
       <form className="mt-6 grid gap-4" onSubmit={submit}>
         <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Email<input type="email" autoComplete="email" name="email" defaultValue={delivery?.email} required className={inputClass}/></label>
         <label className="font-mono text-[10px] uppercase tracking-[0.12em]">Full name<input autoComplete="shipping name" name="name" defaultValue={delivery?.name} required className={inputClass}/></label>
