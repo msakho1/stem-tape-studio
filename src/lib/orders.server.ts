@@ -18,7 +18,8 @@ function toDto(s: any): OrderDto {
     shipping: usd(s.total_details?.amount_shipping), buyerName: s.customer_details?.name ?? ship?.name ?? "",
     buyerEmail: s.customer_details?.email ?? s.customer_email ?? "",
     shipTo: ship ? [ship.name, a?.line1, a?.line2, a && `${a.city}, ${a.state} ${a.postal_code}`].filter(Boolean) : [],
-    carrier: pi?.shipping?.carrier ?? null, trackingNumber: pi?.shipping?.tracking_number ?? null,
+    carrier: pi?.metadata?.carrier ?? pi?.shipping?.carrier ?? null,
+    trackingNumber: pi?.metadata?.tracking_number ?? pi?.shipping?.tracking_number ?? null,
     shippedAt: pi?.metadata?.shipped_at ?? null, token: signOrder(s.id, process.env["ORDER_LINK_SECRET"] ?? ""),
   };
 }
@@ -40,17 +41,16 @@ export async function getOrder(sessionId: string) { return toDto(await readSessi
 
 export async function shipOrder(sessionId: string, carrier: Carrier, trackingNumber: string) {
   const s = await readSession(sessionId);
-  const pi = s.payment_intent; const ship = pi?.shipping;
-  if (!pi?.id || !ship?.address) throw new Error("This order has no shipping address on file.");
+  const pi = s.payment_intent;
+  if (!pi?.id) throw new Error("This order has no payment on file.");
+  // Stripe forbids editing shipping on Checkout-created PaymentIntents, so tracking lives in metadata.
+  const shippedAt = new Date().toISOString();
   const body = new URLSearchParams();
-  body.set("shipping[name]", ship.name ?? "");
-  for (const k of ["line1", "line2", "city", "state", "postal_code", "country"]) if (ship.address[k]) body.set(`shipping[address][${k}]`, ship.address[k]);
-  if (ship.phone) body.set("shipping[phone]", ship.phone);
-  body.set("shipping[carrier]", carrier);
-  body.set("shipping[tracking_number]", trackingNumber);
-  body.set("metadata[shipped_at]", new Date().toISOString());
+  body.set("metadata[carrier]", carrier);
+  body.set("metadata[tracking_number]", trackingNumber);
+  body.set("metadata[shipped_at]", shippedAt);
   await stripe(`payment_intents/${pi.id}`, body);
-  const dto = toDto({ ...s, payment_intent: { ...pi, shipping: { ...ship, carrier, tracking_number: trackingNumber }, metadata: { ...pi.metadata, shipped_at: body.get("metadata[shipped_at]") } } });
+  const dto = toDto({ ...s, payment_intent: { ...pi, metadata: { ...pi.metadata, carrier, tracking_number: trackingNumber, shipped_at: shippedAt } } });
   let emailed = false;
   if (dto.buyerEmail) {
     const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
