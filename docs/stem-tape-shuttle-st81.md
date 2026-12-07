@@ -23,11 +23,13 @@ Each statement is labelled by where it comes from:
 | | |
 |---|---|
 | Build tag | `st81` (boot banner `STEMTAPE BUILD st81`) |
+| Commit | `46a04249be6264c88108afecbc08ab381ae2fe51` (CI run 47770526730: all four jobs green) |
+| Binary | 162,092 B, SHA-256 `cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f` |
+| RAM | 227,586 B used, 34,558 B free (floor 32,768) |
 | Changes | `src/st_scratch.h` (the shuttle's ceiling), `src/main.c` (streamer wake, diagnostics, tag) |
 | Not changed | the gesture, the 750 ms hold, strokes, master scratch, stem scratch, the governor (`st_xport_gov_cap()`, byte-identical since st73), FX, loops, reverse, navigation, the library, the st79 upload stream |
 | Supersedes | `docs/stem-tape-shuttle-st80.md` §5–§7 (the ceiling's rules and the hardware check) |
 
-Commit, CI run and binary hash: `docs/stem-tape-hardware-control-reference.md` §0.1.
 
 ---
 

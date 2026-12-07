@@ -14,11 +14,11 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st80`** (boot banner `STEMTAPE BUILD st80`) |
-| Firmware source commits | `186e699` — *st80: the sustained shuttle holds one speed*; `8d2fbc4`, `7dd7a40` (two corrections found in review before release) |
-| Built and released at | `7dd7a40c754aeae6993693298c575f3c79c6e8e8` (CI run 47753621570, four jobs green) |
-| Binary | 161,728 B, SHA-256 `1e1d8499cef5be0c85007e8b8caf38cd04e7390df1ae3193c7d42ddd34032539` |
-| Previous build | `st79`, `db06eac` — 161,664 B, SHA-256 `dfc7eb1a63aea9f79d2f3548f1b683a4849e7a3c3c87dc97aa05f9608cc37140` (hardware: sustained shuttle still defective) |
+| Build tag | **`st81`** (boot banner `STEMTAPE BUILD st81`) |
+| Firmware source commit | `46a0424` — *st81: the shuttle keeps nothing between holds, and a hiccup costs nothing* |
+| Built and released at | `46a04249be6264c88108afecbc08ab381ae2fe51` (CI run 47770526730, four jobs green) |
+| Binary | 162,092 B, SHA-256 `cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f` (RAM 227,586 B used, 34,558 B free) |
+| Previous build | `st80`, `7dd7a40` — 161,728 B, SHA-256 `1e1d8499cef5be0c85007e8b8caf38cd04e7390df1ae3193c7d42ddd34032539` (hardware: forward shuttle **failed**, §11) |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
 Sections 0–2 and 4–13 were verified line by line against the source at st77;
