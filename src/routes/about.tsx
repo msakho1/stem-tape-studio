@@ -86,25 +86,25 @@ function AboutPage() {
 
           <div className="mt-6 space-y-4 font-mono text-[12px] leading-[1.85] text-[var(--ink-dim)]">
             <p>
-              STEM TAPE is an experimental music instrument built around a simple idea: what if you could reach inside a finished song and play it?
+              STEM TAPE is an independently developed music performance system designed around the real-time manipulation of separated audio.
             </p>
             <p>
-              Vocals. Drums. Bass. Music.
+              Vocals. Drums. Bass. Instruments.
             </p>
             <p>
-              Instead of treating stems as files to arrange on a screen, STEM TAPE turns them into four pieces of playable tape — something you can mute, isolate, loop, manipulate, perform and recombine in real time.
+              Each element of a recording becomes an independently playable track that can be isolated, looped, reversed, scratched, processed and recombined in real time.
             </p>
             <p>
-              The project began as an exploration of the Teenage Engineering SP-1 Stem Player: a beautifully simple piece of hardware with possibilities far beyond its original software.
+              The project began with the Teenage Engineering SP-1 Stem Player — a beautifully simple piece of hardware with possibilities far beyond its original software.
             </p>
             <p>
-              STEM TAPE pushes that idea further.
+              Through custom firmware, STEM TAPE transforms the SP-1 into a standalone performance instrument, combining the physical language of tape manipulation, turntablism, sampling and live audio processing. Everything runs natively on the original hardware, without a single hardware modification.
             </p>
             <p>
-              It combines stem separation with the physical language of tape manipulation, live performance and sampling — including independent stem control, looping, effects, transport manipulation, MIDI control and experimental modes like HEADS, where different moments of a recording can exist and play simultaneously.
+              STEM TAPE exists in two forms: a physical instrument powered by custom firmware and a browser-based instrument accessible to anyone.
             </p>
             <p>
-              The browser instrument makes the system accessible to anyone. The physical edition brings STEM TAPE back to the hardware that inspired it, with the software preloaded and ready to play.
+              The firmware and companion app are freely available, allowing anyone with an SP-1 to experience STEM TAPE.
             </p>
           </div>
 
