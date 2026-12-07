@@ -6,13 +6,13 @@
 - [x] Persist the last library upload report across refreshes and include it in diagnostic JSON
 - [x] Record STREAM negotiation, transfer path, fallback reasons, retransmissions and end-to-end rate without protocol changes
 - [x] Suppress the legacy empty-song message in multi-song mode
-- [ ] Run unit/browser verification, publish, and verify the public interface
+- [x] Run unit/browser verification, publish, and verify the public interface
 
 ## ST79 physical transfer audit (read-only)
-- [ ] Establish STREAM vs U — blocked: the physical upload report/XSTATS was not supplied or persisted
-- [ ] Retrieve physical timing, retransmissions and fallbacks — blocked: session report unavailable
-- [ ] Confirm negotiated window and fallback events — blocked: current report omits STREAM window and CLOSE history
-- [ ] Isolate the remaining bottleneck — blocked on physical XSTATS; 289.935 kB/s estimate is 0.67% above 288 kB/s
+- [ ] Establish STREAM vs U for the original 89.3 MB run — blocked: its session measurements were not supplied or persisted
+- [ ] Retrieve the original physical timing, retransmissions and fallbacks — blocked: cannot reconstruct them retroactively
+- [ ] Confirm the original negotiated window and fallback events — blocked: old report omitted them; new reports now capture both
+- [ ] Isolate the remaining bottleneck — needs a new physical report; 289.938 kB/s estimate is 0.673% above 288 kB/s
 - [x] Explain the false empty-device connection log: library mode skips legacy `readIndex()` but logs its null state
 - [x] Preserve transfer architecture and record evidence in `docs/st79-physical-upload-audit.md`
 
