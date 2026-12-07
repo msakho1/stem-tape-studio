@@ -18,6 +18,11 @@ import {
   toggleLesson,
   type OpenLessons,
 } from "@/guide/lessonCollapse";
+import {
+  SP1_TAPE_LOOPER_ATTRIBUTION,
+  SP1_TAPE_LOOPER_LICENSE,
+  SP1_TAPE_LOOPER_REPO_URL,
+} from "@/guide/thirdPartyLicenses";
 
 import { lastMeasuredRate, subscribeMeasuredRate } from "@/sp1/library/stream";
 
@@ -91,7 +96,45 @@ export function FirmwareDownload() {
           )}
         </dd>
       </dl>
+      <ThirdPartyLicenses />
     </section>
+  );
+}
+
+/**
+ * Collapsed attribution row shown beneath the release notes. It renders
+ * through LessonDrawer so the collapse affordance matches every other guide
+ * surface, and it prints the upstream LICENSE verbatim.
+ */
+function ThirdPartyLicenses() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-6">
+      <LessonDrawer
+        testId="fw-third-party-licenses"
+        title="Third-Party Licenses"
+        meta="MIT · SP-1 Tape Looper"
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+      >
+        <div className="grid gap-3">
+          <p className="m-0 font-mono text-[11.5px] leading-[1.75] text-[var(--ink-dim)]">
+            {SP1_TAPE_LOOPER_ATTRIBUTION}{" "}
+            <a
+              className="text-[var(--ink)] underline decoration-[var(--bench-line)] underline-offset-4"
+              href={SP1_TAPE_LOOPER_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              github.com/chattock/sp1-tape-looper ↗
+            </a>
+          </p>
+          <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-words border border-[var(--bench-line)] bg-[var(--bench)] p-3 font-mono text-[10.5px] leading-[1.7] text-[var(--ink-dim)]">
+            {SP1_TAPE_LOOPER_LICENSE}
+          </pre>
+        </div>
+      </LessonDrawer>
+    </div>
   );
 }
 
