@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { StripeCheckoutLoadActionsSuccess } from "@stripe/stripe-js";
+import type { StripeCheckoutLoadActionsSuccess, StripeCheckoutContact } from "@stripe/stripe-js";
 
-export function StripePayment({clientSecret,publishableKey,total,sessionId,live,support=false}:{clientSecret:string;publishableKey:string;total:number;sessionId:string;live:boolean;support?:boolean}) {
+export function StripePayment({clientSecret,publishableKey,total,sessionId,live,support=false,shippingAddress}:{clientSecret:string;publishableKey:string;total:number;sessionId:string;live:boolean;support?:boolean;shippingAddress?:StripeCheckoutContact}) {
   const mount = useRef<HTMLDivElement>(null);
   const actions = useRef<StripeCheckoutLoadActionsSuccess | null>(null);
   const [ready,setReady] = useState(false);
@@ -35,6 +35,12 @@ export function StripePayment({clientSecret,publishableKey,total,sessionId,live,
     if (!actions.current || busy) return;
     setBusy(true); setError("");
     try {
+      // The address was validated and set on the session by the server; Stripe.js still requires it at confirm.
+      const address = actions.current.getSession().shippingAddress ?? shippingAddress;
+      if (address) {
+        const updated = await actions.current.runServerUpdate(() => Promise.resolve());
+        if (updated.type === "error") {setError(updated.error.message);return;}
+      }
       const result = await actions.current.confirm({redirect:"if_required"});
       if (result.type === "error") {setError(result.error.message);return;}
       if (support) await navigate({to:"/support/complete",search:{session_id:sessionId}});

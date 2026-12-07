@@ -109,7 +109,8 @@ export async function startCheckout(input: {shipmentId:string; rateId:string; em
     "collected_information[shipping_details][address][country]":"US",
   }));
   if (!session.client_secret) throw new Error("Stripe did not return a payment form.");
-  return {clientSecret:session.client_secret as string, publishableKey:config.publishableKey, sessionId:session.id as string, total:SP1.amount+shippingAmount, live:config.live};
+  return {clientSecret:session.client_secret as string, publishableKey:config.publishableKey, sessionId:session.id as string, total:SP1.amount+shippingAmount, live:config.live,
+    shippingAddress:{name:address.name,address:{line1:address.street1,line2:address.street2 || null,city:address.city,state:address.state,postal_code:address.zip,country:"US"}}};
 }
 
 export async function paymentStatus(sessionId: string) {
