@@ -587,10 +587,15 @@ jobs:
     # incoming USB MIDI only, and song loading uses the companion's own
     # transfer protocol over the CDC console. Stored four-stem playback now
     # exclusively owns the SP-1 audio output (see main.c's own top-of-file
-    # comment). No Zephyr patch is needed for this job any more (the UAC2
-    # Windows-feedback workaround only concerns the audio class, which this
-    # target no longer builds -- same reasoning as the stemtape-m0 job
-    # above). Storage still fails closed outside the validated v1.1 write
+    # comment). The UAC2 Windows-feedback patch is NOT applied here (it only
+    # concerns the audio class, which this target no longer builds -- same
+    # reasoning as the stemtape-m0 job above). Since st79 ONE patch is:
+    # firmware/stemtape_player/patches/zephyr-cdc-acm-rx-large-transfers.patch
+    # lets the CDC ACM class arm a receive transfer larger than one 64-byte
+    # packet when, and only when, the application has told it how many bytes
+    # are certain to come (the fast upload stream). With the application's
+    # two words at zero -- which is everywhere outside a stream -- the class
+    # behaves exactly as stock v4.3.1. Storage still fails closed outside the validated v1.1 write
     # path -- no format-fresh, no metadata/settings persistence, no raw 'W'
     # write outside st_ab_session's gate, no recording, no route from MIDI
     # into eMMC -- see main.c's comments and the strict persistence safety
@@ -710,6 +715,42 @@ jobs:
           cp firmware/west.yml                audit/west.yml
           ( cd zephyr && git rev-parse HEAD && cat VERSION ) > audit/zephyr-revision.txt
           west list -f '{name} {path} {revision} {url}' > audit/west-modules.txt
+
+      - name: Apply the CDC ACM large-receive patch (st79) -- and prove it is the only change to Zephyr
+        # The provenance step above recorded the PRISTINE Zephyr revision.
+        # This step changes one file of it, and says so in the audit bundle:
+        # the patch, its hash, and the resulting diff, which must be that one
+        # file and nothing else. A patch that no longer applies fails here,
+        # loudly, rather than building a firmware that silently receives 64
+        # bytes at a time.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          P=firmware/stemtape_player/patches/zephyr-cdc-acm-rx-large-transfers.patch
+          test -f "$P"
+          ( cd zephyr && git apply --check "../$P" && git apply --verbose "../$P" )
+          ( cd zephyr && git status --porcelain=v1 --untracked-files=no ) > audit/zephyr-patched-files.txt
+          cat audit/zephyr-patched-files.txt
+          test "$(cat audit/zephyr-patched-files.txt)" = " M subsys/usb/device_next/class/usbd_cdc_acm.c"
+          for S in st_cdc_acm_rx_expect st_cdc_acm_rx_chunk st_cdc_acm_rx_big \
+                   st_cdc_acm_rx_big_bytes st_cdc_rx_pool ST_CDC_RX_XFER_MAX; do
+            grep -q "$S" zephyr/subsys/usb/device_next/class/usbd_cdc_acm.c || {
+              echo "::error::the patched class does not define $S"; exit 1; }
+          done
+          # the class and the application must agree on the largest transfer
+          grep -q '^#define ST_CDC_RX_XFER_MAX 1024U' zephyr/subsys/usb/device_next/class/usbd_cdc_acm.c
+          grep -q '^#define ST_CDC_RX_XFER_MAX 1024u' firmware/stemtape_player/src/main.c
+          cp "$P" audit/zephyr-cdc-acm-rx-large-transfers.patch
+          sha256sum "$P" | tee audit/zephyr-patch-sha256.txt
+          ( cd zephyr && git diff ) > audit/zephyr-applied.diff
+          {
+            echo '### Zephyr patch applied to this build (st79)'
+            echo '```text'
+            cat audit/zephyr-patch-sha256.txt
+            cat audit/zephyr-patched-files.txt
+            ( cd zephyr && git diff --stat )
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure (west build --cmake-only -b stem_player firmware/stemtape_player)
         timeout-minutes: 10
@@ -3141,6 +3182,7 @@ jobs:
                    'the response, through the real control pass' \
                    'the scrub: not before 750 ms' \
                    'transient and sustained: a stroke goes above the sustained limit' \
+                   "the scrub's ceiling (st79)" \
                    'a stroke back then the same stroke forward' \
                    'a thousand changes of direction' \
                    'storage: sustained backward costs what forward costs' \
@@ -3291,6 +3333,7 @@ jobs:
             firmware/stemtape_player/src/st_ab_session.c \
             firmware/stemtape_player/src/st_lib.c \
             firmware/stemtape_player/src/st_lib_proto.c \
+            firmware/stemtape_player/src/st_fastup.c \
             firmware/stemtape_player/tests/test_song_library.c \
             -o audit/test_song_library
           ./audit/test_song_library | tee audit/song-library-gate.txt
@@ -3332,6 +3375,98 @@ jobs:
             grep -E '^-- |cut points|lying writes|cases,|SONG LIBRARY' audit/song-library-gate.txt
             echo '```'
             cat audit/song-library-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stem Tape FAST UPLOAD gate -- a sector counts only on the disk, intact and in order (st79)
+        # THE UPLOAD STREAM, and the two things st79 changed beside it.
+        #
+        # st78 moved a song one 8 KiB sector per command: send, wait for the
+        # device to write it, read it back and reply, send the next. st79
+        # adds a STREAM (src/st_fastup.c, opened with 'L' STREAM): sectors
+        # back to back into a six-sector window that is the idle loop-pin
+        # pool, written three at a time, each read back and compared before
+        # it is counted, acknowledged cumulatively. The 'U' path is still
+        # there and unchanged; the companion chooses by a capability bit.
+        #
+        # tests/test_fast_upload.c links the stream and the 'L' verb against
+        # the song library gate's RAM disk, with a modelled companion on the
+        # other end of a modelled wire and a modelled card that can fail to
+        # program, fail to read back, or store the wrong bytes and say
+        # nothing. It holds: every sector on the disk is the sector the host
+        # meant, at the block it belongs at, exactly once; nothing damaged in
+        # transit is ever programmed; a failing card is asked again and then
+        # given up on with the upload intact; lost acknowledgements, lost
+        # frames and duplicates end in the same song; a header is trusted
+        # only whole; a host that stops closes the stream and a busy card
+        # does not; END is the end only when every sector is in; the USB
+        # receive hint never promises a byte that is not coming; and a power
+        # cut at every write of a streamed upload leaves the library it had
+        # or the library with the new song. Then 400 randomized uploads.
+        #
+        # Its device is a TRANSCRIPTION of main.c's xfer_fast_burst() and
+        # xfer_fast_service(); the wiring check's section O holds main.c to
+        # it. tests/test_crc32.c holds the table-driven CRC-32 to the
+        # bit-at-a-time one it replaced. The scrub's ceiling is in the
+        # scratch gate above; its mutations are here because it is st79's.
+        #
+        # WHAT NONE OF THIS CAN SAY: how fast it is. Bytes per second is the
+        # USB controller's, the card's and the companion's to decide, and
+        # the device's to report -- 'L' XSTATS and the "STFUP" line.
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/tests/test_crc32.c \
+            -o audit/test_crc32
+          ./audit/test_crc32 | tee audit/crc32-gate.txt
+          grep -q 'CRC32 PASSED' audit/crc32-gate.txt
+          cc -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+            -Ifirmware/stemtape_player/src -Ifirmware/stemtape_player/tests \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_stix.c \
+            firmware/stemtape_player/src/st_stcp.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_ab_session.c \
+            firmware/stemtape_player/src/st_lib.c \
+            firmware/stemtape_player/src/st_lib_proto.c \
+            firmware/stemtape_player/src/st_fastup.c \
+            firmware/stemtape_player/tests/test_fast_upload.c \
+            -o audit/test_fast_upload
+          ./audit/test_fast_upload | tee audit/fast-upload-gate.txt
+          grep -q 'FAST UPLOAD: a sector is counted only when it is on the disk, intact and in order' audit/fast-upload-gate.txt
+          for Q in 'test_frames_and_acks_are_what_the_document_says' \
+                   'test_the_documents_fixtures_come_from_the_firmware' \
+                   'test_a_song_goes_through_and_is_the_song' \
+                   'test_stream_needs_an_upload_and_the_right_sector' \
+                   'test_a_host_that_ignores_the_window_loses_nothing' \
+                   'test_damage_in_transit_never_reaches_the_card' \
+                   'test_the_card_failing_is_asked_again_then_given_up_on' \
+                   'test_lost_acks_duplicates_and_lost_frames' \
+                   'test_a_bad_header_closes_the_stream_and_keeps_the_upload' \
+                   'test_a_header_is_trusted_only_whole' \
+                   'test_a_sector_past_the_extent_is_refused' \
+                   'test_a_host_that_stops' \
+                   'test_end_is_only_the_end_when_it_is' \
+                   'test_abort_and_begin_end_a_stream' \
+                   'test_the_usb_hint_never_promises_bytes_that_are_not_coming' \
+                   'test_power_cut_at_every_write_of_a_streamed_upload' \
+                   'test_xstats_reports_what_was_counted' \
+                   'test_anything_in_any_order'; do
+            grep -qF -- "-- $Q" audit/fast-upload-gate.txt || {
+              echo "::error::the fast upload gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_fast_upload_mutations.py \
+            audit/fast-upload-mutations.md | tee audit/fast-upload-mut.txt
+          grep -q 'All 65 mutations compile and turn their gate red' audit/fast-upload-mutations.md
+          {
+            echo '### Stem Tape fast upload stream, CRC-32 and the scrub ceiling (st79)'
+            echo '```text'
+            grep -hE '^-- |FIXTURE|TRACE|cut points|uploads|cases,|FAST UPLOAD|CRC32' audit/fast-upload-gate.txt audit/crc32-gate.txt
+            echo '```'
+            cat audit/fast-upload-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stem Tape SONG NAVIGATION gate -- one action per press, and the power hold untouched (st78)
@@ -4987,6 +5122,20 @@ jobs:
           check st_lib_upload_allows
           check st_lib_proto_handle
           check st_fx_reset
+          # st79: the fast upload stream. The persistence gate allows
+          # xfer_fast_burst() BY NAME as the stream's one eMMC writer, so
+          # that name must be the symbol that exists (noinline, noclone);
+          # and the stream's receiver and its bookkeeping must be linked
+          # code. st_cdc_acm_rx_expect is the PATCHED class's word: if it
+          # is missing the patch did not apply and the image would still
+          # build, receiving 64 bytes at a time.
+          check xfer_fast_burst
+          check st_fu_rx_got
+          check st_fu_take
+          check st_fu_release
+          check st_fu_poll
+          check_any st_cdc_acm_rx_expect
+          check_any st_cdc_acm_rx_chunk
 
           # REQUIRED-ABSENT: any of these appearing in the final ELF (any nm
           # symbol type -- function OR data/bss) means recording, overdub,

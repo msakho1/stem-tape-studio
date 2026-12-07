@@ -188,6 +188,7 @@ typedef enum {
 	ST_LIB_ERR_UNAVAILABLE   = 18,
 	ST_LIB_ERR_LEGACY_UNSAFE = 19, /* the legacy song cannot be adopted as it is */
 	ST_LIB_ERR_BAD_ARG       = 20,
+	ST_LIB_ERR_BAD_SEQ       = 21, /* st79: STREAM named a sector that is not the upload's next */
 } st_lib_status_t;
 
 typedef struct {

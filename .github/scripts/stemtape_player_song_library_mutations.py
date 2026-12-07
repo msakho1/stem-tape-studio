@@ -24,7 +24,8 @@ SRC = "firmware/stemtape_player/src"
 GATE = "firmware/stemtape_player/tests/test_song_library.c"
 DEPS = [f"{SRC}/st_crc32.c", f"{SRC}/st_checksum32.c", f"{SRC}/st_sector_v11.c",
         f"{SRC}/st_stix.c", f"{SRC}/st_stcp.c", f"{SRC}/st_planar.c",
-        f"{SRC}/st_ab_session.c", f"{SRC}/st_lib.c", f"{SRC}/st_lib_proto.c"]
+        f"{SRC}/st_ab_session.c", f"{SRC}/st_lib.c", f"{SRC}/st_lib_proto.c",
+        f"{SRC}/st_fastup.c"]
 LIB = f"{SRC}/st_lib.c"
 PROTO = f"{SRC}/st_lib_proto.c"
 

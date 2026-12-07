@@ -135,7 +135,111 @@ static st_lib_status_t op_info(const st_lib_proto_t *p, uint8_t *resp, uint32_t 
 		resp[48u + i] = (uint8_t)p->build_tag[i];
 	}
 	p32(resp, 56u, lib->next_song_id);
+	if (p->fu != NULL && p->fu_buf != NULL) {
+		/* st79: what a companion needs to know before it asks for a
+		 * stream. Zero in a build without one, as st78 sent. */
+		resp[ST_LIBP_INFO_OFF_STREAM_VERSION] = (uint8_t)ST_FU_PROTO_VERSION;
+		resp[ST_LIBP_INFO_OFF_STREAM_WINDOW]  = (uint8_t)ST_FU_SLOTS;
+		p16(resp, ST_LIBP_INFO_OFF_STREAM_CHUNK, p->rx_chunk_max);
+	}
 	*resp_len = ST_LIBP_INFO_BYTES;
+	return ST_LIB_OK;
+}
+
+/*
+ * st79: STREAM -- hand the link to the fast upload stream.
+ *
+ * The upload BEGIN opened is the one that is streamed, from the sector it has
+ * got to and nowhere else: `first_seq` is the host saying where IT thinks
+ * that is, and a disagreement is answered with the truth instead of a stream.
+ * So a stream can be opened on a fresh upload (0), after some 'U' sectors,
+ * and again after a stream that closed part-way -- always at the next
+ * sector the upload does not have.
+ */
+static st_lib_status_t op_stream(st_lib_proto_t *p, const uint8_t *req, uint8_t *resp,
+				 uint32_t *resp_len)
+{
+	const st_lib_upload_t *up = p->up;
+	uint32_t chunk = g16(req, 4u);
+	const uint32_t max = (p->rx_chunk_max < 64u) ? 64u : p->rx_chunk_max;
+
+	if (p->fu == NULL || p->fu_buf == NULL) {
+		return ST_LIB_ERR_UNKNOWN_OP;
+	}
+	if (!up->open) {
+		return ST_LIB_ERR_NO_UPLOAD;
+	}
+	if (g16(req, 6u) != 0u) {
+		return ST_LIB_ERR_BAD_ARG;                   /* flags: none defined */
+	}
+	if (!up->acc.valid || g32(req, 0u) != up->acc.sectors) {
+		memset(resp, 0, 8u);
+		p32(resp, 0u, up->acc.sectors);
+		resp[4] = up->acc.valid ? 1u : 0u;           /* 0: ABORT, this upload cannot finish */
+		*resp_len = 8u;
+		return ST_LIB_ERR_BAD_SEQ;
+	}
+	/* The USB receive transfer: what was asked for, no more than the link
+	 * can do, a whole number of 64-byte packets, and never less than one. */
+	if (chunk == 0u || chunk > max) {
+		chunk = max;
+	}
+	chunk -= chunk % 64u;
+	if (chunk < 64u) {
+		chunk = 64u;
+	}
+	if (!st_fu_open(p->fu, p->fu_buf, up->acc.sectors, up->blocks / ST11_BLOCKS_PER_SECTOR,
+			p->now_ms)) {
+		return ST_LIB_ERR_BAD_ARG;
+	}
+	p->rx_chunk = (uint16_t)chunk;
+	p->stream_opened = true;
+	if (p->fstats != NULL) {
+		p->fstats->mode = ST_LIBP_XMODE_STREAM;
+		p->fstats->rx_chunk = chunk;
+	}
+	memset(resp, 0, ST_LIBP_STREAM_REPLY_BYTES);
+	p32(resp, 0u, up->acc.sectors);
+	p16(resp, 4u, (uint16_t)ST_FU_SLOTS);
+	p16(resp, 6u, (uint16_t)ST_FU_BURST_MAX);
+	p16(resp, 8u, (uint16_t)chunk);
+	p16(resp, 10u, (uint16_t)ST_FU_FRAME_BYTES);
+	resp[12] = (uint8_t)ST_FU_HDR_BYTES;
+	resp[13] = (uint8_t)ST_FU_ACK_BYTES;
+	resp[14] = (uint8_t)ST_FU_PROTO_VERSION;
+	*resp_len = ST_LIBP_STREAM_REPLY_BYTES;
+	return ST_LIB_OK;
+}
+
+/* The statistics are sent as the words they are, in the order they are
+ * declared, followed by the two derived rates. */
+_Static_assert(sizeof(st_lib_fast_stats_t) == 22u * sizeof(uint32_t),
+	       "XSTATS sends st_lib_fast_stats_t as 22 words, then 2 rates");
+_Static_assert(ST_LIBP_XSTATS_BYTES <= ST_LIBP_MAX_PAYLOAD, "XSTATS fits one reply");
+
+static st_lib_status_t op_xstats(const st_lib_proto_t *p, uint8_t *resp, uint32_t *resp_len)
+{
+	const st_lib_fast_stats_t *x = p->fstats;
+	const uint32_t *w = (const uint32_t *)(const void *)x;
+	uint64_t r;
+	uint32_t i;
+
+	if (x == NULL) {
+		return ST_LIB_ERR_UNKNOWN_OP;
+	}
+	memset(resp, 0, ST_LIBP_XSTATS_BYTES);
+	for (i = 0; i < sizeof(*x) / sizeof(uint32_t); i++) {
+		p32(resp, 4u * i, w[i]);
+	}
+	/* bytes a second while streaming, and from BEGIN to COMMIT -- the
+	 * second is the one that says how long an upload takes */
+	r = (x->stream_ms != 0u) ? ((uint64_t)x->sectors * ST11_SECTOR_BYTES * 1000u) / x->stream_ms
+				 : 0u;
+	p32(resp, 4u * 22u, (r > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)r);
+	r = (x->total_ms != 0u) ? ((uint64_t)x->blocks * ST_LIB_BLOCK_BYTES * 1000u) / x->total_ms
+				: 0u;
+	p32(resp, 4u * 23u, (r > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)r);
+	*resp_len = ST_LIBP_XSTATS_BYTES;
 	return ST_LIB_OK;
 }
 
@@ -315,6 +419,9 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		/* Whatever was being uploaded was being uploaded into a
 		 * library that is about to stop existing. */
 		st_lib_upload_abort(p->up);
+		if (p->fu != NULL) {
+			st_fu_close(p->fu);
+		}
 		memset(p->verify, 0, sizeof(*p->verify));
 		st = st_lib_init(lib, p->io, p->work, g32(req, 0u));
 		if (st != ST_LIB_OK) {
@@ -351,6 +458,13 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 			return st;
 		}
 		memset(p->stats, 0, sizeof(*p->stats));
+		if (p->fstats != NULL) {
+			memset(p->fstats, 0, sizeof(*p->fstats));
+			p->fstats->blocks = p->up->blocks;
+		}
+		if (p->fu != NULL) {
+			st_fu_close(p->fu);                  /* a new upload has no stream yet */
+		}
 		p32(resp, 0u, p->up->start);
 		p32(resp, 4u, p->up->blocks);
 		p32(resp, 8u, p->up->blocks / ST11_BLOCKS_PER_SECTOR);
@@ -372,6 +486,9 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 			return ST_LIB_ERR_BAD_LENGTH;
 		}
 		st_lib_upload_abort(p->up);
+		if (p->fu != NULL) {
+			st_fu_close(p->fu);
+		}
 		return ST_LIB_OK;
 
 	case ST_LIBP_OP_DELETE:
@@ -498,6 +615,22 @@ st_lib_status_t st_lib_proto_handle(st_lib_proto_t *p, uint8_t op, const uint8_t
 		*resp_len = ST_LIBP_STATS_BYTES;
 		return ST_LIB_OK;
 	}
+
+	case ST_LIBP_OP_STREAM:
+		if (req_len != ST_LIBP_STREAM_REQ_BYTES) {
+			return ST_LIB_ERR_BAD_LENGTH;
+		}
+		st = need_library(lib);
+		if (st != ST_LIB_OK) {
+			return st;
+		}
+		return op_stream(p, req, resp, resp_len);
+
+	case ST_LIBP_OP_XSTATS:
+		if (req_len != 0u) {
+			return ST_LIB_ERR_BAD_LENGTH;
+		}
+		return op_xstats(p, resp, resp_len);
 
 	default:
 		return ST_LIB_ERR_UNKNOWN_OP;

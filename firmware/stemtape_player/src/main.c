@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st78-VOLCAL"
+#define ST_BUILD_TAG "st79-VOLCAL"
 #else
-#define ST_BUILD_TAG "st78"
+#define ST_BUILD_TAG "st79"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -371,6 +371,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_v11_format.h"
 #include "st_lib.h"
 #include "st_lib_proto.h"
+#include "st_fastup.h"
 #include "st_songnav.h"
 
 /* STEM TAPE: UAC2 (USB audio class) playback is REMOVED as of this change --
@@ -1890,6 +1891,40 @@ static inline uint8_t *xfer_scratch(void)
 	return &g_stem_loop_pin_bufs[ST_XFER_SCRATCH_STEM][ST_XFER_SCRATCH_GROUP][0];
 }
 
+/*
+ * st79: THE FAST UPLOAD'S RECEIVE WINDOW IS THE REST OF THE PIN POOL.
+ *
+ * The pool is ST_LOOP_PIN_SECTORS * 8192 contiguous bytes, and the argument
+ * that frees its last sector for the transfer scratch frees ALL of it -- it
+ * never was an argument about one sector: entering transfer mode drops BOTH
+ * pinned regions, neither thread touches a pin until both have acknowledged,
+ * the streamer's pin-fill sits below its own transfer-mode skip, and on the
+ * way out base(-1) != want makes the next pass refill from flash. No pin
+ * buffer carries a residency claim across a transfer; st78 simply used one
+ * sector of what that makes available and st79 uses the first
+ * ST_FU_SLOTS more.
+ *
+ * So the window costs no RAM, needs no new exclusion, and has nothing to
+ * restore: what "restores" the pins after an upload is what restored them
+ * after every transfer since they became the scratch. The two never overlap
+ * (asserted below), so a stream and the command scratch can be in use in
+ * the same transfer session.
+ *
+ * Six sectors from the pool's base. The first stem's pins and half of the
+ * second's, as it happens -- which is of no consequence, for the same
+ * reason the scratch being "four groups of one stem" was not.
+ */
+_Static_assert(sizeof(g_stem_loop_pin_bufs) >= ST_FU_BUF_BYTES + ST11_SECTOR_BYTES,
+	       "the pin pool must hold the fast upload window AND the transfer scratch");
+_Static_assert(ST_XFER_SCRATCH_STEM * ST_LOOP_PIN_SECTORS * ST_PL_GROUP_BYTES +
+	       ST_XFER_SCRATCH_GROUP * ST_PL_GROUP_BYTES >= ST_FU_BUF_BYTES,
+	       "the fast upload window must end before the transfer scratch begins");
+
+static inline uint8_t *xfer_fast_buf(void)
+{
+	return &g_stem_loop_pin_bufs[0][0][0];
+}
+
 /* ===================================================================
  * LOOP WINDOW, published control thread -> audio thread.
  * ===================================================================
@@ -2259,6 +2294,45 @@ static st_lib_upload_t     g_lib_up;
 static st_lib_verify_t     g_lib_verify;
 static st_lib_xfer_stats_t g_lib_stats;
 static uint8_t             g_lib_changed;   /* a transfer changed what should be playing */
+/*
+ * st79: THE FAST UPLOAD STREAM (st_fastup.h; docs/stem-tape-fast-upload-st79.md).
+ *
+ * TWO THREADS TOUCH g_fu AND NEVER AT ONCE. The receiver is cdc_rx_isr(),
+ * which the CDC ACM class calls from a work queue -- its own or the system
+ * one, by configuration, and either way a thread at
+ * CONFIG_SYSTEM_WORKQUEUE_PRIORITY: COOPERATIVE (asserted below), so the
+ * streamer cannot preempt it. The service is the streamer, which CAN be
+ * preempted by it, and so takes the scheduler lock around each st_fu_*()
+ * call it makes (a few field updates; never the eMMC). st_fastup.c holds no
+ * lock of its own and says so.
+ *
+ * g_fu_rx_parked: the receiver found no free slot, turned its own receive
+ * interrupt off (or the work queue would spin on bytes it is refusing) and
+ * left this set. The streamer turns it back on -- xfer_fast_wake_rx() --
+ * the moment the stream no longer wants it stopped, WHATEVER the reason:
+ * a slot freed, the stream closed, the upload aborted, transfer mode left.
+ * That one function is the only place it is cleared, and it is called on
+ * every pass of xfer_service(), stream or no stream.
+ */
+_Static_assert(CONFIG_SYSTEM_WORKQUEUE_PRIORITY < 0,
+	       "the CDC receive callback must run on a cooperative thread: the fast "
+	       "upload receiver relies on the streamer never preempting it");
+static st_fu_t             g_fu;
+static st_lib_fast_stats_t g_fu_stats;
+static atomic_t            g_fu_rx_parked;
+static uint32_t            g_fu_open_ms;    /* when the stream now open was opened */
+static uint32_t            g_fu_begin_ms;   /* when BEGIN was answered */
+static uint8_t             g_fu_was_open;   /* a stream was open on the last pass */
+/* The patched CDC ACM class's two inputs and two counters (firmware/
+ * stemtape_player/patches/zephyr-cdc-acm-rx-large-transfers.patch, whose own
+ * comment is the specification). Both inputs zero = the class as shipped. */
+extern volatile uint32_t st_cdc_acm_rx_expect;
+extern volatile uint32_t st_cdc_acm_rx_chunk;
+extern volatile uint32_t st_cdc_acm_rx_big;
+extern volatile uint32_t st_cdc_acm_rx_big_bytes;
+/* The largest OUT transfer that patch can arm. The same number is in the
+ * patch; CI compares the two. */
+#define ST_CDC_RX_XFER_MAX 1024u
 static atomic_t g_lib_count_pub;            /* streamer -> control: songs in the playlist */
 static atomic_t g_lib_pos_pub;              /* streamer -> control: selected position */
 static atomic_t g_nav_seq;                  /* control -> streamer: bumped per accepted press */
@@ -2871,6 +2945,8 @@ static st_xport_diag_t    s_xp_diag;
 static atomic_t        g_stem_scr_cmd = ATOMIC_INIT(0);
 static atomic_t        g_stem_scr_pub = ATOMIC_INIT(0);
 static st_scr_xport_t  s_scr;
+/* st79, diagnostics only: this scrub has reached its ceiling at least once. */
+static bool            s_scr_at_ceiling;
 static st_xport_gov_t  s_scr_gov;
 static int8_t          s_stem_xdir = 1;
 
@@ -4557,6 +4633,32 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		}
 		if ((scr_cmd & ST_SCR_CMD_SCRUB) != 0u) {
 			g_stem_scr_diag.scrub_blocks++;
+		}
+		/* st79: THE SCRUB'S CEILING, for "STSCR2 ceil=". Read off the
+		 * model the block just ran; nothing here feeds back into it. */
+		if (s_scr.ceil_dir != 0) {
+			const uint32_t vmag = (uint32_t)((s_scr.v_q16 < 0) ? -s_scr.v_q16
+									    : s_scr.v_q16);
+
+			g_stem_scr_diag.ceil_q16 = s_scr.ceil_q16;
+			if (s_scr.ceil_dropped) {
+				g_stem_scr_diag.ceil_drops++;
+			}
+			if (g_stem_scr_diag.ceil_min_q16 == 0u ||
+			    s_scr.ceil_q16 < g_stem_scr_diag.ceil_min_q16) {
+				g_stem_scr_diag.ceil_min_q16 = s_scr.ceil_q16;
+			}
+			/* only once the tape has got up to its ceiling: the climb
+			 * into a scrub starts at the drag and is not unsteadiness */
+			if (vmag >= s_scr.ceil_q16) {
+				s_scr_at_ceiling = true;
+			}
+			if (s_scr_at_ceiling && (g_stem_scr_diag.scrub_vmin_q16 == 0u ||
+						 vmag < g_stem_scr_diag.scrub_vmin_q16)) {
+				g_stem_scr_diag.scrub_vmin_q16 = vmag;
+			}
+		} else {
+			s_scr_at_ceiling = false;
 		}
 	} else if ((atomic_get(&g_stem_scr_pub) & ST_SCR_PUB_ON) != 0) {
 		g_stem_scr_diag.releases++;
@@ -6268,6 +6370,51 @@ static void cdc_rx_isr(const struct device *dev, void *u)
 {
 	ARG_UNUSED(u);
 	while (uart_irq_update(dev) && uart_irq_rx_ready(dev)) {
+		/*
+		 * st79: A FAST UPLOAD STREAM OWNS THESE BYTES.
+		 *
+		 * The stream says where the next bytes go -- a header, or
+		 * STRAIGHT INTO THE SECTOR'S SLOT, so a sector is copied once
+		 * on its way from the class to the card -- and is told how many
+		 * arrived. Its arrival CRC is taken here, on the pieces as they
+		 * come.
+		 *
+		 * NO SLOT: nothing is read. The bytes stay in the class's FIFO,
+		 * the class stops asking the controller for more, the endpoint
+		 * NAKs and the host's write waits: USB's own flow control. The
+		 * receive interrupt is turned off first, because this handler is
+		 * re-queued for as long as that FIFO is not empty and would
+		 * otherwise spin on the work queue, above the very thread that
+		 * has to free the slot. xfer_fast_wake_rx() turns it back on.
+		 */
+		if (st_fu_rx_wants_bytes(&g_fu)) {
+			uint8_t junk[64];
+			uint8_t *dst = NULL;
+			size_t want = st_fu_rx_want(&g_fu, &dst);
+			const uint32_t c0 = DWT->CYCCNT;
+			int got;
+
+			if (want == 0u) {
+				atomic_set(&g_fu_rx_parked, 1);
+				uart_irq_rx_disable(dev);
+				break;
+			}
+			if (dst == NULL) {
+				dst = junk;
+				if (want > sizeof junk) {
+					want = sizeof junk;
+				}
+			}
+			got = uart_fifo_read(dev, dst, (int)want);
+			if (got <= 0) {
+				break;
+			}
+			st_fu_rx_got(&g_fu, dst, (size_t)got, k_uptime_get_32());
+			g_fu_stats.rx_calls++;
+			g_fu_stats.rx_bytes += (uint32_t)got;
+			g_fu_stats.rx_us += (DWT->CYCCNT - c0) / 64u;
+			continue;
+		}
 		uint8_t b[64];
 		int n = uart_fifo_read(dev, b, sizeof b);
 		if (n > 0) {
@@ -6298,6 +6445,11 @@ static void cdc_rx_isr(const struct device *dev, void *u)
 			}
 		}
 	}
+	/* st79: what the class may count on. The rest of the frame in flight,
+	 * and nothing between frames -- so a large transfer is only ever armed
+	 * for bytes that are certainly coming. Zero whenever no stream is open,
+	 * which is the class as shipped. */
+	st_cdc_acm_rx_expect = st_fu_rx_expect(&g_fu);
 }
 
 /* Blocking byte send (matches how printk drives the console). */
@@ -6506,7 +6658,9 @@ static void xfer_v11_send_caps(void)
 		uint8_t *const fl = reply + 4u + ST11_CAPS_OFF_FLAGS;
 		const uint32_t flags = ((uint32_t)fl[0] | ((uint32_t)fl[1] << 8) |
 					((uint32_t)fl[2] << 16) | ((uint32_t)fl[3] << 24)) |
-				       ST11_CAP_MULTI_SONG;
+				       ST11_CAP_MULTI_SONG |
+				       /* st79: and L STREAM / L XSTATS */
+				       ST11_CAP_FAST_UPLOAD;
 
 		fl[0] = (uint8_t)flags;
 		fl[1] = (uint8_t)(flags >> 8);
@@ -6957,6 +7111,20 @@ static void lib_reload_selected(void)
  * simply forgotten: nothing it wrote is referenced by any catalog. */
 static void lib_xfer_exit(bool reload)
 {
+	/* st79: and no stream outlives the session. Closed before the upload it
+	 * belongs to; the receiver then takes no more bytes for it, the class
+	 * is told to expect none, and the next pass of xfer_service() wakes the
+	 * receive interrupt if the stream had put it to sleep. */
+	k_sched_lock();
+	st_fu_close(&g_fu);
+	k_sched_unlock();
+	st_cdc_acm_rx_expect = 0u;
+	st_cdc_acm_rx_chunk = 0u;
+	if (g_fu_was_open != 0u) {
+		/* its duration ends here, not on some later session's first pass */
+		g_fu_was_open = 0u;
+		g_fu_stats.stream_ms += k_uptime_get_32() - g_fu_open_ms;
+	}
 	if (g_lib_up.open) {
 		st_lib_upload_abort(&g_lib_up);
 		st_bulk_seq_reset(&g_v11_bulk_seq, 0u, 0u);
@@ -7426,6 +7594,10 @@ static int xfer_bulk_write_sector(void)
 		} else {
 			g_lib_stats.retries++;
 		}
+		/* st79: XSTATS says how this upload's sectors travelled. */
+		if (g_fu_stats.mode == ST_LIBP_XMODE_NONE) {
+			g_fu_stats.mode = ST_LIBP_XMODE_SECTOR;
+		}
 		g_lib_stats.rx_ms += t_rx - t_start;
 		g_lib_stats.write_ms += t_wr - t_rx;
 		g_lib_stats.verify_ms += t_end - t_wr;
@@ -7455,6 +7627,191 @@ static int xfer_bulk_write_sector(void)
  * IN transfer mode: run ONE command per call ('P'ing/'R'ead/'W'rite/'F'lush/e'X'it),
  * auto-committing + auto-exiting after 15 s with no command so a dropped page can't
  * wedge it or strand an upload in volatile cache. */
+/*
+ * st79: THE FAST UPLOAD STREAM, the streamer's half (st_fastup.h).
+ *
+ * WHAT st78 DID PER SECTOR, AND WHAT THIS DOES INSTEAD. 'U' is one sector
+ * and a full stop: receive 8,192 bytes a 64-byte packet at a time, hash
+ * them bit by bit, program sixteen blocks, read sixteen back, hash those
+ * bit by bit, answer, and wait for the companion to notice and send the
+ * next. Here the receiver (cdc_rx_isr(), above) fills slots while this
+ * thread empties them, so the card's waiting time and the link's are the
+ * same time; up to ST_FU_BURST_MAX sectors go to the card in ONE multi-block
+ * program and come back in ONE multi-block read; and one acknowledgement
+ * covers the burst.
+ *
+ * WHAT IS THE SAME, exactly: every sector is programmed, read back from the
+ * card, CRC-32'd against what the host declared, and only then folded into
+ * the upload's four stem checksums -- from the READ-BACK bytes, in order --
+ * and only then counted. st_lib_upload_sector() is the same call 'U' makes.
+ * COMMIT compares those checksums with the descriptor as it always has.
+ *
+ * xfer_fast_burst() is the ONE place a stream reaches the card, and it is
+ * shaped like the other three writers on purpose: the fail-closed layout
+ * gate, the call that decides (st_lib_upload_allows(): the whole burst must
+ * lie inside the one extent BEGIN allocated, from space no committed
+ * catalog claims), and `return -1;` before the write on every refusal. The
+ * strict persistence gate's ALLOWED_WRITE_FUNCS names it. The destination is
+ * computed HERE from the upload -- start + 16 * seq -- and the host sends no
+ * address at all.
+ *
+ * Returns 1 if a burst was verified, 0 if there was nothing to write, -1 if
+ * a burst was refused or failed (the stream has already been told).
+ */
+#define XFER_FAST_WRITE_TRIES     3u   /* programs repeated here before the host is asked */
+#define XFER_FAST_BURSTS_PER_PASS 8u   /* then back to the streamer loop for a breath */
+
+/* The receive interrupt, if the stream put it to sleep and no longer wants
+ * it asleep. The only place g_fu_rx_parked is cleared. */
+static void xfer_fast_wake_rx(void)
+{
+	if (atomic_get(&g_fu_rx_parked) != 0 && !st_fu_rx_blocked(&g_fu)) {
+		atomic_set(&g_fu_rx_parked, 0);
+		uart_irq_rx_enable(cdc);
+	}
+}
+
+static int xfer_fast_burst(void)
+	__attribute__((noinline, noclone));
+static int xfer_fast_burst(void)
+{
+	uint32_t seq = 0u, n, ok = 0u, i, tries, dest, c0, c1, c2;
+	uint8_t *data = NULL;
+	uint8_t why = ST_FU_WHY_NONE;
+	bool wrote = false;
+
+	k_sched_lock();
+	n = st_fu_take(&g_fu, &seq, &data);
+	k_sched_unlock();
+	if (n == 0u) {
+		return 0;
+	}
+	dest = g_lib_up.start + ST11_BLOCKS_PER_SECTOR * seq;
+
+	/* THE BOUND. Nothing reaches the card unless the whole burst lies in
+	 * the open upload's extent -- and it is the upload's own next sector,
+	 * so what is hashed below is hashed in order. */
+	if (!g_v11_layout_ready || !g_lib_up.open || seq != g_lib_up.acc.sectors ||
+	    !st_lib_upload_allows(&g_lib_up, dest, ST11_BLOCKS_PER_SECTOR * n)) {
+		k_sched_lock();
+		st_fu_release(&g_fu, 0u, ST_FU_WHY_WRITE, k_uptime_get_32());
+		(void)st_fu_rx_resume(&g_fu);
+		k_sched_unlock();
+		xfer_fast_wake_rx();
+		return -1;
+	}
+
+	c0 = DWT->CYCCNT;
+	for (tries = 0; tries < XFER_FAST_WRITE_TRIES && !wrote; tries++) {
+		/* ONE multi-block program for the burst (CMD25). A failed one
+		 * is repeated here: the bytes are still in the slots, and
+		 * re-programming the same data at the same blocks is harmless. */
+		wrote = emmc_write_blocks(dest, data, ST11_BLOCKS_PER_SECTOR * n);
+		feed_wdt();
+		if (!wrote) {
+			g_fu_stats.write_retries++;
+		}
+	}
+	c1 = DWT->CYCCNT;
+	g_fu_stats.write_us += (c1 - c0) / 64u;
+	g_fu_stats.bursts++;
+
+	if (!wrote) {
+		why = ST_FU_WHY_WRITE;
+	} else if (!emmc_read_blocks(dest, data, ST11_BLOCKS_PER_SECTOR * n)) {
+		/* ONE multi-block read of the same blocks, into the same slots:
+		 * what the host sent is replaced by what the card holds, and
+		 * from here on only that is looked at. */
+		why = ST_FU_WHY_READBACK;
+		g_fu_stats.read_us += (DWT->CYCCNT - c1) / 64u;
+	} else {
+		c2 = DWT->CYCCNT;
+		g_fu_stats.read_us += (c2 - c1) / 64u;
+		feed_wdt();
+		for (i = 0; i < n; i++) {
+			const uint8_t *const sec = data + (size_t)i * ST11_SECTOR_BYTES;
+			const uint32_t h0 = DWT->CYCCNT;
+			uint32_t h1;
+
+			if (st_crc32_compute(sec, ST11_SECTOR_BYTES) != st_fu_expect_crc(&g_fu, i)) {
+				g_fu_stats.crc_us += (DWT->CYCCNT - h0) / 64u;
+				why = ST_FU_WHY_VERIFY;
+				break;
+			}
+			h1 = DWT->CYCCNT;
+			g_fu_stats.crc_us += (h1 - h0) / 64u;
+			/* VERIFIED, AND ONLY NOW HASHED: the same call 'U' makes,
+			 * on the read-back bytes, in order. */
+			st_lib_upload_sector(&g_lib_up, seq + i, sec);
+			g_fu_stats.hash_us += (DWT->CYCCNT - h1) / 64u;
+			ok++;
+		}
+	}
+	{
+		const uint32_t us = (DWT->CYCCNT - c0) / 64u;
+
+		if (us > g_fu_stats.burst_max_us) {
+			g_fu_stats.burst_max_us = us;
+		}
+	}
+	g_fu_stats.sectors += ok;
+
+	k_sched_lock();
+	st_fu_release(&g_fu, ok, why, k_uptime_get_32());
+	(void)st_fu_rx_resume(&g_fu);
+	k_sched_unlock();
+	xfer_fast_wake_rx();
+	return (ok == n) ? 1 : -1;
+}
+
+/* One pass of the streamer over an open stream: bursts while there are any,
+ * then whatever the host is owed. */
+static void xfer_fast_service(void)
+{
+	st_fu_say_t say;
+	uint8_t ack[ST_FU_ACK_BYTES];
+	uint32_t pass, next, c0;
+	uint8_t free_slots;
+	int r = 0;
+
+	for (pass = 0; pass < XFER_FAST_BURSTS_PER_PASS; pass++) {
+		c0 = DWT->CYCCNT;
+		r = xfer_fast_burst();
+		if (r == 0) {
+			/* Nothing received to write. If nothing is on its way to
+			 * the card either, this is the link's time, not ours. */
+			g_fu_stats.idle_us += (DWT->CYCCNT - c0) / 64u;
+			break;
+		}
+		/* The control thread shares this priority and only runs when
+		 * this one lets it. Between bursts, it may. */
+		k_yield();
+		if (r < 0) {
+			break;
+		}
+	}
+
+	c0 = DWT->CYCCNT;
+	k_sched_lock();
+	st_fu_poll(&g_fu, k_uptime_get_32(), &say);
+	next = g_fu.done;
+	free_slots = st_fu_free_slots(&g_fu);
+	g_fu_stats.resends = g_fu.n_resends;
+	g_fu_stats.dropped = g_fu.n_dropped;
+	g_fu_stats.rx_waits = g_fu.n_waits;
+	k_sched_unlock();
+	if (say.send) {
+		st_fu_build_ack(ack, say.status, say.reason, free_slots, next);
+		cdc_tx(ack, sizeof ack);
+		g_fu_stats.ack_us += (DWT->CYCCNT - c0) / 64u;
+	}
+	xfer_fast_wake_rx();
+	if (r == 0 && !say.send) {
+		/* idle: the 1 ms the streamer loop sleeps is this stream's */
+		g_fu_stats.idle_us += 1000u;
+	}
+}
+
 /*
  * st78: THE 'L' VERB -- the companion's side of the song library.
  *
@@ -7487,6 +7844,7 @@ static void xfer_lib_command(void)
 	uint8_t head[ST_LIBP_REQ_HEAD];
 	uint32_t len, rlen = 0u, n;
 	st_lib_status_t st;
+	const uint32_t t_req = k_uptime_get_32();
 
 	if (!cdc_rx(head, sizeof head, 1000)) {
 		xfer_resync('E');
@@ -7522,9 +7880,44 @@ static void xfer_lib_command(void)
 		p.device_blocks = g_v11_device_blocks_total;
 		p.build_tag = ST_BUILD_TAG;
 		p.changed = false;
+		/* st79: the stream, its window, its statistics, the clock */
+		p.fu = &g_fu;
+		p.fu_buf = xfer_fast_buf();
+		p.fstats = &g_fu_stats;
+		p.now_ms = t_req;
+		p.rx_chunk_max = (uint16_t)ST_CDC_RX_XFER_MAX;
+		p.rx_chunk = 0u;
+		p.stream_opened = false;
+		/* STREAM opens g_fu, which the receiver reads: not while it
+		 * could run. Every other op leaves g_fu closed or closes it,
+		 * and a closed stream is one byte the receiver tests. */
+		if (head[0] == ST_LIBP_OP_STREAM) {
+			k_sched_lock();
+		}
 		st = st_lib_proto_handle(&p, head[0], req, len, out + ST_LIBP_REPLY_HEAD, &rlen);
+		if (head[0] == ST_LIBP_OP_STREAM) {
+			k_sched_unlock();
+		}
 		if (p.changed) {
 			g_lib_changed = 1u;
+		}
+		if (p.stream_opened) {
+			/* From the next byte the link is the stream's. The
+			 * class may now arm transfers up to the size settled
+			 * on -- 64 is the class as shipped. */
+			st_cdc_acm_rx_chunk = p.rx_chunk;
+			g_fu_open_ms = t_req;
+			g_fu_was_open = 1u;
+		}
+		/* st79: BEGIN to COMMIT, by the device's clock: the number an
+		 * upload's duration is. */
+		if (head[0] == ST_LIBP_OP_BEGIN && st == ST_LIB_OK) {
+			g_fu_begin_ms = k_uptime_get_32();
+		} else if (head[0] == ST_LIBP_OP_COMMIT && st == ST_LIB_OK) {
+			const uint32_t t_done = k_uptime_get_32();
+
+			g_fu_stats.commit_ms = t_done - t_req;
+			g_fu_stats.total_ms = t_done - g_fu_begin_ms;
 		}
 		/* The 'U' sequence tracker follows the upload: armed on the
 		 * extent BEGIN allocated, disarmed when the upload closes. */
@@ -7563,6 +7956,9 @@ static void xfer_service(void)
 	if (!g_xfer_mode && (g_lib_up.open || g_lib_verify.song_id != 0u)) {
 		lib_xfer_exit(false);
 	}
+	/* st79: and no fast-upload receiver is left asleep. Every pass, in
+	 * transfer mode or out of it, whatever just closed the stream. */
+	xfer_fast_wake_rx();
 
 	if (!g_xfer_mode) {
 		uint8_t b;
@@ -7638,6 +8034,32 @@ static void xfer_service(void)
 			g_xfer_mode = 0;
 		}
 		return;
+	}
+
+	/*
+	 * st79: A FAST UPLOAD STREAM IS OPEN. The bytes arriving are frames,
+	 * and the receiver is taking them; this pass writes what it has
+	 * collected and answers. No command is read -- there are none: the
+	 * host sends frames into an open stream and nothing else -- and after
+	 * END, when bytes ARE commands again, they wait in the ring until the
+	 * stream has said DONE or CLOSED and is no longer active.
+	 *
+	 * The session's idle clock does not run against a stream; the stream
+	 * has its own (ST_FU_FRAME_STALL_MS, ST_FU_IDLE_MS) and closes itself.
+	 * The clock restarts from the pass the stream ends on.
+	 */
+	if (st_fu_active(&g_fu)) {
+		xfer_fast_service();
+		last = k_uptime_get();
+		return;
+	}
+	if (g_fu_was_open != 0u) {
+		/* It ended on the last pass: its duration, and the class back
+		 * to single packets. */
+		g_fu_was_open = 0u;
+		g_fu_stats.stream_ms += k_uptime_get_32() - g_fu_open_ms;
+		st_cdc_acm_rx_chunk = 0u;
+		st_cdc_acm_rx_expect = 0u;
 	}
 
 	uint8_t cmd;
@@ -10044,7 +10466,7 @@ static void controls_diag(void)
 	 *                                               at a stroke's first block
 	 */
 	printk("STSCR2 raw=%u,%u deb=%u,%u cmd=%u,%u stk=%u,%u vblk=%u,%u vpk=%u,%u "
-	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u\n",
+	       "trv=%u,%u rest=%u gov=%u scrub=%u rwmin=%u ceil=%u,%u,%u vmin=%u\n",
 	       (unsigned)g_stem_scr_cdiag.raw[0], (unsigned)g_stem_scr_cdiag.raw[1],
 	       (unsigned)g_stem_scr_cdiag.deb[0], (unsigned)g_stem_scr_cdiag.deb[1],
 	       (unsigned)g_stem_scr_cdiag.strokes[0], (unsigned)g_stem_scr_cdiag.strokes[1],
@@ -10054,7 +10476,17 @@ static void controls_diag(void)
 	       (unsigned)g_stem_scr_diag.travel[0], (unsigned)g_stem_scr_diag.travel[1],
 	       (unsigned)g_stem_scr_diag.rest_blocks, (unsigned)g_stem_scr_diag.governed,
 	       (unsigned)g_stem_scr_diag.scrub_blocks,
-	       (unsigned)g_stem_scr_diag.runway_min);
+	       (unsigned)g_stem_scr_diag.runway_min,
+	       /* st79: the scrub's ceiling, 256 = the song's speed (384 = 1.5x):
+	        * where it stood on the last scrubbed block, the lowest storage
+	        * has put it, how many times it was lowered -- and the slowest
+	        * block of a scrub that had reached its ceiling. ceil=384,384,0
+	        * is a scrub storage kept up with; a lower pair is the steady
+	        * speed it was held to instead of being shaken. */
+	       (unsigned)(g_stem_scr_diag.ceil_q16 >> 8),
+	       (unsigned)(g_stem_scr_diag.ceil_min_q16 >> 8),
+	       (unsigned)g_stem_scr_diag.ceil_drops,
+	       (unsigned)(g_stem_scr_diag.scrub_vmin_q16 >> 8));
 	diag_breathe();
 	/*
 	 * st74: THE GESTURE'S TIMING, and the loop under the hand.
@@ -10121,6 +10553,41 @@ static void controls_diag(void)
 	       (unsigned)g_lib_stats.elapsed_ms, (unsigned)g_lib_stats.rx_ms,
 	       (unsigned)g_lib_stats.write_ms, (unsigned)g_lib_stats.verify_ms,
 	       (unsigned)g_lib_stats.max_sector_ms);
+	diag_breathe();
+	/* st79 ("STFUP"): the fast upload stream, for the upload in progress
+	 * or the last one. THE DEVICE'S OWN MEASUREMENTS -- the same numbers
+	 * L XSTATS returns.
+	 *
+	 *   m=      how the sectors travelled: 1 'U', 2 the stream
+	 *   sec=    sectors verified through the stream    bur= programs issued
+	 *   rs=     times a sector was asked for again     drop= frames dropped
+	 *   wait=   times the receiver had no free slot (the host ran ahead)
+	 *   rx=     receive passes, bytes, and us spent in them (copy + CRC)
+	 *   big=    USB transfers armed larger than one packet, and their bytes
+	 *           -- 0,0 with a stream open means the link ran one packet at
+	 *           a time
+	 *   us=     where the streamer's time went: programming, reading back,
+	 *           CRC of the read-back, the stem checksums, acknowledging,
+	 *           and waiting with nothing received to write
+	 *   ms=     the stream(s), the COMMIT, and BEGIN to COMMIT
+	 *   bmx=    the slowest burst, us           ch= the USB transfer size
+	 *   rty=    programs repeated before the host was asked
+	 *
+	 * Sustained rate = blocks * 512 * 1000 / ms[2] bytes/s. */
+	printk("STFUP m=%u sec=%u bur=%u rs=%u drop=%u wait=%u rx=%u,%u,%u big=%u,%u "
+	       "us=%u,%u,%u,%u,%u,%u ms=%u,%u,%u bmx=%u ch=%u rty=%u\n",
+	       (unsigned)g_fu_stats.mode, (unsigned)g_fu_stats.sectors,
+	       (unsigned)g_fu_stats.bursts, (unsigned)g_fu_stats.resends,
+	       (unsigned)g_fu_stats.dropped, (unsigned)g_fu_stats.rx_waits,
+	       (unsigned)g_fu_stats.rx_calls, (unsigned)g_fu_stats.rx_bytes,
+	       (unsigned)g_fu_stats.rx_us,
+	       (unsigned)st_cdc_acm_rx_big, (unsigned)st_cdc_acm_rx_big_bytes,
+	       (unsigned)g_fu_stats.write_us, (unsigned)g_fu_stats.read_us,
+	       (unsigned)g_fu_stats.crc_us, (unsigned)g_fu_stats.hash_us,
+	       (unsigned)g_fu_stats.ack_us, (unsigned)g_fu_stats.idle_us,
+	       (unsigned)g_fu_stats.stream_ms, (unsigned)g_fu_stats.commit_ms,
+	       (unsigned)g_fu_stats.total_ms, (unsigned)g_fu_stats.burst_max_us,
+	       (unsigned)g_fu_stats.rx_chunk, (unsigned)g_fu_stats.write_retries);
 	diag_breathe();
 	printk("STSCR3 in2cmd=%u,%u prs=%u,%u turn=%u c2a=%u,%u laps=%u,%u\n",
 	       (unsigned)g_stem_scr_cdiag.in2cmd_last, (unsigned)g_stem_scr_cdiag.in2cmd_max,

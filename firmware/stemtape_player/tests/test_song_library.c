@@ -1523,6 +1523,8 @@ static void test_metadata_write_bounds(void)
 	CHECK(!st_lib_meta_write_allowed(&lib, LAYOUT.index_b_start + 1u, zero), "the block after the index pair: no");
 }
 
+/* tests/test_fast_upload.c (st79) includes this file for its rig. */
+#ifndef TSL_NO_MAIN
 int main(void)
 {
 	RUN(test_blank_device_mounts_as_empty_legacy);
@@ -1559,3 +1561,4 @@ int main(void)
 	}
 	return g_failures ? 1 : 0;
 }
+#endif /* TSL_NO_MAIN */

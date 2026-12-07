@@ -2334,11 +2334,12 @@ def main() -> int:
         "THE LIBRARY HAS ONE METADATA WRITE ADAPTER, bounded by "
         "st_lib_meta_write_allowed(), and the song pool is written only by the "
         "bulk sector path -- inside the open upload's extent on the library branch, "
-        "through the unchanged per-block session gate on the v1.3 branch":
+        "through the unchanged per-block session gate on the v1.3 branch -- and "
+        "(st79, section O) by the fast upload's one burst writer":
             re.search(r"if \(!g_v11_layout_ready\) \{\s*return -1;\s*\}\s*"
                       r"if \(!st_lib_meta_write_allowed\(&g_lib, block, data\)\) \{\s*"
                       r"return -1;\s*\}\s*if \(!emmc_write_blocks\(block, data, 1\)\)", metaw) and
-            len(re.findall(r"\bemmc_write_blocks\(", full_src)) == 3 and
+            len(re.findall(r"\bemmc_write_blocks\(", full_src)) == 4 and
             "emmc_write_blocks" not in _libh and
             re.search(r"if \(lib_up && !st_lib_upload_allows\(&g_lib_up, hdr\.dest_block, "
                       r"ST_BULK_BLOCKS_PER_SECTOR\)\) \{", bulkw) and
@@ -2377,6 +2378,185 @@ def main() -> int:
         for name, ok in N.items():
             if not ok:
                 report.append("- **MISSING/BAD**: song library / navigation wiring: " + name)
+        fail = True
+
+    # O (st79). THE FAST UPLOAD STREAM, AND THE SCRUB'S CEILING.
+    #
+    # tests/test_fast_upload.c links st_fastup.c and st_lib_proto.c against a
+    # model companion and a model card, and its dev_rx() / dev_service() are
+    # main.c's cdc_rx_isr() stream branch and xfer_fast_burst() /
+    # xfer_fast_service() written out again. That says nothing about the
+    # device unless main.c really does those things in that order, under the
+    # lock the module assumes, and bounds the one new write to the card the
+    # way the other three are bounded. This section is that half. The scrub's
+    # ceiling is st_scratch.h's and the scratch gate holds it; what is
+    # checked here is only that main.c reads it out and writes nothing back.
+    report.append("")
+    report.append("## O. Fast upload stream and the scrub's ceiling (st_fastup.h, st_scratch.h, st79)")
+    report.append("")
+    fastb = code_only(substrings_in_function(lines, func_of_line, "xfer_fast_burst"))
+    fasts = code_only(substrings_in_function(lines, func_of_line, "xfer_fast_service"))
+    rxisr = code_only(substrings_in_function(lines, func_of_line, "cdc_rx_isr"))
+    xexit = code_only(substrings_in_function(lines, func_of_line, "lib_xfer_exit"))
+    wake = code_only(substrings_in_function(lines, func_of_line, "xfer_fast_wake_rx"))
+    sab = code_only(substrings_in_function(lines, func_of_line, "stem_audio_block"))
+    xsvc = code_only(substrings_in_function(lines, func_of_line, "xfer_service"))
+    _patch_path = os.path.join(_src_dir, "..", "patches", "zephyr-cdc-acm-rx-large-transfers.patch")
+    _patch = open(_patch_path).read() if os.path.exists(_patch_path) else ""
+    _fu_test = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
+                                                  "test_fast_upload.c")).read())
+    ob = [fastb.find(x) for x in (
+        "n = st_fu_take(&g_fu, &seq, &data);",
+        "st_lib_upload_allows(&g_lib_up, dest,",
+        "emmc_write_blocks(dest, data, ST11_BLOCKS_PER_SECTOR * n)",
+        "emmc_read_blocks(dest, data, ST11_BLOCKS_PER_SECTOR * n)",
+        "st_crc32_compute(sec, ST11_SECTOR_BYTES) != st_fu_expect_crc(&g_fu, i)",
+        "st_lib_upload_sector(&g_lib_up, seq + i, sec);")]
+    ob.append(fastb.rfind("st_fu_release(&g_fu, ok, why, k_uptime_get_32());"))
+    O = {
+        "A STREAM REACHES THE CARD IN ONE PLACE: behind the layout gate, the open "
+        "upload, the upload's own next sector and st_lib_upload_allows() for the "
+        "whole burst, with `return -1;` before the write -- at an address the "
+        "device computes, not one the host sends":
+            re.search(r"dest = g_lib_up\.start \+ ST11_BLOCKS_PER_SECTOR \* seq;\s*"
+                      r"if \(!g_v11_layout_ready \|\| !g_lib_up\.open \|\| "
+                      r"seq != g_lib_up\.acc\.sectors \|\|\s*"
+                      r"!st_lib_upload_allows\(&g_lib_up, dest, ST11_BLOCKS_PER_SECTOR \* n\)\) \{"
+                      r"[^}]*return -1;\s*\}", fastb) and
+            len(re.findall(r"\bemmc_write_blocks\(", fastb)) == 1 and
+            len(re.findall(r"\bemmc_write_blocks\(", fasts)) == 0 and
+            len(re.findall(r"\bemmc_write_blocks\(", rxisr)) == 0,
+        "its order is take, bound, program, read back, CRC against what the host "
+        "declared, hash, release -- a sector is hashed, and counted, only after "
+        "its read-back matched":
+            all(x >= 0 for x in ob) and ob == sorted(ob) and
+            re.search(r"if \(st_crc32_compute\(sec, ST11_SECTOR_BYTES\) != "
+                      r"st_fu_expect_crc\(&g_fu, i\)\) \{[^}]*why = ST_FU_WHY_VERIFY;\s*break;\s*\}",
+                      fastb) and
+            re.search(r"st_lib_upload_sector\(&g_lib_up, seq \+ i, sec\);[^}]*ok\+\+;", fastb) and
+            len(re.findall(r"\bst_lib_upload_sector\(", full_src)) == 2,
+        "the read-back is of the blocks just written, into the slots they came "
+        "from, and a failed program is repeated on the device a bounded number of "
+        "times before the host is asked":
+            re.search(r"for \(tries = 0; tries < XFER_FAST_WRITE_TRIES && !wrote; tries\+\+\) \{\s*"
+                      r"wrote = emmc_write_blocks\(dest, data, ST11_BLOCKS_PER_SECTOR \* n\);", fastb) and
+            re.search(r"\} else if \(!emmc_read_blocks\(dest, data, ST11_BLOCKS_PER_SECTOR \* n\)\) \{\s*"
+                      r"why = ST_FU_WHY_READBACK;", fastb),
+        "THE STREAMER TAKES THE SCHEDULER LOCK around every call that touches the "
+        "stream's shared state -- take, release and resume, poll, close, and the "
+        "STREAM op that opens it -- and never across the eMMC":
+            re.search(r"k_sched_lock\(\);\s*n = st_fu_take\(&g_fu, &seq, &data\);\s*"
+                      r"k_sched_unlock\(\);", fastb) and
+            len(re.findall(r"k_sched_lock\(\);\s*st_fu_release\(&g_fu, [^;]*;\s*"
+                           r"\(void\)st_fu_rx_resume\(&g_fu\);\s*k_sched_unlock\(\);", fastb)) == 2 and
+            len(re.findall(r"\bst_fu_release\(", fastb)) == 2 and
+            not re.search(r"k_sched_lock\(\);(?:(?!k_sched_unlock)[\s\S])*emmc_(?:write|read)_blocks",
+                          fastb) and
+            re.search(r"k_sched_lock\(\);\s*st_fu_poll\(&g_fu, k_uptime_get_32\(\), &say\);"
+                      r"(?:(?!k_sched_unlock)[\s\S])*k_sched_unlock\(\);", fasts) and
+            re.search(r"k_sched_lock\(\);\s*st_fu_close\(&g_fu\);\s*k_sched_unlock\(\);", xexit) and
+            re.search(r"if \(head\[0\] == ST_LIBP_OP_STREAM\) \{\s*k_sched_lock\(\);\s*\}\s*"
+                      r"st = st_lib_proto_handle\(&p, head\[0\], req, len, "
+                      r"out \+ ST_LIBP_REPLY_HEAD, &rlen\);\s*"
+                      r"if \(head\[0\] == ST_LIBP_OP_STREAM\) \{\s*k_sched_unlock\(\);", xlib),
+        "THE RECEIVER asks the stream where, reads there, and tells it; with no "
+        "slot it reads nothing, marks itself parked and turns its own interrupt "
+        "off; the stream's branch comes before the command ring; and the last "
+        "thing it does is tell the class what is certain to come":
+            re.search(r"if \(st_fu_rx_wants_bytes\(&g_fu\)\) \{[\s\S]*?"
+                      r"size_t want = st_fu_rx_want\(&g_fu, &dst\);[\s\S]*?"
+                      r"if \(want == 0u\) \{\s*atomic_set\(&g_fu_rx_parked, 1\);\s*"
+                      r"uart_irq_rx_disable\(dev\);\s*break;\s*\}[\s\S]*?"
+                      r"got = uart_fifo_read\(dev, dst, \(int\)want\);\s*"
+                      r"if \(got <= 0\) \{\s*break;\s*\}\s*"
+                      r"st_fu_rx_got\(&g_fu, dst, \(size_t\)got, k_uptime_get_32\(\)\);[\s\S]*?"
+                      r"continue;\s*\}", rxisr) and
+            0 <= rxisr.find("st_fu_rx_wants_bytes(&g_fu)") < rxisr.find("ring_buf_put(&g_cdc_rx,") and
+            re.search(r"st_cdc_acm_rx_expect = st_fu_rx_expect\(&g_fu\);\s*\}?\s*$", rxisr) and
+            len(re.findall(r"\buart_irq_rx_disable\(", full_src)) == 1,
+        "A PARKED RECEIVER IS WOKEN IN ONE PLACE, only when the stream no longer "
+        "wants it stopped, and that place is reached on every pass of "
+        "xfer_service() -- in transfer mode or out of it -- and after every release":
+            re.search(r"if \(atomic_get\(&g_fu_rx_parked\) != 0 && !st_fu_rx_blocked\(&g_fu\)\) \{\s*"
+                      r"atomic_set\(&g_fu_rx_parked, 0\);\s*uart_irq_rx_enable\(cdc\);", wake) and
+            len(re.findall(r"atomic_set\(&g_fu_rx_parked, 0\)", full_src)) == 1 and
+            len(re.findall(r"\buart_irq_rx_enable\(cdc\)", full_src)) == 2 and
+            0 <= xsvc.find("xfer_fast_wake_rx();") < xsvc.find("if (!g_xfer_mode) {") and
+            len(re.findall(r"\bxfer_fast_wake_rx\(\);", fastb)) == 2 and
+            "xfer_fast_wake_rx();" in fasts,
+        "an open stream is serviced instead of a command being read -- after the "
+        "quiesce gate, never before it -- and the session's idle clock restarts "
+        "from each pass it is open":
+            0 <= xsvc.find("if (!xfer_quiesced()) {") < xsvc.find("if (st_fu_active(&g_fu)) {") <
+            xsvc.find("ring_buf_get(&g_cdc_rx, &cmd, 1)") and
+            re.search(r"if \(st_fu_active\(&g_fu\)\) \{\s*xfer_fast_service\(\);\s*"
+                      r"last = k_uptime_get\(\);\s*return;\s*\}", xsvc) and
+            len(re.findall(r"\bxfer_fast_service\(\);", full_src)) == 1,
+        "leaving transfer mode closes the stream before the upload it belongs to "
+        "and hands the class back as shipped; so does the pass after a stream ends":
+            0 <= xexit.find("st_fu_close(&g_fu);") < xexit.find("st_cdc_acm_rx_expect = 0u;") <
+            xexit.find("st_cdc_acm_rx_chunk = 0u;") < xexit.find("st_lib_upload_abort(&g_lib_up);") and
+            re.search(r"if \(g_fu_was_open != 0u\) \{[^}]*st_cdc_acm_rx_chunk = 0u;\s*"
+                      r"st_cdc_acm_rx_expect = 0u;", xsvc),
+        "the class is allowed large transfers only when a stream opened, at the "
+        "size STREAM settled on; the protocol is given the stream, its window and "
+        "the link's limit; and 'Q' announces it":
+            re.search(r"if \(p\.stream_opened\) \{\s*st_cdc_acm_rx_chunk = p\.rx_chunk;", xlib) and
+            len(re.findall(r"st_cdc_acm_rx_chunk = (?!0u;)", full_src)) == 1 and
+            all(x in xlib for x in ("p.fu = &g_fu;", "p.fu_buf = xfer_fast_buf();",
+                                    "p.fstats = &g_fu_stats;", "p.stream_opened = false;",
+                                    "p.rx_chunk_max = (uint16_t)ST_CDC_RX_XFER_MAX;")) and
+            "ST11_CAP_FAST_UPLOAD" in caps,
+        "THE RECEIVE WINDOW IS THE PIN POOL'S FIRST SIX SECTORS, asserted to fit "
+        "beside the transfer scratch and to end before it -- no allocation of its "
+        "own":
+            re.search(r"_Static_assert\(sizeof\(g_stem_loop_pin_bufs\) >= "
+                      r"ST_FU_BUF_BYTES \+ ST11_SECTOR_BYTES,", full_src) and
+            re.search(r"_Static_assert\(ST_XFER_SCRATCH_STEM \* ST_LOOP_PIN_SECTORS \* "
+                      r"ST_PL_GROUP_BYTES \+\s*ST_XFER_SCRATCH_GROUP \* ST_PL_GROUP_BYTES >= "
+                      r"ST_FU_BUF_BYTES,", full_src) and
+            re.search(r"static inline uint8_t \*xfer_fast_buf\(void\)\s*\{\s*"
+                      r"return &g_stem_loop_pin_bufs\[0\]\[0\]\[0\];", full_src),
+        "the largest USB transfer main.c will ask for is the one the Zephyr patch "
+        "can arm, and the patch is in the tree":
+            re.search(r"#define ST_CDC_RX_XFER_MAX 1024u\b", open(main_c_path, errors="ignore").read()) and
+            re.search(r"^\+#define ST_CDC_RX_XFER_MAX 1024U$", _patch, re.M) and
+            all(("+volatile uint32_t %s;" % v) in _patch for v in (
+                "st_cdc_acm_rx_expect", "st_cdc_acm_rx_chunk", "st_cdc_acm_rx_big",
+                "st_cdc_acm_rx_big_bytes")),
+        "tests/test_fast_upload.c's device is this one: the same calls in the same "
+        "order, the same number of programs tried":
+            all(x in _fu_test for x in (
+                "st_fu_take(&FU, &seq, &data)", "st_lib_upload_allows(&up, up.start + 16u * seq, 16u * n)",
+                "st_crc32_compute(sec, ST11_SECTOR_BYTES) !=", "st_fu_expect_crc(&FU, i)",
+                "st_lib_upload_sector(&up, seq + i, sec);", "st_fu_release(&FU, ok, why, T);",
+                "st_fu_rx_resume(&FU)", "st_fu_poll(&FU, T, &say);", "#define WRITE_TRIES 3u",
+                "#define RX_CHUNK_MAX 1024u")) and
+            re.search(r"#define XFER_FAST_WRITE_TRIES\s+3u", open(main_c_path, errors="ignore").read()),
+        "THE SCRUB'S CEILING IS READ OUT, NEVER WRITTEN: stem_audio_block() copies "
+        "it to the diagnostics from the block st_scr_xport_block() just ran, and "
+        "nothing in main.c assigns it":
+            "g_stem_scr_diag.ceil_q16 = s_scr.ceil_q16;" in sab and
+            len(re.findall(r"\bst_scr_xport_block\(", full_src)) == 1 and
+            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|low_cur|low_prev|hold_n|hold_len|arm_n|arm_cap)"
+                          r"\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
+            not re.search(r"\bst_scr_ceiling\(", full_src),
+        "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
+        "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
+        "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "
+        "that against this exact list: a new command letter means choosing them "
+        "again":
+            sorted(set(re.findall(r"\bcmd == '(.)'", xsvc))) == sorted("PRWMFXQ") and
+            len(re.findall(r"\bcmd == (ST_BULK_CMD|ST_LIBP_CMD)\b", xsvc)) == 2 and
+            not re.search(r"\bcmd == (?!'|ST_BULK_CMD\b|ST_LIBP_CMD\b)", xsvc) and
+            'static const char cmds[] = "PRWMFXQUL";' in _fu_test,
+    }
+    if all(O.values()):
+        report.append("- present: " + "; ".join(O.keys()))
+    else:
+        for name, ok in O.items():
+            if not ok:
+                report.append("- **MISSING/BAD**: fast upload / scrub ceiling wiring: " + name)
         fail = True
 
     # K-4 (st70). THE LIGHTS ARE DRAWN FROM THE RACK AND FROM THE HEADS.

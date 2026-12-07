@@ -22,6 +22,10 @@
  * verb, unchanged, with dest_block = start_block + 16 * seq; COMMIT closes
  * it. See docs/stem-tape-library-protocol.md.
  *
+ * st79: or, between BEGIN and COMMIT, STREAM switches the link to the fast
+ * upload stream (st_fastup.h) until that stream ends. Same extent, same
+ * verification, same COMMIT. See docs/stem-tape-fast-upload-st79.md.
+ *
  * Pure C: this file decides and formats; main.c only moves the bytes.
  */
 #ifndef STEMTAPE_PLAYER_ST_LIB_PROTO_H_
@@ -30,6 +34,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "st_fastup.h"
 #include "st_lib.h"
 
 #define ST_LIBP_CMD           0x4Cu  /* 'L' */
@@ -47,6 +52,9 @@
 /* What 'Q' reports as the storage format minor once a catalog exists, so a
  * companion that only knows the v1.3 A/B workflow stays read-only. */
 #define ST_LIBP_FORMAT_MINOR_LIBRARY 4u
+/* st79: and the bit that says it answers L STREAM (0x0E) and L XSTATS
+ * (0x0F). A companion that does not see it keeps using 'U'. */
+#define ST11_CAP_FAST_UPLOAD  (1u << 13)
 
 #define ST_LIBP_OP_INFO          0x01u
 #define ST_LIBP_OP_LIST          0x02u
@@ -61,9 +69,25 @@
 #define ST_LIBP_OP_UPLOAD_STATUS 0x0Bu
 #define ST_LIBP_OP_VERIFY        0x0Cu
 #define ST_LIBP_OP_STATS         0x0Du
+#define ST_LIBP_OP_STREAM        0x0Eu  /* st79 */
+#define ST_LIBP_OP_XSTATS        0x0Fu  /* st79 */
 
 #define ST_LIBP_INFO_BYTES       64u
 #define ST_LIBP_STATS_BYTES      40u
+#define ST_LIBP_STREAM_REQ_BYTES   8u
+#define ST_LIBP_STREAM_REPLY_BYTES 16u
+#define ST_LIBP_XSTATS_WORDS     24u
+#define ST_LIBP_XSTATS_BYTES     (4u * ST_LIBP_XSTATS_WORDS)
+
+/* INFO's last four bytes (reserved and zero in st78). */
+#define ST_LIBP_INFO_OFF_STREAM_VERSION 60u /* u8: ST_FU_PROTO_VERSION, 0 = no stream */
+#define ST_LIBP_INFO_OFF_STREAM_WINDOW  61u /* u8: ST_FU_SLOTS */
+#define ST_LIBP_INFO_OFF_STREAM_CHUNK   62u /* u16: largest USB receive transfer */
+
+/* XSTATS "mode": how the sectors of this upload travelled. */
+#define ST_LIBP_XMODE_NONE   0u
+#define ST_LIBP_XMODE_SECTOR 1u   /* 'U', one at a time */
+#define ST_LIBP_XMODE_STREAM 2u   /* the fast upload stream */
 #define ST_LIBP_VERIFY_MAX_SECTORS 64u
 
 #define ST_LIBP_VERIFY_RUNNING   0u
@@ -82,6 +106,43 @@ typedef struct {
 	uint32_t verify_ms;      /* read-back, CRC and hash */
 	uint32_t max_sector_ms;  /* the slowest single sector, end to end */
 } st_lib_xfer_stats_t;
+
+/*
+ * st79: WHERE AN UPLOAD'S TIME WENT, measured by the device.
+ *
+ * Every field is this upload's, zeroed by BEGIN, and stays readable after
+ * COMMIT until the next BEGIN. The *_us fields are wall time on the thread
+ * that did the work, taken from the core's cycle counter: they include
+ * whatever preempted that thread, which is the point -- they add up to where
+ * the upload's time went, not to what each step would cost alone.
+ *
+ * L XSTATS returns them in this order, then two rates it derives. main.c
+ * fills them; this file only formats.
+ */
+typedef struct {
+	uint32_t mode;           /* ST_LIBP_XMODE_*                                   */
+	uint32_t sectors;        /* sectors verified through the stream               */
+	uint32_t bursts;         /* multi-block programs issued                       */
+	uint32_t resends;        /* times the device asked for a sector again         */
+	uint32_t dropped;        /* frames received and thrown away                   */
+	uint32_t rx_waits;       /* times the receiver had no free slot               */
+	uint32_t rx_calls;       /* receive passes that took bytes                    */
+	uint32_t rx_bytes;       /* bytes they took                                   */
+	uint32_t rx_us;          /* time inside them: copying and the arrival CRC     */
+	uint32_t write_us;       /* eMMC programming                                  */
+	uint32_t read_us;        /* eMMC read-back                                    */
+	uint32_t crc_us;         /* CRC-32 of what was read back                      */
+	uint32_t hash_us;        /* the four stem checksums                           */
+	uint32_t ack_us;         /* building and sending acknowledgements             */
+	uint32_t idle_us;        /* stream open, nothing received to write            */
+	uint32_t stream_ms;      /* STREAM answered -> its DONE or CLOSED, summed     */
+	uint32_t burst_max_us;   /* the slowest program + read-back + check           */
+	uint32_t commit_ms;      /* the COMMIT command, request to reply              */
+	uint32_t total_ms;       /* BEGIN answered -> COMMIT answered                 */
+	uint32_t rx_chunk;       /* the USB receive transfer size in force            */
+	uint32_t write_retries;  /* programs repeated before asking the host          */
+	uint32_t blocks;         /* the upload's size, 512-byte blocks                */
+} st_lib_fast_stats_t;
 
 typedef struct {
 	uint32_t song_id;        /* 0 = no verify in progress */
@@ -103,6 +164,15 @@ typedef struct {
 	uint32_t device_blocks;
 	const char *build_tag;
 	bool changed;             /* out: reload the selected song on exit */
+	/* ---- st79: the fast upload stream. All NULL/0 = this build has none,
+	 * and STREAM and XSTATS answer UNKNOWN_OP. ------------------------- */
+	st_fu_t *fu;
+	uint8_t *fu_buf;          /* ST_FU_BUF_BYTES, free for the whole stream */
+	st_lib_fast_stats_t *fstats;
+	uint32_t now_ms;
+	uint16_t rx_chunk_max;    /* largest USB receive transfer the link can use */
+	uint16_t rx_chunk;        /* out: the one STREAM settled on */
+	bool stream_opened;       /* out: a stream is open; the next bytes are frames */
 } st_lib_proto_t;
 
 /* CRC of a request as it travels (op, len, payload). */

@@ -183,6 +183,9 @@ target_sources(app PRIVATE
 	# both from the transfer and song-change paths.
 	src/st_lib.c
 	src/st_lib_proto.c
+	# st79: the fast upload stream (windowed, burst-written) that replaces
+	# the sector-at-a-time 'U' loop between L BEGIN and L COMMIT.
+	src/st_fastup.c
 	src/st_bulk_xfer.c
 	src/st_stem_mix.c
 	src/st_stem_stream.c

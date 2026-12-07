@@ -114,8 +114,11 @@ MUTATIONS = [
      "doing."),
 
     ("SM-12 the scrub runs at a stroke's peak", SCR,
-     "\t\twant = scrub ? ST_SCR_SUSTAIN_Q16 : x->stroke_q16;\n",
-     "\t\twant = scrub ? ST_SCR_PEAK_Q16 : x->stroke_q16;\n", [],
+     # st79: what a scrub asks for is the ceiling (st_scr_ceiling()), which
+     # is the sustained limit or less; `want` is now only what the HAND asked
+     # for. The mutation is the same one, on the line that decides it.
+     "\t\tmag = scrub ? ceil : want;\n",
+     "\t\tmag = scrub ? ST_SCR_PEAK_Q16 : want;\n\t\t(void)ceil;\n", [],
      "CONTINUOUS 2x: the speed the analysis says four stems cannot be read at. "
      "The peak is a transient out of memory; the scrub is not."),
 
@@ -289,8 +292,9 @@ MUTATIONS = [
      "The two directions are no longer the same gesture."),
 
     ("SM-40 the storage cap is ignored", SCR,
-     "\t\tmag = (want > cap) ? cap : want;\n",
-     "\t\tmag = (want > cap) ? want : want;\n", [],
+     # st79: the same clamp, now written after the scrub's ceiling.
+     "\t\tif (mag > cap) {\n\t\t\tmag = cap;\n\t\t}\n\t\ttarget = (dir > 0)",
+     "\t\ttarget = (dir > 0)", [],
      "A stroke runs off the edge of memory at full speed and stalls: st72's "
      "hard gap at a turn, at twice the speed."),
 

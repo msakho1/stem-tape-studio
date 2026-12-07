@@ -157,6 +157,16 @@
       "phases": "song change",
       "evidence": "six atomics, 24 bytes"
     },
+    "g_fu": {
+      "category": "stemtape",
+      "owner": "Fast upload stream (st79): the stream's state, its statistics, the parked-receiver flag and three timestamps",
+      "declared_in": "src/main.c",
+      "lifetime": "whole session; in use only between L STREAM and its DONE/CLOSED",
+      "writers": "the receive callback (system work queue) and the streamer, never at once: the streamer takes the scheduler lock around its st_fu_*() calls",
+      "readers": "the same two",
+      "phases": "transfer",
+      "evidence": "sizeof(st_fu_t) is fixed by ST_FU_SLOTS (6 slot CRCs); the receive window itself is the loop-pin pool and has NO allocation of its own -- see main.c xfer_fast_buf()"
+    },
     "g_led": {
       "category": "leds",
       "owner": "LED renderer",
@@ -217,6 +227,27 @@
       "readers": "I2S DMA",
       "phases": "playback",
       "evidence": "NOT MEASURED"
+    },
+    "st_cdc_": {
+      "category": "usb",
+      "owner": "Patched CDC ACM class (st79): the two inputs and two counters of firmware/stemtape_player/patches/zephyr-cdc-acm-rx-large-transfers.patch, and its buffer pool",
+      "lifetime": "whole session",
+      "phases": "transfer",
+      "evidence": "16 bytes of scalars plus the pool's bookkeeping"
+    },
+    "net_buf_data_st_cdc": {
+      "category": "usb",
+      "owner": "Patched CDC ACM class (st79): the ONE large OUT transfer buffer, ST_CDC_RX_XFER_MAX = 1024 bytes",
+      "lifetime": "whole session; armed only while a fast upload stream is mid-frame",
+      "phases": "transfer",
+      "evidence": "1 x 1024, fixed by the patch's UDC_BUF_POOL_DEFINE; one OUT transfer is in flight at a time"
+    },
+    "_net_buf_st_cdc": {
+      "category": "usb",
+      "owner": "Patched CDC ACM class (st79): the net_buf header for that one buffer",
+      "lifetime": "whole session",
+      "phases": "transfer",
+      "evidence": "one struct net_buf plus udc_buf_info"
     }
   }
 }

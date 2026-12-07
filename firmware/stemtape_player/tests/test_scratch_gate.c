@@ -1377,6 +1377,360 @@ static void case_transient_and_sustained(void)
 }
 
 /* ====================================================================== */
+/* THE SCRUB'S CEILING (st79): a sustained fast-forward or rewind is a     */
+/* steady tape, whatever storage can deliver                              */
+/* ====================================================================== */
+
+static uint32_t g_cseed;
+static uint32_t crnd(void)
+{
+	g_cseed = g_cseed * 1664525u + 1013904223u;
+	return g_cseed >> 8;
+}
+
+/* One scrubbed block with a chosen cap. Returns the speed it ended at. */
+static uint32_t ceil_blk(st_scr_xport_t *x, int dir, uint32_t cap)
+{
+	const uint32_t cmd = ST_SCR_CMD_ON | ST_SCR_CMD_SCRUB |
+			     ((dir > 0) ? ST_SCR_CMD_FWD : ST_SCR_CMD_BACK);
+
+	(void)st_scr_xport_block(x, cmd, ST_RS_ONE, cap);
+	return (uint32_t)((x->v_q16 < 0) ? -x->v_q16 : x->v_q16);
+}
+
+/* A scrub that has arrived at the sustained limit, with nothing in its way. */
+static void ceil_arrive(st_scr_xport_t *x, int dir)
+{
+	uint32_t i;
+
+	st_scr_xport_reset(x);
+	for (i = 0; i < 80u; i++) {
+		(void)ceil_blk(x, dir, ST_SCR_CAP_FREE);
+	}
+}
+
+/* THE PATTERN: storage objects, the tape climbs back for six blocks, and
+ * storage objects again. Leaves the ceiling lowered. */
+static void ceil_lower(st_scr_xport_t *x, int dir, uint32_t deep)
+{
+	uint32_t i;
+
+	(void)ceil_blk(x, dir, deep);
+	for (i = 0; i < 6u; i++) {
+		(void)ceil_blk(x, dir, ST_SCR_CAP_FREE);
+	}
+	(void)ceil_blk(x, dir, deep);
+}
+
+typedef struct {
+	uint32_t mean_q16, vmin, vmax, drops, big, stalled, ceil_end;
+} scrub_run_t;
+
+/* 8 s of scrub on the storage model, measured after `settle` blocks. */
+static void scrub_measure(uint32_t avail, unsigned dir, uint32_t settle, scrub_run_t *r)
+{
+	uint32_t i, prev = 0u;
+	int64_t x0;
+
+	machine(0, dir ? 60000u : 6000u);
+	ST.avail_us = avail;
+	cmd_blocks(dir ? CMD_BACK : CMD_FWD, 150u);
+	cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, settle);
+	O.scr_stalled = 0u;
+	memset(r, 0, sizeof(*r));
+	r->vmin = UINT32_MAX;
+	x0 = xq16();
+	for (i = 0; i < 1500u; i++) {
+		uint32_t v;
+
+		cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 1u);
+		v = (uint32_t)((SCR.v_q16 < 0) ? -SCR.v_q16 : SCR.v_q16);
+		if (v < r->vmin) {
+			r->vmin = v;
+		}
+		if (v > r->vmax) {
+			r->vmax = v;
+		}
+		if (SCR.ceil_dropped) {
+			r->drops++;
+		}
+		if (i != 0u && prev > v && prev - v > ST_RS_ONE / 10u) {
+			r->big++;
+		}
+		prev = v;
+	}
+	{
+		const int64_t d = dir ? x0 - xq16() : xq16() - x0;
+
+		r->mean_q16 = (uint32_t)(d / (1500 * BLK_FRAMES));
+	}
+	r->stalled = O.scr_stalled;
+	r->ceil_end = SCR.ceil_q16;
+}
+
+static void case_scrub_ceiling(void)
+{
+	st_scr_xport_t x;
+	unsigned dir;
+	uint32_t i, v;
+
+	CASE("the scrub's ceiling (st79): storage that keeps up is st73's scrub block for "
+	     "block; storage that cannot is a steady slower tape, not one thrown between "
+	     "the limit and the cap every batch; a stroke has no ceiling");
+
+	/* ---- THE RULE, on chosen caps ------------------------------------- */
+	for (dir = 0; dir < 2u; dir++) {
+		const int d = dir ? -1 : 1;
+		const char *const nm = dir ? "backward" : "forward";
+		const uint32_t deep = ST_SCR_SUSTAIN_Q16 * 3u / 4u;          /* 1.125x */
+
+		/* nothing in the way: the ceiling is the limit and stays there */
+		ceil_arrive(&x, d);
+		CHECK((uint32_t)(d > 0 ? x.v_q16 : -x.v_q16) == ST_SCR_SUSTAIN_Q16 &&
+		      x.ceil_q16 == ST_SCR_SUSTAIN_Q16 && x.ceil_dir == d,
+		      "%s: an unhindered scrub runs at the sustained limit under a ceiling of it", nm);
+
+		/* st73's own easing -- a cap a little under the tape -- moves nothing */
+		for (i = 0; i < 400u; i++) {
+			v = ceil_blk(&x, d, (i % 4u == 3u) ? ST_SCR_SUSTAIN_Q16 - ST_SCR_SUSTAIN_Q16 / 64u
+							  : ST_SCR_CAP_FREE);
+			CHECK(!x.ceil_dropped && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+			      "%s: a 1.5%% easing every fourth block lowered the ceiling (block %u)", nm,
+			      (unsigned)i);
+			if (x.ceil_q16 != ST_SCR_SUSTAIN_Q16) {
+				break;
+			}
+		}
+		CHECK(v >= ST_SCR_SUSTAIN_Q16 - ST_SCR_SUSTAIN_Q16 / 64u,
+		      "%s: and the tape is still at the limit (%u)", nm, (unsigned)v);
+
+		/* ONCE is not a pattern: one deep cap, then nothing */
+		ceil_arrive(&x, d);
+		v = ceil_blk(&x, d, deep);
+		CHECK(v == deep && !x.ceil_dropped && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: one deep cap: the tape obeys it (%u) and the ceiling does not move", nm,
+		      (unsigned)v);
+		for (i = 0; i < ST_SCR_CEIL_WIN + 40u; i++) {
+			v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+		}
+		CHECK(v == ST_SCR_SUSTAIN_Q16 && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: and climbs back to the limit, as st73 did (%u)", nm, (unsigned)v);
+		/* ...and a second one after the window has passed is again the first */
+		v = ceil_blk(&x, d, deep);
+		CHECK(!x.ceil_dropped && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: a second deep cap %u blocks later is not a pattern either", nm,
+		      (unsigned)(ST_SCR_CEIL_WIN + 40u));
+
+		/* TWICE inside the window is: the ceiling comes down, and holds */
+		ceil_arrive(&x, d);
+		(void)ceil_blk(&x, d, deep);
+		for (i = 0; i < 5u; i++) {
+			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+		}
+		v = ceil_blk(&x, d, deep / 2u);
+		CHECK(x.ceil_dropped && x.ceil_q16 < ST_SCR_SUSTAIN_Q16 && x.ceil_q16 >= deep,
+		      "%s: a second deep cap six blocks later lowers the ceiling, to no less "
+		      "than where storage FIRST objected (%u, first %u)", nm, (unsigned)x.ceil_q16,
+		      (unsigned)deep);
+		CHECK(v == deep / 2u, "%s: and that block still obeys its own cap (%u)", nm, (unsigned)v);
+		{
+			const uint32_t held = x.ceil_q16;
+			uint32_t above = 0u;
+
+			for (i = 0; i < ST_SCR_CEIL_HOLD_MIN - 1u; i++) {
+				v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+				if (v > held || x.ceil_q16 != held) {
+					above++;
+				}
+			}
+			CHECK(above == 0u && v == held,
+			      "%s: with storage wide open the tape is HELD at the lowered ceiling "
+			      "for %u blocks -- it does not climb back to the edge", nm,
+			      (unsigned)(ST_SCR_CEIL_HOLD_MIN - 1u));
+			/* and then rises, on evidence, gently, to the limit and no further */
+			for (i = 0; i < 400u; i++) {
+				const uint32_t before = x.ceil_q16;
+
+				v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+				CHECK(x.ceil_q16 >= before && x.ceil_q16 - before <= ST_SCR_CEIL_RISE_Q16 &&
+				      x.ceil_q16 <= ST_SCR_SUSTAIN_Q16,
+				      "%s: the ceiling rose by %u in one block", nm,
+				      (unsigned)(x.ceil_q16 - before));
+			}
+			CHECK(x.ceil_q16 == ST_SCR_SUSTAIN_Q16 && v == ST_SCR_SUSTAIN_Q16,
+			      "%s: storage that has come back gets the limit back (%u)", nm,
+			      (unsigned)x.ceil_q16);
+		}
+
+		/* two deep caps IN A ROW are not the pattern either: the tape is
+		 * already at the cap, and a tape held at a cap is not being shaken */
+		ceil_arrive(&x, d);
+		(void)ceil_blk(&x, d, deep);
+		(void)ceil_blk(&x, d, deep);
+		(void)ceil_blk(&x, d, deep);
+		CHECK(x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: a cap held for three blocks is followed, not learned (%u)", nm,
+		      (unsigned)x.ceil_q16);
+
+		/* NO RISE WITHOUT HEADROOM: caps only just above the ceiling */
+		ceil_arrive(&x, d);
+		ceil_lower(&x, d, deep);
+		CHECK(x.ceil_q16 < ST_SCR_SUSTAIN_Q16, "%s: lowered (%u)", nm, (unsigned)x.ceil_q16);
+		{
+			const uint32_t held = x.ceil_q16;
+
+			for (i = 0; i < 600u; i++) {
+				(void)ceil_blk(&x, d, held + held / 16u);    /* 6% over: under the 1/8 */
+			}
+			CHECK(x.ceil_q16 == held,
+			      "%s: 600 blocks of caps 6%% above the ceiling did not raise it "
+			      "(%u -> %u)", nm, (unsigned)held, (unsigned)x.ceil_q16);
+			/* AND THE EVIDENCE IS THE WORST OF A WINDOW, not this block.
+			 * Storage refills in batches: one block in six is the tight
+			 * one and the five between are wide open. Five free blocks
+			 * are not headroom. */
+			for (i = 0; i < 600u; i++) {
+				(void)ceil_blk(&x, d, (i % 6u == 5u) ? held + held / 16u
+								    : ST_SCR_CAP_FREE);
+			}
+			CHECK(x.ceil_q16 == held,
+			      "%s: one block in six capped 6%% above, the rest free: not raised "
+			      "(%u -> %u)", nm, (unsigned)held, (unsigned)x.ceil_q16);
+		}
+
+		/* A LOWERED CEILING HAS NO TOLERANCE: a small cap under it is where it goes */
+		{
+			const uint32_t held = x.ceil_q16, small = held - held / 64u;
+
+			v = ceil_blk(&x, d, small);
+			CHECK(x.ceil_q16 == small && v == small,
+			      "%s: lowered, a cap 1.5%% under it becomes the ceiling (%u)", nm,
+			      (unsigned)x.ceil_q16);
+			v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+			CHECK(v == small, "%s: and the tape stays there, it does not bounce (%u)", nm,
+			      (unsigned)v);
+		}
+
+		/* EACH FURTHER DROP WAITS LONGER */
+		ceil_arrive(&x, d);
+		ceil_lower(&x, d, deep);
+		CHECK(x.hold_len == ST_SCR_CEIL_HOLD_MIN, "%s: the first drop holds %u blocks", nm,
+		      (unsigned)x.hold_len);
+		(void)ceil_blk(&x, d, x.ceil_q16 / 2u);
+		CHECK(x.ceil_dropped && x.hold_len == 2u * ST_SCR_CEIL_HOLD_MIN,
+		      "%s: the second twice as long (%u)", nm, (unsigned)x.hold_len);
+		for (i = 0; i < 12u; i++) {
+			(void)ceil_blk(&x, d, x.ceil_q16 / 2u);
+		}
+		CHECK(x.hold_len == ST_SCR_CEIL_HOLD_MAX && x.ceil_q16 >= ST_SCR_CEIL_FLOOR_Q16,
+		      "%s: and no longer than %u; the ceiling never goes under the floor (%u)", nm,
+		      ST_SCR_CEIL_HOLD_MAX, (unsigned)x.ceil_q16);
+
+		/* THE GOVERNOR STILL HAS THE LAST WORD, every block, whatever the ceiling */
+		ceil_arrive(&x, d);
+		g_cseed = 0x51ABu + dir;
+		for (i = 0; i < 20000u; i++) {
+			const uint32_t cap = (crnd() % 6u == 0u) ? (crnd() % (2u * ST_RS_ONE))
+								  : ST_SCR_CAP_FREE;
+			const uint32_t c = (cap < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16 : cap;
+			const uint32_t before = (uint32_t)(d > 0 ? x.v_q16 : -x.v_q16);
+
+			v = ceil_blk(&x, d, cap);
+			/* never faster than the cap unless it was already faster and is
+			 * on its way down by the fast slew */
+			if (v > c && !(before > c && before - v == ST_SCR_SLEW_Q16)) {
+				CHECK(false, "%s: block %u ran at %u under a cap of %u", nm,
+				      (unsigned)i, (unsigned)v, (unsigned)c);
+				break;
+			}
+			if (x.ceil_q16 > ST_SCR_SUSTAIN_Q16 || x.ceil_q16 < ST_SCR_CEIL_FLOOR_Q16 ||
+			    v > ST_SCR_SUSTAIN_Q16) {
+				CHECK(false, "%s: block %u: ceiling %u, speed %u", nm, (unsigned)i,
+				      (unsigned)x.ceil_q16, (unsigned)v);
+				break;
+			}
+		}
+
+		/* LEAVING THE SCRUB FORGETS IT */
+		ceil_arrive(&x, d);
+		ceil_lower(&x, d, deep);
+		CHECK(x.ceil_q16 < ST_SCR_SUSTAIN_Q16, "%s: lowered", nm);
+		(void)st_scr_xport_block(&x, ST_SCR_CMD_ON, ST_RS_ONE, ST_SCR_CAP_FREE);   /* rest */
+		CHECK(x.ceil_dir == 0, "%s: at rest there is no ceiling", nm);
+		(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+		CHECK(x.ceil_q16 == ST_SCR_SUSTAIN_Q16 && x.hold_len == 0u,
+		      "%s: the next scrub starts by asking for the limit again", nm);
+		ceil_lower(&x, d, deep);
+		(void)ceil_blk(&x, -d, ST_SCR_CAP_FREE);
+		CHECK(x.ceil_q16 == ST_SCR_SUSTAIN_Q16 && x.ceil_dir == -d,
+		      "%s: and so does a scrub the other way", nm);
+	}
+
+	/* ---- A STROKE HAS NO CEILING ---------------------------------------- */
+	st_scr_xport_reset(&x);
+	for (i = 0; i < 400u; i++) {
+		const uint32_t cmd = ST_SCR_CMD_ON | ((i / 40u) % 2u ? ST_SCR_CMD_FWD : ST_SCR_CMD_BACK) |
+				     (((i / 40u) & ST_SCR_CMD_SEQ_MASK >> ST_SCR_CMD_SEQ_SHIFT)
+				      << ST_SCR_CMD_SEQ_SHIFT);
+
+		(void)st_scr_xport_block(&x, cmd, ST_RS_ONE, (i % 3u) ? ST_RS_ONE / 2u : ST_SCR_CAP_FREE);
+		if (x.ceil_dir != 0 || x.ceil_dropped) {
+			break;
+		}
+	}
+	CHECK(i == 400u, "ten governed strokes: a stroke acquired a ceiling at block %u", (unsigned)i);
+
+	/* ---- ON THE STORAGE MODEL --------------------------------------------- */
+	for (dir = 0; dir < 2u; dir++) {
+		const char *const nm = dir ? "backward" : "forward ";
+		scrub_run_t h, s;
+
+		/* storage that keeps up: st73's scrub, block for block -- the
+		 * ceiling never moves, so min(ceiling, cap) is min(limit, cap) */
+		scrub_measure(4300u, dir, 100u, &h);
+		CHECK(h.drops == 0u && h.ceil_end == ST_SCR_SUSTAIN_Q16,
+		      "%s on healthy storage: the ceiling was lowered %u times", nm, (unsigned)h.drops);
+		CHECK(h.vmax == ST_SCR_SUSTAIN_Q16 && h.vmin >= ST_SCR_SUSTAIN_Q16 * 97u / 100u &&
+		      h.mean_q16 >= ST_SCR_SUSTAIN_Q16 * 99u / 100u && h.stalled == 0u,
+		      "%s on healthy storage: %u..%u, mean %u", nm, (unsigned)h.vmin,
+		      (unsigned)h.vmax, (unsigned)h.mean_q16);
+
+		/* storage that cannot: it was 0.41x..1.5x every six blocks */
+		scrub_measure(3500u, dir, 300u, &s);
+		printf("    8 s %s scrub, streamer 3500 us: %u.%03ux .. %u.%03ux, mean %u.%03ux, "
+		       "ceiling lowered %u times, %u steps down of over 10%%, %u stalled\n", nm,
+		       (unsigned)(s.vmin >> 16), (unsigned)(((s.vmin & 0xFFFFu) * 1000u) >> 16),
+		       (unsigned)(s.vmax >> 16), (unsigned)(((s.vmax & 0xFFFFu) * 1000u) >> 16),
+		       (unsigned)(s.mean_q16 >> 16), (unsigned)(((s.mean_q16 & 0xFFFFu) * 1000u) >> 16),
+		       (unsigned)s.drops, (unsigned)s.big, (unsigned)s.stalled);
+		CHECK(s.stalled == 0u, "%s on slow storage: %u blocks stalled", nm, (unsigned)s.stalled);
+		CHECK(s.vmin >= ST_RS_ONE * 9u / 10u,
+		      "%s on slow storage: the tape fell to %u -- st78 fell to 0.41x every batch", nm,
+		      (unsigned)s.vmin);
+		CHECK(s.vmax - s.vmin <= ST_RS_ONE / 4u,
+		      "%s on slow storage: the speed ranged over %u (%u..%u); st78 ranged over "
+		      "more than the song's own speed", nm, (unsigned)(s.vmax - s.vmin),
+		      (unsigned)s.vmin, (unsigned)s.vmax);
+		CHECK(s.big <= 6u && s.drops <= 6u,
+		      "%s on slow storage: %u steps down of over 10%% and %u ceiling drops in 8 s "
+		      "-- st78 made 250 such steps", nm, (unsigned)s.big, (unsigned)s.drops);
+		CHECK(s.mean_q16 > ST_RS_ONE && s.mean_q16 < ST_SCR_SUSTAIN_Q16,
+		      "%s on slow storage: mean %u, between the song's speed and the limit", nm,
+		      (unsigned)s.mean_q16);
+		CHECK(s.ceil_end < ST_SCR_SUSTAIN_Q16, "%s on slow storage: the ceiling is lowered", nm);
+
+		/* and when storage comes back mid-scrub, so does the limit */
+		ST.avail_us = 4300u;
+		cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 1200u);
+		CHECK(SCR.ceil_q16 == ST_SCR_SUSTAIN_Q16 &&
+		      (uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) >= ST_SCR_SUSTAIN_Q16 * 97u / 100u,
+		      "%s: storage healthy again for 6.4 s and the scrub is at %d under a ceiling "
+		      "of %u", nm, (int)SCR.v_q16, (unsigned)SCR.ceil_q16);
+		check_invariants("the scrub's ceiling");
+	}
+}
+
+/* ====================================================================== */
 /* B. ONE AUTHORITATIVE POSITION                                           */
 /* ====================================================================== */
 
@@ -3167,6 +3521,7 @@ int main(void)
 	case_musical();
 	case_scrub_transition();
 	case_transient_and_sustained();
+	case_scrub_ceiling();
 	case_retrace();
 	case_a_thousand_turns();
 	case_storage();

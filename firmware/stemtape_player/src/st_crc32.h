@@ -1,8 +1,9 @@
 /*
  * st_crc32.h — CRC-32 (IEEE 802.3, reflected 0xEDB88320), matching the
  * polynomial the classic SP-1 Tape Looper firmware already uses for its own
- * index-repair checks. PURE, bitwise (no table): transfer mode already
- * pauses audio, so this never runs under a real-time deadline.
+ * index-repair checks. PURE. Table-driven since st79 (four bytes at a time,
+ * 4 KiB of const tables): see st_crc32.c for what the bitwise loop cost an
+ * upload. Results are identical for every input.
  */
 
 #ifndef STEMTAPE_PLAYER_CRC32_H_

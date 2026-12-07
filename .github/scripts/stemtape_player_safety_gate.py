@@ -126,6 +126,18 @@ ALLOWED_WRITE_FUNCS = {
     # metadata at all. Same shape as the two above -- the fail-closed layout
     # gate, the deciding call, and `return -1;` on every refusal.
     "lib_meta_write": ("g_v11_layout_ready", "st_lib_meta_write_allowed"),
+    # st79: the fast upload stream's ONE burst writer (st_fastup.h; main.c's
+    # own comment above xfer_fast_burst()). A burst is up to three sectors of
+    # the open library upload in one multi-block program, at an address the
+    # device computes from the upload itself (start + 16 * seq -- the host
+    # sends none). Same shape as the three above: the fail-closed layout
+    # gate, the deciding call -- st_lib_upload_allows(), the SAME call the
+    # library branch of xfer_bulk_write_sector() is bounded by, here for the
+    # whole burst -- and `return -1;` before the write on every refusal.
+    # tests/test_fast_upload.c holds it against a model companion that sends
+    # sectors past the extent, and the wiring check's section O pins the
+    # order in main.c.
+    "xfer_fast_burst": ("g_v11_layout_ready", "st_lib_upload_allows"),
 }
 
 # ---- function-name extraction ---------------------------------------------
