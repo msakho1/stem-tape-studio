@@ -71,8 +71,6 @@ export function SiteHeader({
       <div className="flex items-start justify-between gap-4 px-4 pt-3 md:px-8">
         <p className="font-mono text-[9px] uppercase tracking-[0.24em] text-[var(--ink-faint)] md:text-[10px]">
           not affiliated with teenage engineering
-          <span aria-hidden="true"> · </span>
-          <Link to="/contact" className="st-link">report a bug / contact</Link>
         </p>
         <div className="flex shrink-0 items-center gap-4">
           <SiteNav active={active} className="hidden items-center gap-6 lg:flex" />

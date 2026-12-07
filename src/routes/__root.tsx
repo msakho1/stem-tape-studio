@@ -121,6 +121,11 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
+      <footer className="border-t border-[var(--bench-line)] bg-[var(--bench)] px-4 py-5 md:px-8">
+        <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-[var(--ink-faint)]">
+          <Link to="/contact" className="st-link">report a bug / contact</Link>
+        </p>
+      </footer>
     </QueryClientProvider>
   );
 }
