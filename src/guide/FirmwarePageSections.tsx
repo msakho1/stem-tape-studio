@@ -43,7 +43,7 @@ export function FirmwareDownload() {
   const rows: [string, string][] = [
     ["Firmware version", rel?.version ?? "—"],
     ["Release date", rel?.releaseDate ?? "—"],
-    ["File size", rel ? formatBytes(rel.sizeBytes) : "—"],
+    ["File size", rel ? formatBytes(rel.archive.sizeBytes) : "—"],
     ["Compatible device", "SP-1"],
   ];
   return (
@@ -59,12 +59,12 @@ export function FirmwareDownload() {
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-3">
         {rel ? (
-          <a className="st-btn st-btn--primary" href={rel.url} download={rel.fileName} data-testid="fw-download">
-            Download Free Firmware (.BIN)
+          <a className="st-btn st-btn--primary" href={rel.archive.url} download={rel.archive.fileName} data-testid="fw-download">
+            Download Free Firmware (.ZIP)
           </a>
         ) : (
           <button type="button" className="st-btn st-btn--primary" disabled data-testid="fw-download" aria-describedby="fw-status">
-            Download Free Firmware (.BIN)
+            Download Free Firmware (.ZIP)
           </button>
         )}
         {!rel && (
@@ -140,10 +140,10 @@ function ThirdPartyLicenses() {
 
 /* ---------------- 5: install ---------------- */
 const STEPS = [
-  "Download the STEM TAPE firmware using the button above.",
+  "Download STEM_TAPE_ST81.zip using the button above, then extract the ZIP to get STEM_TAPE_ST81.bin and LICENSES.txt.",
   "On your computer, open https://solderless.engineering using Chrome or Edge.",
   "Follow the instructions on solderless.engineering to connect your SP-1.",
-  "Open the Firmware Utility and follow the instructions to flash the downloaded STEM TAPE firmware.",
+  "Open the Firmware Utility and follow the instructions to flash the extracted STEM_TAPE_ST81.bin file, not the ZIP.",
   "Once installation is complete, use the STEM TAPE companion application to prepare and upload your music.",
 ];
 

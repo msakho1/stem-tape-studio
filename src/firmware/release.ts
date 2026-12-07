@@ -10,6 +10,7 @@ import { formatSize } from "@/device/formatSize";
  * are never offered for download.
  */
 import st81Asset from "@/assets/STEM_TAPE_ST81.bin.asset.json";
+import st81ZipAsset from "@/assets/STEM_TAPE_ST81.zip.asset.json";
 
 export type FirmwareStatus = "approved" | "validation";
 
@@ -24,6 +25,8 @@ export interface FirmwareRelease {
   url: string | null;
   sizeBytes: number | null;
   sha256: string | null;
+  /** Download package; binary metadata above remains the approved firmware's identity. */
+  archive: { fileName: string; url: string; sizeBytes: number; sha256: string };
   device: "SP-1";
   notes: string[];
 }
@@ -38,6 +41,12 @@ export const FIRMWARE_RELEASES: readonly FirmwareRelease[] = [
     url: st81Asset.url,
     sizeBytes: 162092,
     sha256: "cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f",
+    archive: {
+      fileName: "STEM_TAPE_ST81.zip",
+      url: st81ZipAsset.url,
+      sizeBytes: st81ZipAsset.size,
+      sha256: "d19b55da95f4bdbf11620ba2757e3acfd27f8a2838dbcca233d57b1fd3a05a11",
+    },
     device: "SP-1",
     notes: [
       "Initial public release of STEM TAPE.",
@@ -78,7 +87,11 @@ export function isDownloadable(r: FirmwareRelease | null | undefined): r is Firm
     SHA256_RE.test(r.sha256) &&
     typeof r.releaseDate === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(r.releaseDate) &&
-    r.fileName.toLowerCase().endsWith(".bin")
+    r.fileName.toLowerCase().endsWith(".bin") &&
+    r.archive.fileName.toLowerCase().endsWith(".zip") &&
+    r.archive.url.length > 0 &&
+    r.archive.sizeBytes > 0 &&
+    SHA256_RE.test(r.archive.sha256)
   );
 }
 

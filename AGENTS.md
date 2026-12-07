@@ -11,6 +11,7 @@
 
 - Hardware (SP-1 firmware) guide lessons live in src/guide/lessons.hardware.ts, separate from Web lessons; source of truth is the hardware control reference, each lesson cites its section. Why: hardware gestures differ from Web.
 - Firmware downloads come only from src/firmware/release.ts via currentRelease(); a build is offered only when approved with url, size, SHA-256 and date. Why: never publish an unapproved binary.
+- Firmware download archives retain separate package size/hash metadata and bundle the unchanged approved BIN with the shared third-party notice. Why: verify the downloadable package without losing the binary's identity.
 - Guide lesson lists render through src/components/LessonDrawer.tsx with open state from src/guide/lessonCollapse.ts; no surface keeps its own disclosure markup. Why: one collapse affordance everywhere, and an anchor can open a single lesson.
 - st78 song library (`L` verb) lives in src/sp1/library/ (pure frame codecs, client, flows, mock device); the UI is src/device/SongLibraryPanel.tsx. `L` is sent only when Q flag bit 12 is set, and the v1.3 single-song path and evaluate() stay untouched. Why: older firmware misreads `L`, and the device owns IDs, addresses and order.
 - Fast library upload uses src/sp1/library/stream.ts only when Q bit 13 and L INFO stream version 1 agree; cumulative ACKs govern a pooled 4-window cache, and one command lock spans STREAM through DONE/CLOSED and status recovery. Why: command bytes corrupt stream grammar, and U must remain a safe backward-compatible fallback.
