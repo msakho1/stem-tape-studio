@@ -779,6 +779,7 @@ static void audio_block(void)
 	int xdir = 1;
 	uint32_t scr_edge = 0u;
 	uint32_t scr_runway = UINT32_MAX;
+	bool scr_song_edge = false;                  /* st80 */
 	/* main.c: the governor watches the edge with no hand on the tape too,
 	 * forward, so a stroke begins knowing how long the fetch has run. */
 #ifdef TG_SCR_GOV_COLD   /* mutation: asked only while a hand commands a direction */
@@ -798,9 +799,15 @@ static void audio_block(void)
 					     st_xport_loop_end(g_on, &S[TRANSPORT], g_lo, g_hi),
 					     &scr_edge);
 		scr_cap_gov = st_xport_gov_cap(&GOV, scr_runway, scr_edge, gov_dir, REFILL);
+		scr_song_edge = st_xport_edge_is_song(scr_runway, scr_edge, SONG_SECTORS);
 	} else {
 		st_xport_gov_reset(&GOV);
 	}
+#ifndef TG_SCR_EDGE_UNTOLD   /* mutation: the shuttle is not told about the song's ends */
+	st_scr_xport_edge(&SCR, scr_song_edge);   /* main.c: before st_scr_xport_block() */
+#else
+	(void)scr_song_edge;
+#endif
 #ifdef TG_SCR_NO_GOVERNOR
 	const uint32_t scr_cap = ST_SCR_CAP_FREE;
 	(void)scr_cap_gov;

@@ -510,8 +510,8 @@ MUTATIONS = [
      "speed, a sixteenth at a time."),
 
     ("SC-20 leaving the shuttle does not end the hold", "SC", SCRATCH,
-     "\tif (!scrub) {\n\t\tst_scr_ceiling_end(x);\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n",
-     "\tif (!scrub) {\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n", [],
+     "\t\tx->song_edge = false;\n\t\tst_scr_ceiling_end(x);\n\t\treturn ST_SCR_SUSTAIN_Q16;\n",
+     "\t\tx->song_edge = false;\n\t\treturn ST_SCR_SUSTAIN_Q16;\n", [],
      "The rocker let go and held again is the same hold: nothing is learned "
      "from the first, and its count of short windows runs into the second."),
 
@@ -527,6 +527,19 @@ MUTATIONS = [
      "\t\t    false) {\n", [],
      "A tape storage will not let reach 1.5x is never measured at all, "
      "because it never arrives: st78, exactly."),
+
+    ("SC-23 the end of the song is taken for storage falling short", "SC", SCRATCH,
+     "\tif (x->song_edge) {\n",
+     "\tif (x->song_edge && x->ceil_q16 == 0u) {\n", [],
+     "A shuttle run into the last frame is eased to a crawl by the governor, "
+     "and that crawl is learned: the next shuttle, anywhere in the song, "
+     "starts at half speed."),
+
+    ("SC-24 the audio block does not say when the edge is the song's", "SC", SCRATCH,
+     "", "", ["-DTG_SCR_EDGE_UNTOLD"],
+     "TRANSCRIPTION (tests/test_transport_gate.c's audio block, which is "
+     "main.c's): the same, from the caller's side. The wiring check holds "
+     "main.c to the call."),
 ]
 
 
@@ -560,7 +573,7 @@ def build_and_run_in_copy(root, group, path, old, new, cflags):
         for sub in ("src", "tests"):
             shutil.copytree(os.path.join(root, "firmware/stemtape_player", sub),
                             os.path.join(work, "firmware/stemtape_player", sub))
-        if path is not None:
+        if path is not None and old != "":
             full = os.path.join(work, path)
             text = open(full, encoding="utf-8").read()
             n = text.count(old)

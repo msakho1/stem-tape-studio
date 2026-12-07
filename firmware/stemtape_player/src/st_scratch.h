@@ -533,6 +533,11 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  *           tape -- and never, for that reason, below the drag a shuttle
  *           climbs out of (ST_SCR_DRAG_Q16).
  *
+ *   THE SONG'S OWN ENDS are not storage. The governor eases a shuttle into
+ *           the first and last frame exactly as it eases it into the end
+ *           of memory; the caller says which it is (st_scr_xport_edge()),
+ *           and blocks spent there are not measured at all.
+ *
  * After any of those the tape is given time to arrive at its new ceiling
  * before it is measured again, so the step itself is never counted.
  *
@@ -608,6 +613,8 @@ typedef struct {
 	bool     lowered;     /* this hold has had its ceiling lowered */
 	bool     ceil_dropped; /* this block: the ceiling came down */
 	bool     win_short;   /* this block: a window closed, and it was short */
+	bool     song_edge;   /* this block: the edge in front is the song's own
+			       * (st_scr_xport_edge()); cleared when read */
 } st_scr_xport_t;
 
 static inline void st_scr_xport_reset(st_scr_xport_t *x)
@@ -696,6 +703,7 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 	x->ceil_dropped = false;
 	x->win_short    = false;
 	if (!scrub) {
+		x->song_edge = false;
 		st_scr_ceiling_end(x);
 		return ST_SCR_SUSTAIN_Q16;
 	}
@@ -727,6 +735,19 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		vmag = (v_q16 < 0) ? (uint32_t)(-v_q16) : 0u;
 	}
 
+	if (x->song_edge) {
+		/* THE END OF THE SONG IS NOT A SHORTAGE. The governor is easing
+		 * the tape into the first or last frame; whatever this window
+		 * had seen is put down, and nothing is concluded from it. */
+		x->song_edge  = false;
+		x->win_n      = 0u;
+		x->win_hits   = 0u;
+		x->win_sum    = 0u;
+		x->win_min    = UINT32_MAX;
+		x->prev_short = false;
+		x->v_last     = vmag;
+		return x->ceil_q16;
+	}
 	if (!x->arrived) {
 		/* GETTING THERE IS NOT MEASURED: the climb from the drag, or
 		 * the fall to a ceiling just lowered. It has got there on the
@@ -824,6 +845,15 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		x->win_min  = UINT32_MAX;
 	}
 	return x->ceil_q16;
+}
+
+/* BEFORE st_scr_xport_block(), every block: is the edge the governor's cap
+ * was taken from the song's own first or last frame (st_transport.h,
+ * st_xport_edge_is_song())? A caller with nothing to say need not call it:
+ * the answer is consumed by the block it was given for. */
+static inline void st_scr_xport_edge(st_scr_xport_t *x, bool song_edge)
+{
+	x->song_edge = song_edge;
 }
 
 /* THE TRANSPORT HAS STOPPED EXISTING UNDER THE HAND (main.c's

@@ -2009,6 +2009,76 @@ static void case_scrub_ceiling(void)
 		}
 	}
 
+	/* ---- THE ENDS OF THE SONG ARE NOT A SHORTAGE ----------------------------
+	 *
+	 * Storage that keeps up, and a shuttle run into the last frame, then
+	 * into the first. The governor eases the tape into both -- deeply, for
+	 * a second or so -- and none of it is storage refusing anything. If it
+	 * were learned, the next shuttle anywhere in the song would start at
+	 * whatever the tape was doing as it ran out of song.
+	 */
+	for (dir = 0; dir < 2u; dir++) {
+		const char *const nm = dir ? "backward into the first frame" : "forward into the last frame";
+		uint32_t drops = 0u, shorts = 0u, slowest = UINT32_MAX;
+
+		machine(0, dir ? 4000u : 400u);
+		if (!dir) {
+			uint32_t k;
+
+			for (k = 0; k < NS; k++) {
+				(void)st_stream_seek(&S[k], SONG_FRAMES - 150000u);
+			}
+			rs_drop();
+			step(60u);
+		}
+		ST.avail_us = 4300u;
+		cmd_blocks(dir ? CMD_BACK : CMD_FWD, 150u);
+		for (i = 0; i < 1500u; i++) {
+			cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 1u);
+			drops += SCR.ceil_dropped ? 1u : 0u;
+			shorts += SCR.win_short ? 1u : 0u;
+			if (i > 100u && vabs(&SCR) < slowest) {
+				slowest = vabs(&SCR);
+			}
+		}
+		CHECK(dir ? (master() <= 2u) : (master() == SONG_FRAMES - 1u),
+		      "%s: the tape is at %u -- this case is not reaching the end of the song",
+		      nm, (unsigned)master());
+		/* (going backward the governor eases the velocity itself to a
+		 * crawl; going forward the last sector is all runway and it is
+		 * the transport's bound that holds the head on the last frame) */
+		CHECK(!dir || slowest < ST_RS_ONE / 4u,
+		      "%s: the tape was eased into it (slowest %u)", nm, (unsigned)slowest);
+		CHECK(drops == 0u && shorts == 0u && SCR.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: THE END OF THE SONG WAS TAKEN FOR STORAGE FALLING SHORT: ceiling "
+		      "lowered %u times to %u, %u short windows", nm, (unsigned)drops,
+		      (unsigned)SCR.ceil_q16, (unsigned)shorts);
+		cmd_blocks(CMD_REST, 10u);
+		CHECK(SCR.learned_q16 == 0u, "%s: and nothing was learned from it (%u)", nm,
+		      (unsigned)SCR.learned_q16);
+		check_invariants("the shuttle at the ends of the song");
+	}
+	/* ...and the rule itself: told the edge is the song's, the deepest caps
+	 * there are leave no mark */
+	ceil_arrive(&x, 1);
+	for (i = 0; i < 400u; i++) {
+		(void)ceil_blk(&x, 1, ST_SCR_CAP_FREE);
+	}
+	for (i = 0; i < 600u; i++) {
+		st_scr_xport_edge(&x, true);
+		(void)ceil_blk(&x, 1, (i % 7u == 6u) ? ST_SCR_CRAWL_Q16 : ST_SCR_CAP_FREE);
+		if (x.ceil_dropped || x.win_short) {
+			break;
+		}
+	}
+	CHECK(i == 600u && x.shorts == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+	      "caps at the song's own edge were measured (block %u)", (unsigned)i);
+	for (i = 0; i < 600u && !x.lowered; i++) {
+		(void)ceil_blk(&x, 1, (i % 7u == 6u) ? ST_SCR_CRAWL_Q16 : ST_SCR_CAP_FREE);
+	}
+	CHECK(x.lowered && i < 200u, "the same caps, not at the song's edge, are storage "
+	      "falling short: the say-so lasts one block and no longer (block %u)", (unsigned)i);
+
 	/* ---- AND WITH STORAGE THAT STUMBLES -------------------------------------
 	 *
 	 * The same hold, the streamer's time a block now varying by 300 us

@@ -2405,6 +2405,8 @@ def main() -> int:
     _patch = open(_patch_path).read() if os.path.exists(_patch_path) else ""
     _fu_test = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
                                                   "test_fast_upload.c")).read())
+    _xg_test = strip_c_comments(open(os.path.join(_src_dir, "..", "tests",
+                                                  "test_transport_gate.c")).read())
     ob = [fastb.find(x) for x in (
         "n = st_fu_take(&g_fu, &seq, &data);",
         "st_lib_upload_allows(&g_lib_up, dest,",
@@ -2549,6 +2551,18 @@ def main() -> int:
             "st_scr_xport_rest(&s_scr);" in code_only(substrings_in_function(
                 lines, func_of_line, "stem_scratch_abort")) and
             not re.search(r"\bst_scr_xport_reset\(", full_src),
+        "THE SHUTTLE IS TOLD WHEN THE EDGE IS THE SONG'S OWN (st80): the audio block "
+        "asks st_xport_edge_is_song() of the same runway and edge the governor's cap "
+        "was taken from, and says so to st_scr_xport_edge() on every block, before "
+        "the velocity is taken -- as tests/test_transport_gate.c's audio block does":
+            re.search(r"scr_song_edge\s*=\s*st_xport_edge_is_song\(scr_runway,\s*scr_edge,\s*"
+                      r"ST_STEM_GEOM\.sector_count\);", sab) and
+            len(re.findall(r"\bst_scr_xport_edge\(", full_src)) == 1 and
+            0 <= sab.find("st_xport_gov_cap(") < sab.find("st_xport_edge_is_song(")
+              < sab.find("st_scr_xport_edge(&s_scr, scr_song_edge);")
+              < sab.find("st_scr_xport_block(") and
+            "scr_song_edge = st_xport_edge_is_song(scr_runway, scr_edge, SONG_SECTORS);" in _xg_test and
+            "st_scr_xport_edge(&SCR, scr_song_edge);" in _xg_test,
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
         "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
         "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "

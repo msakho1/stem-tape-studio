@@ -4205,6 +4205,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	const uint32_t scr_cmd = (uint32_t)atomic_get(&g_stem_scr_cmd);
 	uint32_t scr_cap = ST_SCR_CAP_FREE;
 	uint32_t scr_runway = UINT32_MAX;
+	/* st80: the edge in front of the heads is the song's own first or last
+	 * frame, not the end of what is in memory */
+	bool scr_song_edge = false;
 	/* THE GOVERNOR WATCHES THE EDGE EVEN WITH NO HAND ON THE TAPE, in the
 	 * direction the tape is going -- forward. What it needs to know when a
 	 * stroke begins is how long the batch beyond the runway has ALREADY
@@ -4235,9 +4238,14 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 					     &scr_edge);
 		scr_cap = st_xport_gov_cap(&s_scr_gov, scr_runway, scr_edge, gov_dir,
 					   ST_PL_REFILL_GROUPS);
+		scr_song_edge = st_xport_edge_is_song(scr_runway, scr_edge,
+						      ST_STEM_GEOM.sector_count);
 	} else {
 		st_xport_gov_reset(&s_scr_gov);
 	}
+	/* st80: the shuttle's ceiling learns from what STORAGE does. Being eased
+	 * into the end of the song is not that, and it is told so. */
+	st_scr_xport_edge(&s_scr, scr_song_edge);
 	const bool scr_on = st_scr_xport_block(&s_scr, scr_cmd, normal_q16, scr_cap);
 	/* Where the hand is TAKING the tape: the sign of the velocity's target,
 	 * which leads the velocity itself through a turn. Only storage is told

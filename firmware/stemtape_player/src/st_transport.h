@@ -420,6 +420,25 @@ ST_XPORT_INLINE uint32_t st_xport_runway(const st_stream_t *s, const st_stem_mbo
 }
 
 /*
+ * st80: IS THE EDGE IN FRONT OF THE HEADS THE SONG'S OWN? st_xport_runway()
+ * stops at the first and last frame as it stops at the end of memory, and the
+ * governor eases the tape into them the same way -- which is right, and is
+ * not storage failing to supply anything. The shuttle's ceiling
+ * (st_scratch.h) learns from what storage does and must not learn from this.
+ *
+ * Going forward the runway that reaches the end of the song ends on the
+ * frame after its last sector; going backward the one that reaches the start
+ * ends one frame before frame 0, which in unsigned arithmetic is UINT32_MAX.
+ * `runway` UINT32_MAX is "no stream is reading": no edge at all.
+ */
+ST_XPORT_INLINE bool st_xport_edge_is_song(uint32_t runway, uint32_t edge,
+					    uint32_t sector_count)
+{
+	return runway != UINT32_MAX &&
+	       (edge == UINT32_MAX || edge >= sector_count * ST11_FRAMES_PER_SECTOR);
+}
+
+/*
  * THE GOVERNOR (st73): how fast a hand may move the tape this block.
  *
  * ONE RULE: the tape may not reach the end of what is in memory before the
