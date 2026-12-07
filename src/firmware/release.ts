@@ -1,3 +1,4 @@
+import { formatSize } from "@/device/formatSize";
 /**
  * Centralized STEM TAPE firmware release configuration.
  *
@@ -92,5 +93,5 @@ export function buildInValidation(list: readonly FirmwareRelease[] = FIRMWARE_RE
 }
 
 export function formatBytes(n: number): string {
-  return `${(n / 1048576).toFixed(2)} MiB (${n.toLocaleString("en-US")} bytes)`;
+  return `${formatSize(n)} (${n.toLocaleString("en-US")} bytes)`;
 }
