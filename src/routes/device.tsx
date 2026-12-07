@@ -1499,10 +1499,8 @@ function DevicePage() {
                 </>
               ) : (
                 <>
-                  Uploading replaces the song on the SP-1. The song already on it keeps playing
-                  until the new one is completely stored and checked.
                   {connection.status === "ready" &&
-                    ` Replaces the current song. Up to ${fmtSize(storage.maxSongBytes)}.`}
+                    `Replaces the current song. Up to ${fmtSize(storage.maxSongBytes)}.`}
                 </>
               )}
             </p>

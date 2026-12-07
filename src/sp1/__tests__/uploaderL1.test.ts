@@ -56,7 +56,7 @@ describe("device route presents exactly three steps", () => {
     );
     expect(model).toContain("Update the firmware on your SP-1 to continue.");
     expect(route).toContain("Keep the SP-1 connected. Playback is paused while transferring.");
-    expect(route).toContain("Uploading replaces the song on the SP-1.");
+    expect(route).not.toContain("Uploading replaces the song on the SP-1.");
   });
 
 
