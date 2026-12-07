@@ -11,9 +11,11 @@ import { BULK_STATUS, buildBulkResponse, parseBulkHeader, BULK_REQ_HEADER_BYTES,
 import {
   L_CMD, L_FRAMING_LOST, LSTATUS, OP, LIB_MODE, INIT_FLAG, DESCRIPTOR_BYTES, MAX_SONGS, APPEND_POSITION,
   NO_SELECTION, buildReply, parseRequest, g16, g32, p16, p32, u32Payload, encodeInfo, encodeList, encodeStats,
-  parseDescriptor, buildDescriptor, descriptorCrcOk, type LibMode, type SongDescriptor, type UploadStats,
+  parseDescriptor, buildDescriptor, descriptorCrcOk, encodeXStats, XSTATS_KEYS, type XStats, type LibMode, type SongDescriptor, type UploadStats,
 } from "./frame";
 import type { LibraryLink } from "./client";
+import { CAP_FLAG } from "../stemTapeFormat";
+import { buildAck, FU_REASON, type StreamAck } from "./stream";
 
 interface StoredSong {
   desc: SongDescriptor;
@@ -33,6 +35,20 @@ export interface MockLibraryOptions {
   corruptFlash?: boolean;
   /** Simulated latency per round trip, ms (DEV preview only). */
   latencyMs?: number;
+  stream?: boolean;
+  streamWindow?: number;
+  verifyDelayMs?: number;
+  damageSeq?: number;
+  dropAcks?: number;
+  writeFailSeq?: number;
+  writeFailCount?: number;
+  closeAtSeq?: number;
+  closeReason?: number;
+  closeCount?: number;
+  stallAcksMs?: number;
+  resendAfterEnd?: boolean;
+  badSeqHashValid?: boolean;
+
 }
 
 const ZERO_STATS: UploadStats = {
@@ -57,6 +73,33 @@ export class MockLibraryDevice implements LibraryLink {
   /** Every first byte the device received, in order. */
   received: number[] = [];
   private out = new Uint8Array(0);
+  private available: (() => void) | null = null;
+  readonly writes: Uint8Array[] = [];
+  streamActive = false;
+  maxOutstanding = 0;
+  endCount = 0;
+  private input = new Uint8Array(0);
+  private expected = 0;
+  private pending: { seq: number; payload: Uint8Array }[] = [];
+  private verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private endPending = false;
+  private quietUntil = 0;
+  private damaged = false;
+  private closedCount = 0;
+  private writeFailures = 0;
+  private droppedAcks = 0;
+  private resentEnd = false;
+  private badSeqSent = false;
+  private streamStartedAt = 0;
+  private streamMs = 0;
+  private streamSectors = 0;
+  private bursts = 0;
+  private rxChunk = 0;
+  private resendCount = 0;
+  private commitMs = 0;
+  private totalMs = 0;
+  get capabilityFlags(): number { return CAP_FLAG.MULTI_SONG | (this.o.stream ? CAP_FLAG.FAST_UPLOAD : 0); }
+
   private lastActivity = 0;
   private legacy: SongDescriptor | null = null;
 
@@ -95,9 +138,29 @@ export class MockLibraryDevice implements LibraryLink {
     this.out = this.out.slice(n);
     return r;
   }
+  async readAvailable(timeoutMs: number): Promise<Uint8Array> {
+    if (!this.inTransferMode) throw new Error("device disconnected");
+    if (!this.out.length && timeoutMs > 0) await new Promise<void>(resolve => {
+      const finish = () => { clearTimeout(timer); this.available = null; resolve(); };
+      const timer = setTimeout(finish, timeoutMs); this.available = finish;
+    });
+    if (!this.inTransferMode) throw new Error("device disconnected");
+    const out = this.out; this.out = new Uint8Array(0); return out;
+  }
+  private emit(bytes: Uint8Array): void {
+    const merged = new Uint8Array(this.out.length + bytes.length);
+    merged.set(this.out); merged.set(bytes, this.out.length); this.out = merged;
+    this.available?.();
+  }
   async write(bytes: Uint8Array): Promise<void> {
     if (!this.inTransferMode) return;
-    this.received.push(bytes[0]!);
+    this.writes.push(bytes.slice());
+    this.received.push(bytes[0] ?? 0);
+    if (Date.now() < this.quietUntil) { this.quietUntil = Date.now() + 250; return; }
+    if (this.streamActive) {
+      const input = new Uint8Array(this.input.length + bytes.length); input.set(this.input); input.set(bytes, this.input.length);
+      this.input = input; this.processStream(); return;
+    }
     this.lastActivity = Date.now();
     if (bytes[0] === L_CMD) this.handleL(bytes);
   }
@@ -107,6 +170,7 @@ export class MockLibraryDevice implements LibraryLink {
     const header = new Uint8Array(BULK_REQ_HEADER_BYTES);
     p32(header, 1, seq); p32(header, 5, destBlock); p32(header, 9, BULK_PAYLOAD_BYTES); p32(header, 13, crc32(payload));
     const h = parseBulkHeader(header);
+    this.received.push(0x55);
     const resp = this.handleU(h.seq, h.destBlock, payload);
     return { status: resp[0]!, verifiedCrc32: g32(resp, 9), retryable: resp[13] === 1 };
   }
@@ -120,6 +184,9 @@ export class MockLibraryDevice implements LibraryLink {
   leaveTransferMode(): void {
     this.inTransferMode = false;
     this.upload = null;
+    this.streamActive = false;
+    if (this.verifyTimer) clearTimeout(this.verifyTimer);
+    this.available?.();
   }
   reenter(): void {
     this.inTransferMode = true;
@@ -136,6 +203,7 @@ export class MockLibraryDevice implements LibraryLink {
     merged.set(this.out);
     merged.set(r, this.out.length);
     this.out = merged;
+    this.available?.();
   }
 
   private extents(excludeId = 0): { start: number; blocks: number }[] {
@@ -175,6 +243,8 @@ export class MockLibraryDevice implements LibraryLink {
       deviceBlocks: this.deviceBlocks, blockBytes: 512, blocksPerSector: 16, uploadOpen: !!this.upload,
       legacyBlank: legacyMode && !this.legacy, maxPayload: 336, buildTag: this.o.buildTag ?? "st78",
       nextSongId: legacyMode ? (this.legacy ? 2 : 1) : this.nextId,
+      streamVersion: this.o.stream ? 1 : 0, streamWindow: this.o.stream ? (this.o.streamWindow ?? 6) : 0,
+      streamRxChunkMax: this.o.stream ? 1024 : 0,
     });
   }
 
@@ -268,6 +338,7 @@ export class MockLibraryDevice implements LibraryLink {
         }
         this.upload = { start: fit.start, blocks, sectorCount: blocks / 16, replaceId, nextSeq: 0, startedAt: Date.now() };
         this.stats = { ...ZERO_STATS };
+        this.streamSectors = this.bursts = this.resendCount = this.streamMs = this.totalMs = this.commitMs = 0;
         return this.reply(op, LSTATUS.OK, u32Payload(fit.start, blocks, blocks / 16));
       }
       case OP.COMMIT: {
@@ -299,6 +370,8 @@ export class MockLibraryDevice implements LibraryLink {
           if (!this.selected) this.selected = id;
         }
         this.songs.set(id, { desc: { ...d, songId: id, startBlock: u.start, addedGeneration: this.generation } });
+        this.totalMs = Math.max(1, Date.now() - u.startedAt);
+        this.commitMs = 1;
         this.upload = null;
         return this.reply(op, LSTATUS.OK, (() => {
           const out = new Uint8Array(12);
@@ -365,10 +438,125 @@ export class MockLibraryDevice implements LibraryLink {
         p32(out, 4, s.desc.sectorCount); p32(out, 8, s.desc.sectorCount);
         return this.reply(op, LSTATUS.OK, out);
       }
+      case OP.STREAM: {
+        if (!this.o.stream) return this.reply(op, LSTATUS.UNKNOWN_OP);
+        const u = this.upload;
+        if (!u) return this.reply(op, LSTATUS.NO_UPLOAD);
+        if (p.length !== 8) return this.reply(op, LSTATUS.BAD_LENGTH);
+        if (g32(p, 0) !== u.nextSeq || (this.o.badSeqHashValid !== undefined && !this.badSeqSent)) {
+          this.badSeqSent = true;
+          const detail = new Uint8Array(8); p32(detail, 0, u.nextSeq); detail[4] = this.o.badSeqHashValid === false ? 0 : 1;
+          return this.reply(op, LSTATUS.BAD_SEQ, detail);
+        }
+        const out = new Uint8Array(16); p32(out, 0, u.nextSeq); p16(out, 4, this.o.streamWindow ?? 6);
+        p16(out, 6, 3); this.rxChunk = g16(p, 4) || 1024; p16(out, 8, this.rxChunk);
+        p16(out, 10, 8208); out[12] = 16; out[13] = 12; out[14] = 1;
+        this.reply(op, LSTATUS.OK, out); this.streamActive = true;
+        this.expected = u.nextSeq; this.input = new Uint8Array(0); this.pending = []; this.endPending = false;
+        this.streamStartedAt = Date.now(); return;
+      }
+      case OP.XSTATS: {
+        if (!this.o.stream) return this.reply(op, LSTATUS.UNKNOWN_OP);
+        const x = Object.fromEntries(XSTATS_KEYS.map(k => [k, 0])) as XStats;
+        Object.assign(x, { mode: this.streamSectors ? 2 : 1, sectors: this.streamSectors, bursts: this.bursts,
+          resends: this.resendCount, streamMs: this.streamMs, totalMs: this.totalMs, commitMs: this.commitMs,
+          rxChunk: this.rxChunk, writeRetries: this.writeFailures, blocks: this.stats.sectorsOk * 16,
+          streamBytesPerSecond: Math.round(this.streamSectors * 8192 * 1000 / Math.max(1, this.streamMs)),
+          totalBytesPerSecond: Math.round(this.stats.sectorsOk * 8192 * 1000 / Math.max(1, this.totalMs)) });
+        return this.reply(op, LSTATUS.OK, encodeXStats(x));
+      }
       case OP.STATS:
         return this.reply(op, LSTATUS.OK, encodeStats(this.stats));
       default:
         return this.reply(op, LSTATUS.UNKNOWN_OP);
+    }
+  }
+
+  private ack(status: number, reason = 0): void {
+    const a: StreamAck = { status, reason, free: (this.o.streamWindow ?? 6) - this.pending.length, nextSeq: this.upload?.nextSeq ?? this.expected };
+    if (this.droppedAcks < (this.o.dropAcks ?? 0) && status !== 3) { this.droppedAcks++; return; }
+    const bytes = buildAck(a);
+    if (this.o.stallAcksMs) setTimeout(() => this.emit(bytes), this.o.stallAcksMs); else this.emit(bytes);
+  }
+  private closeStream(reason: number): void {
+    while (this.pending.length) this.flushPending(); this.ack(3, reason);
+    this.streamActive = false; this.input = new Uint8Array(0); this.endPending = false;
+    this.quietUntil = Date.now() + 250;
+    this.streamMs += Math.max(1, Date.now() - this.streamStartedAt);
+    if (this.verifyTimer) clearTimeout(this.verifyTimer); this.verifyTimer = null;
+  }
+  private resend(reason: number): void {
+    while (this.pending.length) this.flushPending(); this.expected = this.upload?.nextSeq ?? 0; this.endPending = false;
+    this.resendCount++; this.ack(2, reason);
+  }
+  private flushPending(): void {
+    const u = this.upload;
+    if (!u) return;
+    const burst = this.pending.splice(0, 3);
+    const last = burst.at(-1);
+    const rejectLast = this.o.resendAfterEnd && this.endPending && !this.resentEnd && last?.seq === u.sectorCount - 1;
+    if (rejectLast) burst.pop();
+    if (burst.length) this.bursts++;
+    for (const frame of burst) {
+      this.handleU(frame.seq, u.start + frame.seq * 16, frame.payload); this.streamSectors++;
+    }
+    if (burst.length) this.ack(0);
+    if (rejectLast) {
+      this.resentEnd = true; this.expected = u.nextSeq; this.endPending = false; this.resendCount++;
+      this.ack(2, FU_REASON.VERIFY);
+    }
+  }
+  private scheduleVerify(): void {
+    if (this.verifyTimer || !this.pending.length) return;
+    this.verifyTimer = setTimeout(() => {
+      this.verifyTimer = null;
+      if (!this.streamActive) return;
+      this.flushPending(); this.processStream();
+      if (this.pending.length) this.scheduleVerify();
+      else if (this.endPending) this.finishEnd();
+    }, this.o.verifyDelayMs ?? 2);
+  }
+  private finishEnd(): void {
+    const u = this.upload;
+    if (!u || this.pending.length) return;
+    if (u.nextSeq !== u.sectorCount) { this.closeStream(FU_REASON.END_SHORT); return; }
+    this.streamMs += Math.max(1, Date.now() - this.streamStartedAt);
+    this.ack(1); this.streamActive = false; this.endPending = false;
+  }
+  private processStream(): void {
+    while (this.streamActive && this.input.length >= 16) {
+      const h = this.input;
+      if (h[0] !== 0xa6 || h[1] !== 0x59 || h[3] !== 0 || g32(h, 12) !== crc32(h, 0, 12)) { this.closeStream(FU_REASON.FRAMING); return; }
+      const type = h[2], seq = g32(h, 4);
+      const len = type === 1 ? 8208 : 16;
+      if (h.length < len) return;
+      if (type === 1 && this.pending.length >= (this.o.streamWindow ?? 6)) return;
+      const frame = h.subarray(0, len); this.input = h.slice(len);
+      if (type === 4) { this.closeStream(FU_REASON.HOST); return; }
+      if (type === 3) { this.ack(0); continue; }
+      if (type === 2) {
+        this.endCount++;
+        if (seq !== this.upload?.sectorCount) { this.closeStream(FU_REASON.END_SHORT); return; }
+        // An END queued after discarded out-of-sequence DATA is discarded too.
+        if (this.expected !== seq) continue;
+        this.endPending = true; if (!this.pending.length) this.finishEnd(); continue;
+      }
+      if (type !== 1) { this.closeStream(FU_REASON.FRAMING); return; }
+      if (seq >= (this.upload?.sectorCount ?? 0)) { this.closeStream(FU_REASON.BOUNDS); return; }
+      if (seq !== this.expected) { continue; } // frames following RESEND are discarded
+      if (seq === this.o.closeAtSeq && this.closedCount < (this.o.closeCount ?? 1)) {
+        this.closedCount++; this.closeStream(this.o.closeReason ?? FU_REASON.STALL); return;
+      }
+      if (g32(frame, 8) !== crc32(frame, 16, 8208) || (!this.damaged && seq === this.o.damageSeq)) {
+        this.damaged = true; this.resend(FU_REASON.PAYLOAD_CRC); continue;
+      }
+      if (seq === this.o.writeFailSeq && this.writeFailures < (this.o.writeFailCount ?? 1)) {
+        this.writeFailures++;
+        if (this.writeFailures >= 4) { this.closeStream(FU_REASON.STORAGE_GAVE_UP); return; }
+        this.resend(FU_REASON.WRITE); continue;
+      }
+      this.pending.push({ seq, payload: frame.slice(16) }); this.expected++;
+      this.maxOutstanding = Math.max(this.maxOutstanding, this.pending.length); this.scheduleVerify();
     }
   }
 

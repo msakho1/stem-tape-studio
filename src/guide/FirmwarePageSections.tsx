@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "@tanstack/react-router";
 import { LessonDrawer } from "@/components/LessonDrawer";
 import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
@@ -17,6 +17,9 @@ import {
   toggleLesson,
   type OpenLessons,
 } from "@/guide/lessonCollapse";
+
+import { HARDWARE_FIRMWARE_TIMELINE } from "@/guide/hardwareTimeline";
+import { lastMeasuredRate, subscribeMeasuredRate } from "@/sp1/library/stream";
 
 const UTILITY_URL = "https://solderless.engineering";
 
@@ -88,6 +91,9 @@ export function FirmwareDownload() {
           )}
         </dd>
       </dl>
+      <div className="mt-4 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">
+        {HARDWARE_FIRMWARE_TIMELINE.map(item => <p key={item.buildTag}>{item.buildTag} — {item.note}</p>)}
+      </div>
     </section>
   );
 }
@@ -138,6 +144,7 @@ export function InstallSection() {
 /* ---------------- 6: hardware guide ---------------- */
 /** The lesson's own content: copy, limits, provenance line and the animation. */
 function LessonBody({ lesson }: { lesson: HardwareLesson }) {
+  const measuredRate = useSyncExternalStore(subscribeMeasuredRate, lastMeasuredRate, () => 0);
   return (
     <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_200px]">
       <div className="min-w-0">
@@ -147,6 +154,7 @@ function LessonBody({ lesson }: { lesson: HardwareLesson }) {
             {c}
           </p>
         ))}
+        {lesson.id === "upload" && measuredRate > 0 && <p className="mt-3 font-mono text-[12px] text-[var(--ink-dim)]">Last upload, measured by the SP-1: {(measuredRate / 1000).toFixed(1)} KB/s.</p>}
         {lesson.limitations && (
           <ul className="m-0 mt-3 list-none p-0 font-mono text-[11px] leading-[1.7] text-[var(--ink-faint)]">
             {lesson.limitations.map((l) => (

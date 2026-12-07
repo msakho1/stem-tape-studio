@@ -12,3 +12,10 @@
 ## Explicitly out of scope this pass
 - Isolated stem (FUNCTION + fader) scratch — still legacy granular `laneFaderScrub`; NOT complete
 - Loop / FX / LED / unrelated UI changes
+
+## st79 fast upload stream
+- [x] Protocol codecs, capability gate, event-driven reads and exclusive stream lock
+- [x] Bounded frame cache, cumulative ACK sender, cancellation and U fallback recovery
+- [x] Fault-capable mock and protocol/recovery regressions
+- [x] Measured-rate diagnostics, copy report, volatile USB A/B toggle and firmware copy
+- [x] Full tests, live browser checks and commit (physical throughput remains unmeasured)

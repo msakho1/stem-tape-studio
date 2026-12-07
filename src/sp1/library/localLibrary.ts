@@ -174,6 +174,24 @@ export function imageFor(lib: LibraryStore, s: LocalSong): PreparedImage {
     frames: s.frames,
     sectorCount: s.sectorCount,
     descriptor: descriptorFor(s),
+    async sectors(from, count) {
+      const out = new Uint8Array(count * 8192);
+      for (let copied = 0; copied < count;) {
+        const seq = from + copied;
+        const n = Math.floor(seq / SECTORS_PER_CHUNK);
+        if (!cached || cached.n !== n) {
+          const bytes = await lib.getChunk(s.localId, n);
+          if (!bytes) throw new Error(`“${s.title}” is missing stored audio — prepare it again`);
+          cached = { n, bytes };
+        }
+        const available = Math.min(count - copied, SECTORS_PER_CHUNK - seq % SECTORS_PER_CHUNK);
+        const off = seq % SECTORS_PER_CHUNK * 8192;
+        const run = cached.bytes.subarray(off, off + available * 8192);
+        if (run.length !== available * 8192) throw new Error("short stored audio chunk");
+        out.set(run, copied * 8192); copied += available;
+      }
+      return out;
+    },
     async sector(seq) {
       const n = Math.floor(seq / SECTORS_PER_CHUNK);
       if (!cached || cached.n !== n) {

@@ -90,7 +90,7 @@ export function parsePing(info: Uint8Array): Sp1Layout {
 export interface SerialLikePort {
   readable: { getReader(): { read(): Promise<{ value?: Uint8Array | undefined; done: boolean }>; cancel(): Promise<void>; releaseLock(): void } };
   writable: { getWriter(): { write(v: Uint8Array): Promise<void>; releaseLock(): void } };
-  open(options: { baudRate: number }): Promise<void>;
+  open(options: { baudRate: number; bufferSize?: number }): Promise<void>;
   close(): Promise<void>;
   setSignals?(s: { dataTerminalReady: boolean; requestToSend: boolean }): Promise<void>;
 }
@@ -108,6 +108,7 @@ export class Sp1Transport {
   /** True once the device stream ended (unplug / port closed by the device). */
   streamEnded = false;
   rxTotal = 0;
+  private availableWaiter: (() => void) | null = null;
 
   constructor(private port: SerialLikePort) {
     this.reader = port.readable.getReader();
@@ -121,6 +122,7 @@ export class Sp1Transport {
         const { value, done } = await this.reader.read();
         if (done) {
           this.streamEnded = true;
+          this.availableWaiter?.();
           break;
         }
         if (value && value.length) {
@@ -129,11 +131,13 @@ export class Sp1Transport {
           merged.set(value, this.buf.length);
           this.buf = merged;
           this.rxTotal += value.length;
+          this.availableWaiter?.();
         }
       }
     } catch {
       /* reader cancelled on close */
       this.streamEnded = true;
+      this.availableWaiter?.();
     }
   }
 
@@ -159,9 +163,30 @@ export class Sp1Transport {
     return out;
   }
 
+  /** Event-driven stream ACK read; timeout 0 is a non-blocking drain. */
+  async readAvailable(timeoutMs: number): Promise<Uint8Array> {
+    const check = () => {
+      if (this.closed) throw new Error("port closed");
+      if (this.streamEnded) throw new Error("device disconnected before the reply completed");
+    };
+    check();
+    if (!this.buf.length && timeoutMs > 0) {
+      if (this.availableWaiter) throw new Error("concurrent readAvailable");
+      await new Promise<void>(resolve => {
+        const finish = () => { clearTimeout(timer); this.availableWaiter = null; resolve(); };
+        const timer = setTimeout(finish, timeoutMs);
+        this.availableWaiter = finish;
+      });
+    }
+    check();
+    const out = this.buf; this.buf = new Uint8Array(0);
+    return out;
+  }
+
   /** Always releases both locks, then closes the port — every failure path. */
   async close(): Promise<void> {
     this.closed = true;
+    this.availableWaiter?.();
     try {
       await this.reader.cancel();
     } catch { /* ignore */ }

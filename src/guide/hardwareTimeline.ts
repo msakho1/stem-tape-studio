@@ -240,3 +240,8 @@ export const STILL = 110 / 255;
 /** 150/255 — reverse steady level. */
 export const REVERSE_LEVEL = 150 / 255;
 export const DARK4: LedSpec[] = [0, 0, 0, 0];
+
+/** Documented firmware history, not download approval or hardware validation. */
+export const HARDWARE_FIRMWARE_TIMELINE = [
+  { buildTag: "st79", note: "Faster song uploads (streamed transfer). Fast-forward and rewind hold a steady speed when storage cannot keep up." },
+] as const;

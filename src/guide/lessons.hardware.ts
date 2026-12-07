@@ -909,6 +909,7 @@ const L: HardwareLesson[] = [
     copy: [
       "Songs are prepared and sent from the STEM TAPE companion in Chrome or Edge on a computer. Connect the SP-1 with a USB-C data cable, open the companion and follow Connect → Load Stems → Upload.",
       "During a transfer the Track lights blink about three times a second and playback stops. If the upload is interrupted, the previous song stays intact.",
+      "Upload time depends on the firmware. The companion shows the measured transfer rate.",
     ],
     limitations: [
       "With st78 the SP-1 holds up to 64 songs in a playlist you arrange in the companion. Switch songs on the device with FUNCTION + VOL+ / VOL− (below).",

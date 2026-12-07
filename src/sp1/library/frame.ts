@@ -33,6 +33,8 @@ export const OP = {
   UPLOAD_STATUS: 0x0b,
   VERIFY: 0x0c,
   STATS: 0x0d,
+  STREAM: 0x0e,
+  XSTATS: 0x0f,
 } as const;
 export type LibOp = (typeof OP)[keyof typeof OP];
 
@@ -59,6 +61,7 @@ export const LSTATUS = {
   UNAVAILABLE: 18,
   LEGACY_UNSAFE: 19,
   BAD_ARG: 20,
+  BAD_SEQ: 21,
 } as const;
 export const LSTATUS_NAME: Record<number, string> = Object.fromEntries(
   Object.entries(LSTATUS).map(([k, v]) => [v, k]),
@@ -208,6 +211,9 @@ export interface LibInfo {
   maxPayload: number;
   buildTag: string;
   nextSongId: number;
+  streamVersion?: number;
+  streamWindow?: number;
+  streamRxChunkMax?: number;
 }
 
 export function parseInfo(p: Uint8Array): LibInfo {
@@ -235,6 +241,9 @@ export function parseInfo(p: Uint8Array): LibInfo {
     maxPayload: g16(p, 46),
     buildTag: String.fromCharCode(...(end >= 0 ? tag.subarray(0, end) : tag)),
     nextSongId: g32(p, 56),
+    streamVersion: p[60] ?? 0,
+    streamWindow: p[61] ?? 0,
+    streamRxChunkMax: g16(p, 62),
   };
 }
 
@@ -260,6 +269,9 @@ export function encodeInfo(i: LibInfo): Uint8Array {
   p16(p, 46, i.maxPayload);
   for (let k = 0; k < Math.min(8, i.buildTag.length); k++) p[48 + k] = i.buildTag.charCodeAt(k) & 0x7f;
   p32(p, 56, i.nextSongId);
+  p[60] = i.streamVersion ?? 0;
+  p[61] = i.streamWindow ?? 0;
+  p16(p, 62, i.streamRxChunkMax ?? 0);
   return p;
 }
 
@@ -479,3 +491,28 @@ export function descriptorBpm(d: Pick<SongDescriptor, "bpmQ8">): number | null {
 export function blockCountForFrames(frames: number): number {
   return 16 * Math.ceil(frames / 510);
 }
+
+/* st79 stream negotiation and device measurements. */
+export function encodeStreamOpen(firstSeq: number, rxChunk = 0): Uint8Array {
+  const p = new Uint8Array(8);
+  p32(p, 0, firstSeq); p16(p, 4, rxChunk);
+  return p;
+}
+export interface StreamOpen {
+  nextSeq: number; window: number; burst: number; rxChunk: number;
+  frameBytes: number; headerBytes: number; ackBytes: number; streamVersion: number;
+}
+export function parseStreamOpen(p: Uint8Array): StreamOpen {
+  if (p.length !== 16) throw new Error("invalid STREAM reply length");
+  return { nextSeq: g32(p, 0), window: g16(p, 4), burst: g16(p, 6), rxChunk: g16(p, 8),
+    frameBytes: g16(p, 10), headerBytes: p[12] ?? 0, ackBytes: p[13] ?? 0, streamVersion: p[14] ?? 0 };
+}
+export const XSTATS_KEYS = ["mode", "sectors", "bursts", "resends", "dropped", "rxWaits", "rxCalls", "rxBytes",
+  "rxUs", "writeUs", "readUs", "crcUs", "hashUs", "ackUs", "idleUs", "streamMs", "burstMaxUs", "commitMs",
+  "totalMs", "rxChunk", "writeRetries", "blocks", "streamBytesPerSecond", "totalBytesPerSecond"] as const;
+export type XStats = Record<(typeof XSTATS_KEYS)[number], number>;
+export function parseXStats(p: Uint8Array): XStats {
+  if (p.length !== 96) throw new Error("invalid XSTATS length");
+  return Object.fromEntries(XSTATS_KEYS.map((k, i) => [k, g32(p, i * 4)])) as XStats;
+}
+export function encodeXStats(s: XStats): Uint8Array { return u32Payload(...XSTATS_KEYS.map(k => s[k])); }

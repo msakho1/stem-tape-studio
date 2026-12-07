@@ -249,6 +249,7 @@ by `src/sp1/__tests__/docAppendix.ts`; asserted verbatim by
 | GENERATION_COMMIT | 10 | yes |
 | CRASH_SAFE_REPLACE | 11 | yes |
 | MULTI_SONG | 12 | no |
+| FAST_UPLOAD | 13 | no |
 | **REQUIRED_CAP_FLAGS** | | 0x00000fbf |
 
 ### 12.5 STCP capability record offsets

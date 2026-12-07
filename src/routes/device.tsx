@@ -225,7 +225,7 @@ function DevicePage() {
     setQueryState("pending");
     say("Opening the USB serial port…");
     try {
-      await port.open({ baudRate: BAUD_RATE });
+      await port.open({ baudRate: BAUD_RATE, bufferSize: 65536 });
       const io = new Sp1Transport(port);
       const session = new Sp1Session(io);
       try {
@@ -244,6 +244,7 @@ function DevicePage() {
         const link: LibraryLink = {
           write: (b) => session.io.write(b),
           read: (n, ms) => session.io.read(n, ms),
+          readAvailable: (ms) => session.io.readAvailable(ms),
           drain: () => session.io.drain(),
           run: (fn) => session.lock.run(fn),
           writeSector: (seq, dest, payload) => session.writeSectorBulk(seq, dest, payload),
@@ -261,6 +262,7 @@ function DevicePage() {
             }),
         };
         const client = new LibraryClient(link);
+        client.capabilityFlags = parsed?.flags ?? 0;
         const info = await client.info();
         libMode = screenFor({ kind: "multi-song" }, info.mode);
         setLibClient(client);
@@ -895,7 +897,7 @@ function DevicePage() {
         </div>
       </header>
 
-      <main className="mx-auto grid w-full max-w-[760px] gap-5 px-4 pb-24 pt-6 md:px-8">
+      <main className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] gap-5 px-4 pb-24 pt-6 md:px-8">
         {supported === false && (
           <section className="up-card" data-testid="unsupported">
             <div className="flex gap-4">

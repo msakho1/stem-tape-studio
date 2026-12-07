@@ -6,10 +6,13 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { UploadDiagnostics } from "./UploadDiagnostics";
+import { VerifiedRate, lastMeasuredRate } from "@/sp1/library/stream";
 import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "@/sp1/library/client";
 import {
   syncDevice, matchSongs, runBatch, uploadSong, mutate, noSpaceMessage, addBlockedReason, resumable,
-  type DeviceSong, type SyncResult, type StorageScreen, type DeviceCacheStore, type QueueStore, type BatchEvent,
+  type DeviceSong, type SyncResult, type StorageScreen, type DeviceCacheStore, type QueueStore, type BatchEvent, type UploadOutcome,
 } from "@/sp1/library/flows";
 import { INIT_FLAG, contentIdHex, descriptorBpm, descriptorDurationSeconds, type UploadStats, type LibInfo } from "@/sp1/library/frame";
 import { batchSongFor, imageFor, type LibraryStore, type LocalSong } from "@/sp1/library/localLibrary";
@@ -55,6 +58,9 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [batch, setBatch] = useState<BatchView | null>(null);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
+  const [rx64, setRx64] = useState(false);
+  const cancel = useRef<AbortController | null>(null);
   const [stats, setStats] = useState<UploadStats | null>(null);
   const [verify, setVerify] = useState<Record<number, string>>({});
   const [replaceFor, setReplaceFor] = useState<number | null>(null);
@@ -62,6 +68,12 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const [confirm, setConfirm] = useState<"adopt-unsafe" | "erase" | null>(null);
   const [pendingQueue, setPendingQueue] = useState(() => queue.load(deviceKey));
   const dragId = useRef<number | null>(null);
+
+  useEffect(() => {
+    const abort = () => cancel.current?.abort();
+    window.addEventListener("pagehide", abort);
+    return () => { window.removeEventListener("pagehide", abort); abort(); client.streamRxChunk = 0; };
+  }, [client]);
 
   const linkFailed = useCallback(
     (e: unknown) => {
@@ -108,11 +120,15 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   /* ---------- guarded runner ---------- */
 
   async function act(label: string, fn: () => Promise<void>) {
+    if (label === "Upload" || label === "Replace") {
+      cancel.current = new AbortController(); client.uploadSignal = cancel.current.signal;
+    }
     setBusy(label);
     setError(null);
     try {
       await fn();
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") { setError(null); onLog("Upload cancelled. Finished songs are safe."); return; }
       if (linkFailed(e)) return;
       if (e instanceof LibraryError && e.is("STALE")) {
         setError("The SP-1 changed since it was last read. The list has been refreshed — try again.");
@@ -125,6 +141,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       onLog(`${label} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
       setBusy(null);
+      client.uploadSignal = undefined; cancel.current = null;
     }
   }
 
@@ -270,6 +287,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       try {
         const out = await uploadSong(client, imageFor(store, l), { expectGeneration: gen, replaceSongId: id });
         if (out.stats) setStats(out.stats);
+        setOutcome(out);
         onLog(`Replaced song ${id} with “${l.title}”.`, "success");
       } catch (e) {
         if (e instanceof LibraryError && e.is("NO_SPACE")) {
@@ -291,6 +309,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       const i = await client.info();
       const out = await uploadSong(client, imageFor(store, f.local), { expectGeneration: i.generation, position: f.position });
       if (out.stats) setStats(out.stats);
+      setOutcome(out);
       onLog(`Replaced “${f.local.title}”; it now has song ID ${out.songId}.`, "success");
       await refresh();
     });
@@ -300,6 +319,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     act("Upload", async () => {
       const songs = ids.map((id) => localById.get(id)).filter((x): x is LocalSong => !!x).map((l) => batchSongFor(store, l));
       const t0 = performance.now();
+      const rate = new VerifiedRate(t0, lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSecond || 122000);
+      rate.update(0, t0);
       const view: BatchView = { current: null, songFraction: 0, committedBytes: 0, sentBytes: 0, totalBytes: 0, bytesPerSecond: 0, etaSeconds: null, done: [], skipped: [], stopped: null, running: true };
       setBatch({ ...view });
       let sentBase = 0;
@@ -307,15 +328,14 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         const title = (e.localId && localById.get(e.localId)?.title) || "";
         if (e.kind === "start") sentBase = e.committedBytes;
         if (e.kind === "skipped") view.skipped = [...view.skipped, { title, reason: e.message ?? "" }];
-        if (e.kind === "committed") view.done = [...view.done, title];
+        if (e.kind === "committed") { view.done = [...view.done, title]; setOutcome(client.lastUpload); }
         if (e.kind === "stopped") view.stopped = e.message ?? "stopped";
         view.current = e.kind === "start" || e.kind === "progress" ? title : view.current;
         view.totalBytes = e.totalBytes;
         view.committedBytes = e.committedBytes;
         const sent = e.kind === "progress" ? sentBase + (e.songBytesSent ?? 0) : e.committedBytes;
         view.sentBytes = sent;
-        const secs = (performance.now() - t0) / 1000;
-        view.bytesPerSecond = secs > 0.2 ? sent / secs : 0;
+        view.bytesPerSecond = rate.update(sent, performance.now());
         view.etaSeconds = view.bytesPerSecond > 0 ? (view.totalBytes - sent) / view.bytesPerSecond : null;
         const song = e.localId ? songs.find((s) => s.localId === e.localId) : undefined;
         view.songFraction = song && e.kind === "progress" ? (e.songBytesSent ?? 0) / (song.blockCount * 512) : 0;
@@ -326,7 +346,9 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         onDevice: new Set(order.map((s) => contentIdHex(s.descriptor.contentId))), onEvent,
       });
       if (res.stats) setStats(res.stats);
-      setBatch({ ...view, running: false });
+      setOutcome(client.lastUpload);
+      const completedRate = client.lastUpload?.xstats?.totalBytesPerSecond ?? client.lastUpload?.stats?.bytesPerSecond;
+      setBatch({ ...view, running: false, bytesPerSecond: completedRate || view.bytesPerSecond });
       setPicked(new Set());
       setPendingQueue(queue.load(deviceKey));
       onLog(`Upload finished: ${res.committed.length} added, ${res.skipped.length} skipped${res.stopped ? `, stopped: ${res.stopped}` : ""}.`, res.stopped ? "warning" : "success");
@@ -500,6 +522,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
               {MiB(batch.sentBytes)} of {MiB(batch.totalBytes)} · {(batch.bytesPerSecond / 1024).toFixed(0)} KiB/s
               {batch.running && batch.etaSeconds !== null ? ` · ${dur(batch.etaSeconds)} left` : ""}
             </p>
+            {batch.running && <Button variant="ghost" size="sm" className="st-btn st-btn--quiet justify-self-start" onClick={() => cancel.current?.abort()}>Cancel upload</Button>}
             {batch.done.length > 0 && <p className="text-[var(--ink-dim)]">Added: {batch.done.join(", ")}</p>}
             {batch.skipped.map((s, i) => <p key={i} className="text-[var(--ink-dim)]">Skipped “{s.title}”: {s.reason}</p>)}
           </div>
@@ -513,6 +536,10 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             <p>firmware build {info.buildTag} · library protocol v{info.libProtoVersion} · storage mode {info.mode} (library)</p>
             <p>generation {info.generation} · pool {info.poolStartBlock}+{info.totalBlocks} blocks · device {info.deviceBlocks} blocks · next song ID {info.nextSongId}</p>
             <p>sync: {sync?.fromCache ? "cache hit" : `listed, fetched ${sync?.fetched.length ?? 0} descriptor(s)`}</p>
+            <label className="mt-2 flex items-center gap-2">
+              <input type="checkbox" checked={rx64} disabled={!!busy} onChange={e => { setRx64(e.target.checked); client.streamRxChunk = e.target.checked ? 64 : 0; }} />
+              USB receive: 64-byte transfers (A/B test)
+            </label>
             {stats ? (
               <p data-testid="lib-stats">
                 last upload: {stats.sectorsOk} sectors · {stats.retries} retries · {stats.errors} errors · {stats.elapsedMs} ms ({stats.rxMs} rx / {stats.writeMs} write / {stats.verifyMs} verify) · slowest {stats.maxSectorMs} ms · {(stats.bytesPerSecond / 1024).toFixed(0)} KiB/s
@@ -520,6 +547,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
             ) : (
               <p>no upload this session</p>
             )}
+            {outcome && <UploadDiagnostics outcome={outcome} />}
           </div>
         )}
       </details>

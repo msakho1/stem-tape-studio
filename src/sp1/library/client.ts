@@ -7,13 +7,17 @@ import {
   buildRequest, L_FRAMING_LOST, L_REPLY, LSTATUS, LSTATUS_NAME, OP, timeoutFor, g16, g32,
   parseReply, parseInfo, parseList, parseDescriptor, parseUploadStatus, parseVerify, parseStats,
   u32Payload, u32s, encodeCommit, encodeReorder, encodeVerify, DESCRIPTOR_BYTES,
-  type LibInfo, type SongDescriptor, type UploadStatus, type VerifyProgress, type UploadStats,
+  encodeStreamOpen, parseStreamOpen, parseXStats,
+  type StreamOpen, type XStats, type LibInfo, type SongDescriptor, type UploadStatus, type VerifyProgress, type UploadStats,
 } from "./frame";
+import { FU_CLOSE, streamSectors, type StreamResult } from "./stream";
+import type { PreparedImage } from "./flows";
 
 /** The minimum the client needs from Sp1Transport / Sp1Session. */
 export interface LibraryLink {
   write(bytes: Uint8Array): Promise<void>;
   read(n: number, timeoutMs: number): Promise<Uint8Array>;
+  readAvailable(timeoutMs: number): Promise<Uint8Array>;
   drain(): void;
   /** Serialize with every other command on the port. */
   run<T>(fn: () => Promise<T>): Promise<T>;
@@ -44,6 +48,11 @@ const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export class LibraryClient {
   /** Bytes written per op — lets tests prove `L` is never sent to old firmware. */
   sent: number[] = [];
+  capabilityFlags = 0;
+  streamRxChunk = 0;
+  uploadSignal: AbortSignal | undefined;
+  negotiatedInfo: LibInfo | null = null;
+  lastUpload: import("./flows").UploadOutcome | null = null;
   constructor(private link: LibraryLink, private opts: CallOptions = {}) {}
 
   /** Raw round trip; returns the OK payload or throws LibraryError / LinkError. */
@@ -94,7 +103,9 @@ export class LibraryClient {
   }
 
   async info(): Promise<LibInfo> {
-    return parseInfo(await this.call(OP.INFO));
+    const info = parseInfo(await this.call(OP.INFO));
+    this.negotiatedInfo = info;
+    return info;
   }
   async list(): Promise<{ generation: number; ids: number[] }> {
     return parseList(await this.call(OP.LIST));
@@ -137,6 +148,77 @@ export class LibraryClient {
     return parseStats(await this.call(OP.STATS));
   }
 
+  async xstats(): Promise<XStats> { return parseXStats(await this.call(OP.XSTATS)); }
+  async streamOpen(firstSeq: number, rxChunk = 0): Promise<StreamOpen> {
+    return parseStreamOpen(await this.call(OP.STREAM, encodeStreamOpen(firstSeq, rxChunk)));
+  }
+  /** No retries or nested lock: STREAM changes the wire grammar after OK. */
+  private async lockedCall(op: number, payload?: Uint8Array): Promise<Uint8Array> {
+    this.sent.push(op);
+    await this.link.write(buildRequest(op, payload));
+    try {
+      const head = await this.link.read(5, timeoutFor(op));
+      if (head[0] !== L_REPLY) throw new Error("unexpected L reply");
+      const len = g16(head, 3);
+      if (len > 336) throw new Error("oversized L reply");
+      const rest = await this.link.read(len + 4, timeoutFor(op));
+      const bytes = new Uint8Array(5 + rest.length); bytes.set(head); bytes.set(rest, 5);
+      const r = parseReply(bytes);
+      if (r.op !== op) throw new Error("wrong L reply op");
+      if (r.status !== LSTATUS.OK) throw new LibraryError(op, r.status, r.payload);
+      return r.payload;
+    } catch (e) {
+      if (e instanceof LibraryError) throw e;
+      throw new LinkError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async stream(firstSeq: number, img: PreparedImage, onVerified: (nextSeq: number) => void, signal?: AbortSignal): Promise<StreamResult> {
+    return this.link.run(async () => {
+      const sleep = this.opts.sleep ?? defaultSleep;
+      let r: StreamResult = { outcome: "silent", nextSeq: firstSeq, reason: 0, resends: 0, queries: 0, ackResyncBytes: 0, cacheFillMs: 0 };
+      let seq = firstSeq;
+      let unsupported = false;
+      try {
+        let payload: Uint8Array;
+        try { payload = await this.lockedCall(OP.STREAM, encodeStreamOpen(seq, this.streamRxChunk)); }
+        catch (e) {
+          if (e instanceof LibraryError && e.is("BAD_SEQ")) {
+            const d = badSeqDetail(e);
+            if (!d.hashValid) throw new UploadLostError("stream hash state was lost");
+            seq = d.nextSeq;
+            payload = await this.lockedCall(OP.STREAM, encodeStreamOpen(seq, this.streamRxChunk));
+          } else throw e;
+        }
+        // The device is now in stream mode, even if its payload is malformed.
+        let opened: StreamOpen | null = null;
+        try { opened = parseStreamOpen(payload); } catch { /* close below */ }
+        if (!opened || opened.nextSeq !== seq || opened.frameBytes !== 8208 || opened.headerBytes !== 16 ||
+          opened.ackBytes !== 12 || opened.streamVersion !== 1 || opened.window < 1 || opened.window > 255) {
+          await this.link.write(FU_CLOSE);
+          unsupported = true;
+        } else r = await streamSectors(this.link, img, seq, opened.window, onVerified, signal);
+      } catch (e) {
+        if (e instanceof UploadLostError || (e instanceof LibraryError && e.is("NO_UPLOAD"))) throw new UploadLostError("open upload was lost");
+        if (e instanceof LibraryError && (e.is("UNKNOWN_OP") || e.is("BAD_ARG"))) unsupported = true;
+        // Any other stream exception is an unknown wire outcome. Stop writing,
+        // retain the lock, allow firmware to leave stream mode, then query status.
+      }
+      if (r.outcome === "done" && !signal?.aborted) return r;
+      let st: UploadStatus | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await sleep(600); this.link.drain();
+        try { st = parseUploadStatus(await this.lockedCall(OP.UPLOAD_STATUS)); break; }
+        catch (e) { if (attempt === 1) throw new LinkError(e instanceof Error ? e.message : String(e)); }
+      }
+      if (signal?.aborted) {
+        await this.lockedCall(OP.ABORT);
+        throw new DOMException("Upload cancelled", "AbortError");
+      }
+      if (!st?.open || !st.hashValid) throw new UploadLostError("open upload or hash state was lost");
+      return { ...r, nextSeq: st.nextSeq, ...(unsupported ? { unsupported: true } : {}) };
+    });
+  }
+
   /** VERIFY loop: restart=1 first, then restart=0 until state ≠ running. */
   async verify(songId: number, onProgress?: (p: VerifyProgress) => void): Promise<VerifyProgress> {
     let p = await this.verifyStep(songId, true);
@@ -157,4 +239,10 @@ export class LibraryClient {
 export function noSpaceDetail(e: LibraryError): { freeBlocks: number; largestFreeBlocks: number } {
   const [freeBlocks = 0, largestFreeBlocks = 0] = u32s(e.payload, 2);
   return { freeBlocks, largestFreeBlocks };
+}
+
+export class UploadLostError extends Error {}
+export function badSeqDetail(e: LibraryError): { nextSeq: number; hashValid: boolean } {
+  if (e.payload.length < 8) throw new LinkError("short BAD_SEQ payload");
+  return { nextSeq: g32(e.payload, 0), hashValid: e.payload[4] === 1 };
 }

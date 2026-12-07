@@ -8,11 +8,13 @@ import { CAP_FLAG, STEM_TAPE_FIRMWARE_ID } from "../stemTapeFormat";
 import type { StemTapeCapabilities } from "../compatibility";
 import { crc32 } from "../crc32";
 import { bulkStatusIsRetryable, describeBulkStatus } from "../bulkTransfer";
-import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "./client";
+import { LibraryClient, LibraryError, LinkError, UploadLostError, noSpaceDetail } from "./client";
 import {
   APPEND_POSITION, LIB_MODE, contentIdHex, isZeroContentId, buildDescriptor,
-  type LibInfo, type SongDescriptor, type UploadStats, type LibMode,
+  type LibInfo, type SongDescriptor, type UploadStats, type XStats, type LibMode,
 } from "./frame";
+
+import { recordMeasuredRate } from "./stream";
 
 /* ---------- capability (§2) ---------- */
 
@@ -155,6 +157,8 @@ export interface PreparedImage {
   sectorCount: number;
   /** Sector `seq` of the planar song image, exactly 8192 bytes. */
   sector(seq: number): Promise<Uint8Array>;
+  /** Optional chunk-aware read-ahead; sector() remains unchanged. */
+  sectors?(from: number, count: number): Promise<Uint8Array>;
   descriptor: Omit<SongDescriptor, "songId" | "startBlock" | "addedGeneration">;
 }
 
@@ -170,6 +174,31 @@ export interface UploadOutcome {
   generation: number;
   position: number;
   stats: UploadStats | null;
+  xstats: XStats | null;
+  companion: CompanionStats;
+}
+export interface CompanionStats {
+  queries: number; resends: number; ackResyncBytes: number; cacheFillMs: number;
+  fellBackToU: boolean; wallMs: number; wallBytesPerSecond: number; songBytes: number;
+}
+export function useFastUpload(flags: number, info: LibInfo | null): boolean {
+  return (flags & CAP_FLAG.FAST_UPLOAD) !== 0 && info?.streamVersion === 1 && (info.streamWindow ?? 0) >= 1;
+}
+export async function sendSectorsFast(client: LibraryClient, img: PreparedImage, from: number,
+  counters: CompanionStats, onProgress?: (p: UploadProgress) => void, signal?: AbortSignal): Promise<number> {
+  let seq = from, closes = 0, reported = from;
+  while (seq < img.sectorCount) {
+    const r = await client.stream(seq, img, next => {
+      reported = Math.max(reported, next);
+      onProgress?.({ seq: reported, sectorCount: img.sectorCount, bytesSent: reported * 8192, phase: "sending" });
+    }, signal);
+    counters.queries += r.queries; counters.resends += r.resends;
+    counters.ackResyncBytes += r.ackResyncBytes; counters.cacheFillMs += r.cacheFillMs;
+    if (r.outcome === "done") return img.sectorCount;
+    seq = r.nextSeq; closes++;
+    if (r.unsupported || r.reason === 8 || closes >= 3) { counters.fellBackToU = true; return seq; }
+  }
+  return seq;
 }
 
 export async function sendSectors(
@@ -199,16 +228,44 @@ export async function sendSectors(
 export async function uploadSong(
   client: LibraryClient,
   img: PreparedImage,
-  opts: { expectGeneration: number; position?: number; replaceSongId?: number; onProgress?: (p: UploadProgress) => void },
+  opts: { expectGeneration: number; position?: number; replaceSongId?: number; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal },
 ): Promise<UploadOutcome> {
+  const started = performance.now();
+  const signal = opts.signal ?? client.uploadSignal;
+  if (signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  const progress = (p: UploadProgress) => {
+    opts.onProgress?.(p);
+    if (signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  };
+  const companion: CompanionStats = { queries: 0, resends: 0, ackResyncBytes: 0, cacheFillMs: 0, fellBackToU: false,
+    wallMs: 0, wallBytesPerSecond: 0, songBytes: img.sectorCount * 8192 };
+  const fast = useFastUpload(client.capabilityFlags, client.negotiatedInfo);
+  const transfer = async (start: number, from: number) => {
+    const reached = fast && !companion.fellBackToU ? await sendSectorsFast(client, img, from, companion, progress, signal) : from;
+    if (reached < img.sectorCount) {
+      const st = fast ? await client.uploadStatus() : null;
+      if (st && (!st.open || !st.hashValid)) throw new UploadLostError("upload state was lost before fallback");
+      await sendSectors(client, st?.startBlock ?? start, st?.nextSeq ?? reached, img, progress);
+    }
+  };
   const blockCount = img.descriptor.blockCount;
   opts.onProgress?.({ seq: 0, sectorCount: img.sectorCount, bytesSent: 0, phase: "begin" });
-  const b = await client.begin(opts.expectGeneration, blockCount, opts.replaceSongId ?? 0);
+  let b = await client.begin(opts.expectGeneration, blockCount, opts.replaceSongId ?? 0);
   if (b.sectorCount !== img.sectorCount || b.blockCount !== blockCount) {
     await client.abort();
     throw new Error(`device reserved ${b.sectorCount} sectors, the song has ${img.sectorCount}`);
   }
-  await sendSectors(client, b.startBlock, 0, img, opts.onProgress);
+  try { await transfer(b.startBlock, 0); }
+  catch (e) {
+    if (signal?.aborted) { await client.abort().catch(() => {}); throw e; }
+    if (!(e instanceof UploadLostError)) throw e;
+    await client.abort();
+    b = await client.begin(opts.expectGeneration, blockCount, opts.replaceSongId ?? 0);
+    if (b.sectorCount !== img.sectorCount || b.blockCount !== blockCount) { await client.abort(); throw new Error("invalid restarted reservation"); }
+    // A lost hash state restarts once, using the proven U path.
+    companion.fellBackToU = true;
+    await sendSectors(client, b.startBlock, 0, img, progress);
+  }
   opts.onProgress?.({ seq: img.sectorCount, sectorCount: img.sectorCount, bytesSent: img.sectorCount * 8192, phase: "committing" });
   const desc = buildDescriptor({ ...img.descriptor, songId: 0, startBlock: 0, addedGeneration: 0 });
   let c;
@@ -221,19 +278,29 @@ export async function uploadSong(
         await client.abort();
         throw e;
       }
-      await sendSectors(client, st.startBlock, st.nextSeq, img, opts.onProgress);
+      await transfer(st.startBlock, st.nextSeq);
       c = await client.commit(opts.position ?? APPEND_POSITION, desc);
     } else {
       if (e instanceof LibraryError && e.is("VERIFY_FAILED")) await client.abort().catch(() => {});
       throw e;
     }
   }
+  companion.wallMs = performance.now() - started;
+  companion.wallBytesPerSecond = companion.songBytes * 1000 / Math.max(1, companion.wallMs);
   let stats: UploadStats | null = null;
+  let xstats: XStats | null = null;
   try {
     stats = await client.stats();
   } catch { /* diagnostics only */ }
+  // Bit 13 is informational for older firmware: never probe new commands there.
+  if ((client.capabilityFlags & CAP_FLAG.FAST_UPLOAD) !== 0) {
+    try { xstats = await client.xstats(); } catch { /* existing STATS remains available */ }
+  }
+  const outcome = { ...c, stats, xstats, companion };
+  client.lastUpload = outcome;
+  if (xstats) recordMeasuredRate(xstats.totalBytesPerSecond);
   opts.onProgress?.({ seq: img.sectorCount, sectorCount: img.sectorCount, bytesSent: img.sectorCount * 8192, phase: "done" });
-  return { ...c, stats };
+  return outcome;
 }
 
 /* ---------- lost reply (§4: all-or-nothing) ---------- */
