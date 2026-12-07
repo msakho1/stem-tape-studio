@@ -116,6 +116,7 @@ export async function startCheckout(input: {shipmentId:string; rateId:string; em
 export async function paymentStatus(sessionId: string) {
   const session = await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
   if (session.metadata?.project !== "stem-tape" || session.line_items?.data?.[0]?.price?.id !== SP1.priceId) throw new Error("This checkout does not belong to Stem Tape.");
+  if (session.payment_status === "paid") await sendOrderConfirmation(session);
   // Deliberately return no customer information from this public guest endpoint.
   return {paid:session.payment_status === "paid", status:session.status as string, total:session.amount_total as number, currency:session.currency as string};
 }
@@ -146,4 +147,28 @@ export async function supportPaymentStatus(sessionId:string) {
   const session=await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
   if (session.metadata?.project!=="stem-tape-support" || session.line_items?.data?.[0]?.price?.product!==SUPPORT_PRODUCT) throw new Error("This support checkout does not belong to Stem Tape.");
   return {paid:session.payment_status==="paid",status:session.status as string,total:session.amount_total as number,currency:session.currency as string};
+}
+const usd = (cents: number | null | undefined) => `$${((cents ?? 0) / 100).toFixed(2)}`;
+
+/** Order confirmation, deduplicated per Checkout Session by the idempotency key. Never blocks the status reply. */
+async function sendOrderConfirmation(session: any) {
+  const email = session.customer_details?.email ?? session.customer_email;
+  if (!email) return;
+  const ship = session.collected_information?.shipping_details;
+  const a = ship?.address;
+  const shipTo = ship ? [ship.name, a?.line1, a?.line2, a && `${a.city}, ${a.state} ${a.postal_code}`].filter(Boolean) : [];
+  try {
+    const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
+    await sendTemplateEmail("order-confirmation", email, {
+      templateData: {
+        orderNumber: `ST-${String(session.id).slice(-8).toUpperCase()}`,
+        name: session.customer_details?.name?.split(" ")[0],
+        itemTotal: usd(session.amount_subtotal), shipping: usd(session.total_details?.amount_shipping),
+        total: usd(session.amount_total), shipTo,
+      },
+      idempotencyKey: `order-confirmation-${session.id}`,
+    });
+  } catch (e) {
+    console.error("order confirmation email failed", (e as any)?.code ?? "unknown");
+  }
 }
