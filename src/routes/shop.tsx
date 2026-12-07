@@ -38,12 +38,12 @@ const SECTIONS: { id: string; label: string; body: string[] }[] = [
     id: "details",
     label: "product description",
     body: [
-      "Teenage Engineering SP-1, fully loaded with Stem Tape.",
-      "A ready-to-play SP-1 with the latest Stem Tape firmware installed, configured, and individually tested for full functionality before shipping.",
-      "No setup. Take it out of the box, load your music, and start playing.",
-      "Stem Tape transforms the SP-1 into a four-track performance instrument built around stems — giving you independent, tactile control over the parts of a song and a growing set of tools for manipulating music in real time.",
-      "Every unit is a genuine Teenage Engineering SP-1 and is tested with Stem Tape before it leaves us.",
-      "All proceeds from these units go directly toward the continued development of Stem Tape and keeping the platform available to everyone.",
+      "Teenage Engineering SP-1 — Powered by STEM TAPE.",
+      "A standalone four-track stereo performance instrument with the latest STEM TAPE firmware preinstalled, configured and ready to play.",
+      "STEM TAPE expands the capabilities of the original SP-1, introducing independent stem scratching, reverse playback, beat-synchronized looping, varispeed playback, real-time effects and a multi-song library — all controlled directly through the original physical interface.",
+      "All audio processing runs natively on the device without hardware modifications or external processing.",
+      "Prepare, transfer and manage your music through the free STEM TAPE companion app. Once loaded, the instrument operates entirely independently of a computer.",
+      "Every unit is a genuine Teenage Engineering SP-1, individually configured and tested before shipping.",
     ],
   },
   {
