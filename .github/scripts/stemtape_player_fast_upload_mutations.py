@@ -463,8 +463,8 @@ MUTATIONS = [
      "tape by a few percent every batch: a quieter warble, left alone."),
 
     ("SC-12 what a hold learned is not kept", "SC", SCRATCH,
-     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n\t} else if",
-     "\tif (x->lowered) {\n\t} else if", [],
+     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n\t}\n",
+     "\tif (x->lowered) {\n\t\t(void)x->ceil_q16;\n\t}\n", [],
      "Every shuttle climbs to 1.5x and is knocked down again: the half "
      "second of shaking, every time the rocker is held."),
 
@@ -479,11 +479,15 @@ MUTATIONS = [
      "Stop, play, shuttle: shaken again. What was learned was about the "
      "device, and the device has not changed."),
 
-    ("SC-15 any hold lets the next ask for more", "SC", SCRATCH,
-     "\t} else if (x->learned_q16 != 0u && x->shorts == 0u && x->run_n >= ST_SCR_SH_CLEAN) {\n",
-     "\t} else if (x->learned_q16 != 0u) {\n", [],
-     "A tap of the rocker raises the next shuttle's speed. A few taps and it "
-     "is back above what storage holds."),
+    ("SC-15 a clean hold lets the next ask for more", "SC", SCRATCH,
+     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n\t}\n",
+     "\tif (x->lowered) {\n\t\tx->learned_q16 = x->ceil_q16;\n"
+     "\t} else if (x->learned_q16 != 0u && x->shorts == 0u) {\n"
+     "\t\tx->learned_q16 += x->learned_q16 >> 5;\n"
+     "\t\tif (x->learned_q16 >= ST_SCR_SUSTAIN_Q16) {\n\t\t\tx->learned_q16 = 0u;\n\t\t}\n\t}\n", [],
+     "The first st80: the speed creeps back up between holds, and every few "
+     "holds one is pushed over what storage holds and has to find it out "
+     "again. A wobble every few holds, on a device whose supply never changed."),
 
     ("SC-16 a stroke is held under the ceiling", "SC", SCRATCH,
      "\t\tmag = scrub ? ceil : want;\n",
@@ -510,8 +514,8 @@ MUTATIONS = [
      "speed, a sixteenth at a time."),
 
     ("SC-20 leaving the shuttle does not end the hold", "SC", SCRATCH,
-     "\t\tx->song_edge = false;\n\t\tst_scr_ceiling_end(x);\n\t\treturn ST_SCR_SUSTAIN_Q16;\n",
-     "\t\tx->song_edge = false;\n\t\treturn ST_SCR_SUSTAIN_Q16;\n", [],
+     "\tif (!scrub) {\n\t\tst_scr_ceiling_end(x);\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n",
+     "\tif (!scrub) {\n\t\treturn ST_SCR_SUSTAIN_Q16;\n\t}\n", [],
      "The rocker let go and held again is the same hold: nothing is learned "
      "from the first, and its count of short windows runs into the second."),
 
@@ -529,8 +533,8 @@ MUTATIONS = [
      "because it never arrives: st78, exactly."),
 
     ("SC-23 the end of the song is taken for storage falling short", "SC", SCRATCH,
-     "\tif (x->song_edge) {\n",
-     "\tif (x->song_edge && x->ceil_q16 == 0u) {\n", [],
+     "\tif (song_edge) {\n",
+     "\tif (song_edge && x->ceil_q16 == 0u) {\n", [],
      "A shuttle run into the last frame is eased to a crawl by the governor, "
      "and that crawl is learned: the next shuttle, anywhere in the song, "
      "starts at half speed."),

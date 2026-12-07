@@ -1668,39 +1668,30 @@ static void case_scrub_ceiling(void)
 			CHECK(x.learned_q16 == 0u, "%s: only a reset forgets", nm);
 		}
 
-		/* A CLEAN HOLD LETS THE NEXT ASK FOR A LITTLE MORE -- between holds,
-		 * never during one */
+		/* AND IT DOES NOT CREEP BACK UP: not during a hold, and not between
+		 * holds however long and clean they are. One speed, and the same
+		 * one next time. */
 		st_scr_xport_reset(&x);
 		x.learned_q16 = ST_RS_ONE;
-		for (i = 0; i < ST_SCR_SH_CLEAN - 1u; i++) {
-			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
-		}
-		CHECK(x.ceil_q16 == ST_RS_ONE, "%s: a hold starts at what was learned and does "
-		      "not rise (%u)", nm, (unsigned)x.ceil_q16);
-		ceil_rest(&x, 2u);
-		CHECK(x.learned_q16 == ST_RS_ONE, "%s: a clean hold one block short of %u: nothing "
-		      "more is asked next time", nm, ST_SCR_SH_CLEAN);
-		for (i = 0; i < ST_SCR_SH_CLEAN + 5u; i++) {
-			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
-			if (x.ceil_q16 != ST_RS_ONE) {
-				break;
-			}
-		}
-		CHECK(i == ST_SCR_SH_CLEAN + 5u, "%s: not during the hold (block %u)", nm, (unsigned)i);
-		ceil_rest(&x, 2u);
-		CHECK(x.learned_q16 == ST_RS_ONE + (ST_RS_ONE >> ST_SCR_SH_PROBE_SHIFT),
-		      "%s: a clean hold of %u blocks: the next starts a thirty-second higher (%u)",
-		      nm, ST_SCR_SH_CLEAN + 5u, (unsigned)x.learned_q16);
-		for (i = 0; i < 40u && x.learned_q16 != 0u; i++) {
-			uint32_t k;
+		{
+			uint32_t h;
 
-			for (k = 0; k < ST_SCR_SH_CLEAN + 5u; k++) {
-				(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+			for (h = 0; h < 8u; h++) {
+				for (i = 0; i < 600u; i++) {
+					(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+					if (x.ceil_q16 != ST_RS_ONE) {
+						break;
+					}
+				}
+				CHECK(i == 600u && vabs(&x) == ST_RS_ONE,
+				      "%s: clean hold %u: the ceiling moved (block %u, %u)", nm,
+				      (unsigned)h + 1u, (unsigned)i, (unsigned)x.ceil_q16);
+				ceil_rest(&x, 3u);
+				CHECK(x.learned_q16 == ST_RS_ONE,
+				      "%s: after clean hold %u the next would start at %u, not %u",
+				      nm, (unsigned)h + 1u, (unsigned)x.learned_q16, (unsigned)ST_RS_ONE);
 			}
-			ceil_rest(&x, 2u);
 		}
-		CHECK(x.learned_q16 == 0u && i < 40u,
-		      "%s: and clean holds bring it back to the limit (%u more)", nm, (unsigned)i);
 
 		/* ENOUGH, BUT NOT JUST NOW: one cap, long after arriving, and again
 		 * later. The first is let pass; each one after takes a sixteenth
@@ -1812,7 +1803,7 @@ static void case_scrub_ceiling(void)
 		CHECK(x.ceil_dir == 0, "%s: at rest there is no ceiling", nm);
 		(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
 		(void)ceil_blk(&x, -d, ST_SCR_CAP_FREE);
-		CHECK(x.ceil_dir == -d && x.run_n == 1u,
+		CHECK(x.ceil_dir == -d && !x.arrived && x.shorts == 0u,
 		      "%s: a turn is a new hold in the new direction", nm);
 	}
 
@@ -1984,6 +1975,46 @@ static void case_scrub_ceiling(void)
 					      "%u.%03ux, %u swings, %u steps", nm, (unsigned)avail[a],
 					      X1000(t2.vmin), X1000(t2.vmax), (unsigned)t2.swings,
 					      (unsigned)drops2);
+				}
+
+				/* AND AGAIN, SIX TIMES. No hold after the first relearns:
+				 * what one found, the next starts at -- it is not pushed a
+				 * little over the edge every few holds to find it again. */
+				if (!healthy) {
+					uint32_t h, drops6 = 0u, swings6 = 0u, hi = 0u, lo = UINT32_MAX;
+
+					for (h = 0; h < 6u; h++) {
+						steady_t t6;
+
+						cmd_blocks(CMD_REST, 40u);
+						cmd_blocks(go, 150u);
+						steady_reset(&t6, ST_RS_ONE / 100u);
+						for (i = 0; i < 560u; i++) {            /* 3 s each */
+							cmd_blocks(sh, 1u);
+							drops6 += SCR.ceil_dropped ? 1u : 0u;
+							if (i >= 64u) {
+								steady_feed(&t6, vabs(&SCR));
+							}
+						}
+						swings6 += t6.swings;
+						if (t6.vmax > hi) {
+							hi = t6.vmax;
+						}
+						if (t6.vmin < lo) {
+							lo = t6.vmin;
+						}
+					}
+					printf("    %s, streamer %u us, six more holds of 3 s: %u.%03ux .. "
+					       "%u.%03ux across all six, %u swings, ceiling lowered %u "
+					       "times\n", nm, (unsigned)avail[a], X1000(lo), X1000(hi),
+					       (unsigned)swings6, (unsigned)drops6);
+					CHECK(drops6 == 0u && swings6 == 0u,
+					      "%s %u us: SIX MORE HOLDS, and %u of them had to relearn "
+					      "(%u swings)", nm, (unsigned)avail[a], (unsigned)drops6,
+					      (unsigned)swings6);
+					CHECK(hi - lo <= ST_RS_ONE / 16u,
+					      "%s %u us: six holds ran at speeds %u apart", nm,
+					      (unsigned)avail[a], (unsigned)(hi - lo));
 				}
 
 				/* RELEASE: the hand comes off, the tape goes back to the

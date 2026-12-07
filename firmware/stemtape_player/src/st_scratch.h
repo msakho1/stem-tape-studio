@@ -544,10 +544,18 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * AND IT IS REMEMBERED. What a hold learned is where the next one starts --
  * the tape climbs straight to a speed storage is known to hold, and stays
  * there, instead of climbing to 1.5x and being knocked down again each time.
- * A long hold with nothing short in it lets the NEXT one ask for a
- * thirty-second more, so the speed finds its way back up, between holds,
- * if what was in the way has gone. Stopping the transport does not forget it
- * (st_scr_xport_rest()); only power does.
+ * Stopping the transport does not forget it (st_scr_xport_rest()); only power
+ * does.
+ *
+ * AND IT DOES NOT CREEP BACK UP BETWEEN HOLDS EITHER. The first st80 let a
+ * long clean hold raise the next one a thirty-second, so the speed could
+ * recover if what was in the way had gone. On the storage model that meant
+ * two holds in every six were pushed just over what storage holds and had to
+ * find it out again -- a brief wobble every few holds, for ever, on a device
+ * whose supply had not changed at all. A held rocker is to give one speed,
+ * and the same one next time. What it costs is that a shuttle slowed by
+ * something temporary stays slowed until the power is cycled; "lrn=" says
+ * what it is.
  *
  * WHAT IT DOES NOT TOUCH. With storage that keeps up, no window is ever
  * short, the ceiling is ST_SCR_SUSTAIN_Q16 from the first block to the last
@@ -569,8 +577,6 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
 #define ST_SCR_SH_MARGIN_SHIFT 4                     /* settle 1/16 under the supply */
 #define ST_SCR_SH_STEP_SHIFT  4                      /* a recurring hiccup: 1/16 down */
 #define ST_SCR_SH_DEEP_SHIFT  3                      /* ...a deep one: 1/8            */
-#define ST_SCR_SH_CLEAN       375u                   /* a clean hold this long (2 s) */
-#define ST_SCR_SH_PROBE_SHIFT 5                      /* ...lets the next ask 1/32 more */
 #define ST_SCR_CEIL_FLOOR_Q16 (ST_RS_ONE / 2u)       /* never asked to shuttle slower */
 _Static_assert(ST_SCR_SH_WIN % 4u == 0u && ST_SCR_SH_WIN <= 255u,
 	       "a window is a whole number of st73's four-block easings");
@@ -600,7 +606,6 @@ typedef struct {
 	uint32_t learned_q16; /* where the next hold starts; 0 = at the limit */
 	uint32_t win_sum;     /* this window: the tape's speeds, summed */
 	uint32_t win_min;     /* ... and the slowest of them */
-	uint16_t run_n;       /* blocks this hold has lasted (saturating) */
 	uint32_t v_last;      /* the speed it had on the block before */
 	uint8_t  win_n;       /* blocks in this window */
 	uint8_t  win_hits;    /* ...on which storage pushed the tape down (saturating) */
@@ -613,8 +618,8 @@ typedef struct {
 	bool     lowered;     /* this hold has had its ceiling lowered */
 	bool     ceil_dropped; /* this block: the ceiling came down */
 	bool     win_short;   /* this block: a window closed, and it was short */
-	bool     song_edge;   /* this block: the edge in front is the song's own
-			       * (st_scr_xport_edge()); cleared when read */
+	bool     song_edge;   /* the NEXT block: the edge in front is the song's own
+			       * (st_scr_xport_edge()); taken and cleared by it */
 } st_scr_xport_t;
 
 static inline void st_scr_xport_reset(st_scr_xport_t *x)
@@ -679,13 +684,6 @@ static inline void st_scr_ceiling_end(st_scr_xport_t *x)
 	}
 	if (x->lowered) {
 		x->learned_q16 = x->ceil_q16;
-	} else if (x->learned_q16 != 0u && x->shorts == 0u && x->run_n >= ST_SCR_SH_CLEAN) {
-		/* Long, and nothing short in it: the next may ask for a little
-		 * more. BETWEEN holds -- never during one. */
-		x->learned_q16 += x->learned_q16 >> ST_SCR_SH_PROBE_SHIFT;
-		if (x->learned_q16 >= ST_SCR_SUSTAIN_Q16) {
-			x->learned_q16 = 0u;
-		}
 	}
 	x->ceil_dir = 0;
 }
@@ -696,14 +694,14 @@ static inline void st_scr_ceiling_end(st_scr_xport_t *x)
  * there is to measure; `cap` is not consulted: what storage allowed is
  * already in what the tape did. Returns the most a scrub may ask for.
  */
-static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, int32_t v_q16)
+static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, int32_t v_q16,
+				      bool song_edge)
 {
 	uint32_t vmag;
 
 	x->ceil_dropped = false;
 	x->win_short    = false;
 	if (!scrub) {
-		x->song_edge = false;
 		st_scr_ceiling_end(x);
 		return ST_SCR_SUSTAIN_Q16;
 	}
@@ -711,7 +709,6 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		st_scr_ceiling_end(x);                 /* a turn ends the other one */
 		x->ceil_dir   = (int8_t)dir;
 		x->ceil_q16   = (x->learned_q16 != 0u) ? x->learned_q16 : ST_SCR_SUSTAIN_Q16;
-		x->run_n      = 0u;
 		x->win_n      = 0u;
 		x->win_sum    = 0u;
 		x->win_min    = UINT32_MAX;
@@ -724,9 +721,6 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		x->prev_short = false;
 		x->lowered    = false;
 	}
-	if (x->run_n != UINT16_MAX) {
-		x->run_n++;
-	}
 	/* The speed the tape has, in the direction it is being taken. Still
 	 * turning counts as none. */
 	if (dir > 0) {
@@ -735,11 +729,10 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 		vmag = (v_q16 < 0) ? (uint32_t)(-v_q16) : 0u;
 	}
 
-	if (x->song_edge) {
+	if (song_edge) {
 		/* THE END OF THE SONG IS NOT A SHORTAGE. The governor is easing
 		 * the tape into the first or last frame; whatever this window
 		 * had seen is put down, and nothing is concluded from it. */
-		x->song_edge  = false;
 		x->win_n      = 0u;
 		x->win_hits   = 0u;
 		x->win_sum    = 0u;
@@ -850,7 +843,7 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, in
 /* BEFORE st_scr_xport_block(), every block: is the edge the governor's cap
  * was taken from the song's own first or last frame (st_transport.h,
  * st_xport_edge_is_song())? A caller with nothing to say need not call it:
- * the answer is consumed by the block it was given for. */
+ * the answer is taken, and cleared, by the block it was given for. */
 static inline void st_scr_xport_edge(st_scr_xport_t *x, bool song_edge)
 {
 	x->song_edge = song_edge;
@@ -893,9 +886,12 @@ static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
 	const int dir = st_scr_cmd_dir(cmd);
 	const uint8_t seq = (uint8_t)((cmd & ST_SCR_CMD_SEQ_MASK) >> ST_SCR_CMD_SEQ_SHIFT);
 	const bool scrub = on && dir != 0 && (cmd & ST_SCR_CMD_SCRUB) != 0u;
+	/* st80: said for THIS block (st_scr_xport_edge()), and for no other */
+	const bool song_edge = x->song_edge;
 	int32_t target, free_target, d;
 	uint32_t want, mag;
 
+	x->song_edge = false;
 	x->governed = false;
 	x->struck   = false;
 	if (!x->active) {
@@ -912,18 +908,18 @@ static inline bool st_scr_xport_block(st_scr_xport_t *x, uint32_t cmd,
 	if (!on) {
 		target = free_target = (int32_t)normal_q16;
 		x->dir = 0;
-		(void)st_scr_ceiling(x, false, 0, 0);
+		(void)st_scr_ceiling(x, false, 0, 0, false);
 	} else if (dir == 0) {
 		target = free_target = 0;
 		x->dir = 0;
 		x->stroke_q16 = ST_SCR_DRAG_Q16;
-		(void)st_scr_ceiling(x, false, 0, 0);
+		(void)st_scr_ceiling(x, false, 0, 0, false);
 	} else {
 		const uint32_t cap = (cap_q16 < ST_SCR_CRAWL_Q16) ? ST_SCR_CRAWL_Q16
 								    : cap_q16;
 		/* st80: what a shuttle asks for. SUSTAIN unless this device's
 		 * storage has shown that it cannot be held. */
-		const uint32_t ceil = st_scr_ceiling(x, scrub, dir, x->v_q16);
+		const uint32_t ceil = st_scr_ceiling(x, scrub, dir, x->v_q16, song_edge);
 
 		/* A NEW STROKE: a direction that was not being commanded, or
 		 * the same direction pressed again. */

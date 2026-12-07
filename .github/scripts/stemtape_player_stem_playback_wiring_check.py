@@ -2544,7 +2544,7 @@ def main() -> int:
             "g_stem_scr_diag.learned_q16 = s_scr.learned_q16;" in sab and
             len(re.findall(r"\bst_scr_xport_block\(", full_src)) == 1 and
             not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|learned_q16|win_sum|win_min|win_n|"
-                          r"win_hits|v_last|run_n|arrive_n|grace_n|shorts|arrived|prev_short|"
+                          r"win_hits|v_last|arrive_n|grace_n|shorts|arrived|prev_short|song_edge|"
                           r"lowered)\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
             not re.search(r"\bst_scr_ceiling\(", full_src) and
             len(re.findall(r"\bst_scr_xport_rest\(&s_scr\);", full_src)) == 1 and
