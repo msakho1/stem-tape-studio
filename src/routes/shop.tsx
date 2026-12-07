@@ -145,7 +145,7 @@ function ShopPage() {
         <h1 className="mt-10 font-mono text-[26px] uppercase tracking-[0.06em] text-[var(--ink)] md:text-[32px]">
           Stem Tape for SP-1
         </h1>
-        <p className="mt-2 font-mono text-[15px] text-[var(--ink)] underline underline-offset-4">$175</p>
+        <p className="mt-2 font-mono text-[15px] text-[var(--ink)] underline underline-offset-4">$1</p>
 
         <p className="mt-5 max-w-md font-mono text-[12px] leading-[1.9] text-[var(--ink-dim)]">
           Teenage Engineering SP-1, fully loaded with Stem Tape.

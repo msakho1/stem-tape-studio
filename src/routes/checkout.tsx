@@ -18,7 +18,7 @@ export const Route = createFileRoute("/checkout")({
       { title: "SP-1 Checkout — STEM TAPE" },
       { name: "description", content: "Buy a Teenage Engineering SP-1 with Stem Tape installed. Secure on-site checkout and shipping within the United States." },
       { property: "og:title", content: "SP-1 Checkout — STEM TAPE" },
-      { property: "og:description", content: "A ready-to-play SP-1 with Stem Tape. $175 USD, including tax." },
+      { property: "og:description", content: "A ready-to-play SP-1 with Stem Tape. $1 USD, including tax." },
       { property: "og:type", content: "website" },
       { property: "og:image", content: hero.url },
       { name: "twitter:card", content: "summary_large_image" },
@@ -53,7 +53,7 @@ function CheckoutPage() {
             <h2 className="font-mono text-base uppercase tracking-[0.06em]">{SP1.name}</h2>
             <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">Installed, configured and individually tested.<br />One ready-to-play device.</p>
             <dl className="mt-6 grid gap-3 border-t border-[var(--bench-line)] pt-4 font-mono text-[11px]">
-              <div className="flex justify-between gap-4"><dt>SP-1 × 1</dt><dd>$175.00 USD</dd></div>
+              <div className="flex justify-between gap-4"><dt>SP-1 × 1</dt><dd>$1.00 USD</dd></div>
               <div className="flex justify-between gap-4 text-[var(--ink-dim)]"><dt>Sales tax</dt><dd>Included</dd></div>
               <div className="flex justify-between gap-4 text-[var(--ink-dim)]"><dt>Shipping</dt><dd>{shipping === null ? "Calculated next" : `$${(shipping/100).toFixed(2)}`}</dd></div>
               {shipping !== null && <div className="flex justify-between gap-4 border-t border-[var(--bench-line)] pt-3"><dt>Total</dt><dd>${((SP1.amount+shipping)/100).toFixed(2)} USD</dd></div>}

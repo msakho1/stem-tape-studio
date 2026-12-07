@@ -1,11 +1,11 @@
 /** Confirmed merchant terms. Payment readiness is independent of display pricing. */
 export const SP1 = {
   name: "Stem Tape for SP-1",
-  amount: 17500,
+  amount: 100, // TEMP live test; restore 17500 + price_1UjuBvBiGQjNxzb7Zm8Qx6WG
   currency: "usd",
   taxBehavior: "inclusive",
   countries: ["US"],
-  priceId: "price_1UjuBvBiGQjNxzb7Zm8Qx6WG",
+  priceId: "price_1UjvITBiGQjNxzb7QbZkuVVC",
 } as const;
 
 export const SP1_PARCEL = {
