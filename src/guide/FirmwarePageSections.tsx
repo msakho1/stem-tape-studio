@@ -39,7 +39,6 @@ export function FirmwareDownload() {
     ["Release date", rel?.releaseDate ?? "—"],
     ["File size", rel ? formatBytes(rel.sizeBytes) : "—"],
     ["Compatible device", "SP-1"],
-    ["SHA-256", rel?.sha256 ?? "—"],
   ];
   return (
     <section className="st-section w-full" aria-labelledby="fw-title">

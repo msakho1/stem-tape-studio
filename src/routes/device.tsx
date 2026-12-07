@@ -1,3 +1,4 @@
+import { formatSize } from "@/device/formatSize";
 /**
  * SP-1 companion uploader — consumer workflow.
  *
@@ -112,7 +113,7 @@ function reportStorage(): ReportStorage | null {
   try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
 }
 
-const fmtMiB = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
+const fmtSize = formatSize;
 const fmtClock = (s: number) => {
   if (!Number.isFinite(s) || s < 0) return "—";
   const m = Math.floor(s / 60);
@@ -581,8 +582,8 @@ function DevicePage() {
         setPrepDetail("Audio processed");
         say(
           cached
-            ? `Reused prepared audio for “${title || "untitled"}” (${fmtMiB(m.totalBytes)}).`
-            : `Prepared “${title || "untitled"}” · ${fmtDur(m.durationSeconds)} · ${fmtMiB(m.totalBytes)}.`,
+            ? `Reused prepared audio for “${title || "untitled"}” (${fmtSize(m.totalBytes)}).`
+            : `Prepared “${title || "untitled"}” · ${fmtDur(m.durationSeconds)} · ${fmtSize(m.totalBytes)}.`,
           "success",
         );
       } catch (e) {
@@ -667,7 +668,7 @@ function DevicePage() {
       checkpoint: "starting",
     });
     say(
-      `Upload started · “${title || "untitled"}” · ${fmtMiB(total)} · ${sectorsTotal} sectors · fast verified-sector transfer.`,
+      `Upload started · “${title || "untitled"}” · ${fmtSize(total)} · ${sectorsTotal} sectors · fast verified-sector transfer.`,
     );
     let lastStage = "";
     let lastCheckpoint = 0;
@@ -709,7 +710,7 @@ function DevicePage() {
           if (sectors && (sectors - lastCheckpoint >= 64 || sectors === (p.sectorsTotal ?? sectorsTotal))) {
             lastCheckpoint = sectors;
             say(
-              `Verified ${sectors}/${p.sectorsTotal ?? sectorsTotal} sectors · ${fmtMiB(verifiedBytes)} confirmed from SP-1 storage.`,
+              `Verified ${sectors}/${p.sectorsTotal ?? sectorsTotal} sectors · ${fmtSize(verifiedBytes)} confirmed from SP-1 storage.`,
             );
           }
           if ((p.retries ?? 0) > lastRetries) {
@@ -735,7 +736,7 @@ function DevicePage() {
           "success",
         );
         say(
-          `Uploaded and verified in ${secs.toFixed(1)}s · ${(total / 1048576 / Math.max(secs, 0.001)).toFixed(2)} MiB/s verified payload · ${out.retries} retries.`,
+          `Uploaded and verified in ${secs.toFixed(1)}s · ${formatSize(total / Math.max(secs, 0.001))}/s verified payload · ${out.retries} retries.`,
           "success",
         );
         // reload — the screen always shows what the device actually holds
@@ -1163,7 +1164,7 @@ function DevicePage() {
                   <p className="font-mono text-[14px] text-[var(--ink)]">No song on this SP-1 yet.</p>
                   <p className="mt-1 font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
                     The SP-1 is working fine — it just hasn’t been given a song. Load four stems
-                    below and upload; there is room for up to {fmtMiB(storage.maxSongBytes)}.
+                    below and upload; there is room for up to {fmtSize(storage.maxSongBytes)}.
                   </p>
                 </div>
               ) : (
@@ -1179,7 +1180,7 @@ function DevicePage() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-mono text-[15px] text-[var(--ink)]">{s.title}</p>
                         <p className="mt-1 font-mono text-[11px] text-[var(--ink-faint)]">
-                          {fmtDur(s.durationSeconds)} · {fmtMiB(s.sizeBytes)}
+                          {fmtDur(s.durationSeconds)} · {fmtSize(s.sizeBytes)}
                           {s.artist ? ` · ${s.artist}` : ""}
                         </p>
                       </div>
@@ -1216,13 +1217,13 @@ function DevicePage() {
                 <p className="mt-2 font-mono text-[12px] text-[var(--ink-dim)]" data-testid="storage-line">
                   {canAddAnother ? (
                     <>
-                      <span className="text-[var(--ink)]">{fmtMiB(storage.freeBytes)} free</span> of{" "}
-                      {fmtMiB(storage.capacityBytes)}
+                      <span className="text-[var(--ink)]">{fmtSize(storage.freeBytes)} free</span> of{" "}
+                      {fmtSize(storage.capacityBytes)}
                     </>
                   ) : (
                     <>
-                      <span className="text-[var(--ink)]">{fmtMiB(storage.usedBytes)}</span> of{" "}
-                      {fmtMiB(storage.capacityBytes)} used
+                      <span className="text-[var(--ink)]">{fmtSize(storage.usedBytes)}</span> of{" "}
+                      {fmtSize(storage.capacityBytes)} used
                     </>
                   )}
                 </p>
@@ -1493,14 +1494,14 @@ function DevicePage() {
               {canAddAnother ? (
                 <>
                   Adding a song keeps the songs already on the SP-1.
-                  {connection.status === "ready" && ` Up to ${fmtMiB(storage.freeBytes)}.`}
+                  {connection.status === "ready" && ` Up to ${fmtSize(storage.freeBytes)}.`}
                 </>
               ) : (
                 <>
                   Uploading replaces the song on the SP-1. The song already on it keeps playing
                   until the new one is completely stored and checked.
                   {connection.status === "ready" &&
-                    ` Replaces the current song. Up to ${fmtMiB(storage.maxSongBytes)}.`}
+                    ` Replaces the current song. Up to ${fmtSize(storage.maxSongBytes)}.`}
                 </>
               )}
             </p>
@@ -1514,7 +1515,7 @@ function DevicePage() {
                 Uploaded and verified. Press Play on your SP-1.
               </p>
               <p className="mt-1 font-mono text-[12px] text-[var(--ink-dim)]">
-                {fmtMiB(result.bytesWritten)} stored and read back off the SP-1 to confirm it
+                {fmtSize(result.bytesWritten)} stored and read back off the SP-1 to confirm it
                 matches.
               </p>
               <button className="st-btn mt-3" data-testid="replace-song" onClick={replaceSong}>
@@ -1539,7 +1540,7 @@ function DevicePage() {
                           : prepState !== "ready"
                             ? "Preparing audio…"
                             : capacity.status === "insufficient"
-                              ? `This song needs more room than the ${fmtMiB(storage.maxSongBytes)} your SP-1 can hold.`
+                              ? `This song needs more room than the ${fmtSize(storage.maxSongBytes)} your SP-1 can hold.`
                               : "Checking your SP-1…"}
                     </p>
                   )}

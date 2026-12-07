@@ -1,3 +1,4 @@
+import { formatSize } from "@/device/formatSize";
 /**
  * Device-management model for the SP-1 screen.
  *
@@ -223,7 +224,7 @@ export function phaseIndex(phase: string): number {
   return i < 0 ? -1 : i;
 }
 
-const fmtBytes = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
+const fmtBytes = formatSize;
 const fmtCount = (n: number) => n.toLocaleString("en-US");
 
 export interface FailureCopy {

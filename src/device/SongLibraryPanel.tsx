@@ -1,3 +1,4 @@
+import { formatSize } from "@/device/formatSize";
 /**
  * st78 song library on /device: upgrade / erase cards, storage, device
  * playlist (drag to reorder — no audio re-sent), per-song actions, batch
@@ -18,7 +19,7 @@ import {
 import { INIT_FLAG, contentIdHex, descriptorBpm, descriptorDurationSeconds, type UploadStats, type LibInfo } from "@/sp1/library/frame";
 import { batchSongFor, imageFor, type LibraryStore, type LocalSong } from "@/sp1/library/localLibrary";
 
-const MiB = (b: number) => `${(b / 1048576).toFixed(1)} MiB`;
+const fmtSize = formatSize;
 const dur = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 export interface SongLibraryPanelProps {
@@ -410,12 +411,12 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
 
         {info && (
           <div data-testid="lib-storage" className="font-mono text-[12px] text-[var(--ink-dim)]">
-            <p className="text-[var(--ink)]">{MiB(bytes(info.freeBlocks))} free</p>
+            <p className="text-[var(--ink)]">{fmtSize(bytes(info.freeBlocks))} free</p>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-sm border border-[var(--ink-faint)]">
               <div className="h-full bg-[var(--ink)]" style={{ width: `${usedPct}%` }} />
             </div>
             <p className="mt-2">
-              {MiB(bytes(info.usedBlocks))} used of {MiB(bytes(info.totalBlocks))} · largest song that fits {MiB(bytes(info.largestFreeBlocks))}
+              {fmtSize(bytes(info.usedBlocks))} used of {fmtSize(bytes(info.totalBlocks))} · largest song that fits {fmtSize(bytes(info.largestFreeBlocks))}
             </p>
           </div>
         )}
@@ -459,7 +460,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
                       {d.title || "untitled"}
                     </p>
                     <p className="truncate text-[11px] text-[var(--ink-dim)]">
-                      {d.artist ? `${d.artist} · ` : ""}{dur(descriptorDurationSeconds(d))} · {bpm ? `${bpm.toFixed(1)} BPM · ` : ""}{MiB(bytes(d.blockCount))}
+                      {d.artist ? `${d.artist} · ` : ""}{dur(descriptorDurationSeconds(d))} · {bpm ? `${bpm.toFixed(1)} BPM · ` : ""}{fmtSize(bytes(d.blockCount))}
                       {" · "}{loc ? "in your library" : "device only"}
                       {verify[s.id] ? ` · ${verify[s.id]}` : ""}
                     </p>
@@ -476,7 +477,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
                     <div className="col-span-full grid gap-1 font-mono text-[12px]" data-testid="lib-replace-picker">
                       <p className="text-[var(--ink-dim)]">Replace with (keeps its place in the playlist):</p>
                       {visibleLocal.map((l) => (
-                        <button key={l.localId} className="st-btn st-btn--quiet text-left" onClick={() => void doReplace(s.id, l)}>{l.title || "untitled"} · {MiB(l.blockCount * 512)}</button>
+                        <button key={l.localId} className="st-btn st-btn--quiet text-left" onClick={() => void doReplace(s.id, l)}>{l.title || "untitled"} · {fmtSize(l.blockCount * 512)}</button>
                       ))}
                     </div>
                   )}
@@ -529,7 +530,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
                   <div className="min-w-0">
                     <p className="truncate text-[var(--ink)]">{l.title || "untitled"}</p>
                     <p className="truncate text-[11px] text-[var(--ink-dim)]">
-                      {dur(l.durationSeconds)} · {l.bpm ? `${l.bpm.toFixed(1)} BPM · ` : ""}{MiB(l.blockCount * 512)} · {on ? "on this device" : blocked ?? "not on this device"}
+                      {dur(l.durationSeconds)} · {l.bpm ? `${l.bpm.toFixed(1)} BPM · ` : ""}{fmtSize(l.blockCount * 512)} · {on ? "on this device" : blocked ?? "not on this device"}
                     </p>
                   </div>
                   <button className="st-btn st-btn--quiet" disabled={!!busy} onClick={() => removeLocal(l.localId)} aria-label={`Remove ${l.title} from this computer`}>Remove</button>
@@ -571,7 +572,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
               {batch.running ? `Sending “${batch.current ?? ""}” · ${Math.round(batch.songFraction * 100)}%` : batch.stopped ? `Stopped: ${batch.stopped}` : "All done"}
             </p>
             <p className="text-[var(--ink-dim)]" data-testid="lib-batch-rate">
-              {MiB(batch.sentBytes)} of {MiB(batch.totalBytes)} · {(batch.bytesPerSecond / 1024).toFixed(0)} KiB/s
+              {fmtSize(batch.sentBytes)} of {fmtSize(batch.totalBytes)} · {formatSize(batch.bytesPerSecond)}/s
               {batch.running && batch.etaSeconds !== null ? ` · ${dur(batch.etaSeconds)} left` : ""}
             </p>
             {batch.running && <Button variant="ghost" size="sm" className="st-btn st-btn--quiet justify-self-start" onClick={() => cancel.current?.abort()}>Cancel upload</Button>}

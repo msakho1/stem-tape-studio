@@ -1,12 +1,19 @@
 /** Confirmed merchant terms. Payment readiness is independent of display pricing. */
 export const SP1 = {
   name: "Stem Tape for SP-1",
-  amount: 100, // TEMP live test; restore 17500 + price_1UjuBvBiGQjNxzb7Zm8Qx6WG
+  amount: 17500,
   currency: "usd",
   taxBehavior: "inclusive",
   countries: ["US"],
-  priceId: "price_1UjvITBiGQjNxzb7QbZkuVVC",
+  priceId: "price_1UjuBvBiGQjNxzb7Zm8Qx6WG",
 } as const;
+
+/** Units for sale: paid $175 checkouts created on/after `since` (unix s) count against `units`. */
+export const SP1_INVENTORY = { units: 3, since: 1796653000 } as const;
+
+export function unitsLeft(paidSales: number): number {
+  return Math.max(0, SP1_INVENTORY.units - paidSales);
+}
 
 export const SP1_PARCEL = {
   length: "4", width: "4", height: "3", distance_unit: "in",

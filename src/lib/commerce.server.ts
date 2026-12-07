@@ -1,4 +1,4 @@
-import { SP1, SP1_PARCEL, SHIPPING_ORIGIN } from "@/commerce/catalog";
+import { SP1, SP1_PARCEL, SHIPPING_ORIGIN, SP1_INVENTORY, unitsLeft } from "@/commerce/catalog";
 import { shipmentSchema, validateShipment, rateCents } from "@/commerce/shipping";
 import type { Delivery } from "@/commerce/shipping";
 import { SUPPORT_PRODUCT, SUPPORT_TIERS, supportAmountSchema } from "@/commerce/support";
@@ -73,8 +73,21 @@ export async function quoteShipping(delivery: Delivery) {
   return {shipmentId:shipment.object_id, rates};
 }
 
+/** Paid SP-1 sales since inventory was set, counted from Stripe (the order record). */
+export async function sp1Stock() {
+  let sold = 0, after = "";
+  for (let page = 0; page < 10; page++) {
+    const r = await stripe(`checkout/sessions?limit=100&status=complete&created[gte]=${SP1_INVENTORY.since}&expand[]=data.line_items${after}`);
+    for (const s of r.data) if (s.payment_status === "paid" && s.metadata?.project === "stem-tape" && s.line_items?.data?.[0]?.price?.id === SP1.priceId) sold++;
+    if (!r.has_more || !r.data.length) break;
+    after = `&starting_after=${r.data[r.data.length - 1].id}`;
+  }
+  return {left: unitsLeft(sold)};
+}
+
 export async function startCheckout(input: {shipmentId:string; rateId:string; email:string; requestId:string; origin:string}) {
   const config = await checkoutConfig();
+  if ((await sp1Stock()).left <= 0) throw new Error("The SP-1 is sold out.");
   const shipment = shipmentSchema.parse(await shippo(`shipments/${input.shipmentId}/`));
   validateShipment(shipment, Date.now(), config.live);
   const rate = shipment.rates.find(r => r.object_id === input.rateId);

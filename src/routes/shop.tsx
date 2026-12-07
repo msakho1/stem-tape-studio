@@ -3,6 +3,10 @@ import { useState } from "react";
 import hero from "@/assets/sp1-hero-grey.png.asset.json";
 import whiteSide from "@/assets/sp1-white-side.png.asset.json";
 import { SiteHeader } from "@/components/SiteHeader";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { SP1 } from "@/commerce/catalog";
+import { getSp1Stock } from "@/lib/commerce.functions";
 
 const GALLERY = [
   { url: hero.url, alt: "Teenage Engineering SP-1 with Stem Tape — front view on grey" },
@@ -82,6 +86,9 @@ function ShopPage() {
   const [open, setOpen] = useState<string | null>(null);
   const [shot, setShot] = useState(0);
   const current = GALLERY[shot] ?? GALLERY[0]!;
+  const fetchStock = useServerFn(getSp1Stock);
+  const { data: stock } = useQuery({ queryKey: ["sp1-stock"], queryFn: () => fetchStock() });
+  const soldOut = stock?.left === 0;
 
 
   return (
@@ -145,7 +152,12 @@ function ShopPage() {
         <h1 className="mt-10 font-mono text-[26px] uppercase tracking-[0.06em] text-[var(--ink)] md:text-[32px]">
           Stem Tape for SP-1
         </h1>
-        <p className="mt-2 font-mono text-[15px] text-[var(--ink)] underline underline-offset-4">$1</p>
+        <p className="mt-2 font-mono text-[15px] text-[var(--ink)] underline underline-offset-4">${SP1.amount / 100}</p>
+        {stock?.left != null && (
+          <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--ink-dim)]" data-testid="sp1-stock">
+            {stock.left > 0 ? `${stock.left} left` : "sold out"}
+          </p>
+        )}
 
         <p className="mt-5 max-w-md font-mono text-[12px] leading-[1.9] text-[var(--ink-dim)]">
           Teenage Engineering SP-1, fully loaded with Stem Tape.
@@ -156,12 +168,16 @@ function ShopPage() {
         </p>
 
         {/* actions */}
+        {soldOut ? (
+          <p className="mt-7 block w-full border border-[var(--bench-line)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--ink-dim)]">sold out</p>
+        ) : (
         <Link
           to="/checkout"
           className="mt-7 block w-full bg-[var(--ink)] px-4 py-4 text-center font-mono text-[11px] uppercase tracking-[0.22em] text-[var(--bench)] transition-opacity hover:opacity-90"
         >
           buy an sp-1
         </Link>
+        )}
 
         {/* accordions */}
         <div className="mt-8 border-t border-[var(--bench-line)]">

@@ -43,3 +43,8 @@ export const getSupportPaymentStatus=createServerFn({method:"GET"}).inputValidat
   const {supportPaymentStatus}=await import("./commerce.server");
   return supportPaymentStatus(data.sessionId);
 });
+export const getSp1Stock = createServerFn({method:"GET"}).handler(async () => {
+  const {sp1Stock} = await import("./commerce.server");
+  try { return {ok:true as const, ...await sp1Stock()}; }
+  catch { return {ok:false as const, left:null}; }
+});
