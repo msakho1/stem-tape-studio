@@ -97,6 +97,7 @@ export function FirmwareDownload() {
         </dd>
       </dl>
       <ThirdPartyLicenses />
+      <Acknowledgments />
     </section>
   );
 }
@@ -132,6 +133,36 @@ function ThirdPartyLicenses() {
           <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-words border border-[var(--bench-line)] bg-[var(--bench)] p-3 font-mono text-[10.5px] leading-[1.7] text-[var(--ink-dim)]">
             {SP1_TAPE_LOOPER_LICENSE}
           </pre>
+        </div>
+      </LessonDrawer>
+    </div>
+  );
+}
+
+const ACK_PARAGRAPHS = [
+  "STEM TAPE would not have been possible without the work, curiosity and ingenuity of the SP-1 development community.",
+  "A special thank you to Teenage Engineering, Kanye West, Chattock, Solderless, Technics and the wider SP-1 developer community for creating the hardware, tools and technical foundations that made this project possible.",
+  "STEM TAPE was developed building upon these foundations to explore new creative possibilities for the SP-1.",
+  "Thank you to everyone who continues to experiment, share knowledge and push the boundaries of what this little instrument can do.",
+];
+
+function Acknowledgments() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-3">
+      <LessonDrawer
+        testId="fw-acknowledgments"
+        title="Acknowledgments"
+        meta="Thank you"
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+      >
+        <div className="grid gap-3 font-mono text-[11.5px] leading-[1.75] text-[var(--ink-dim)]">
+          <p className="m-0 uppercase tracking-[0.12em] text-[var(--ink)]">Thank you to the community</p>
+          {ACK_PARAGRAPHS.map((t) => (
+            <p key={t} className="m-0">{t}</p>
+          ))}
+          <p className="m-0 text-[var(--ink)]">— Mounir Sakho</p>
         </div>
       </LessonDrawer>
     </div>
