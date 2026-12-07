@@ -141,7 +141,7 @@ function ThirdPartyLicenses() {
 
 const ACK_PARAGRAPHS = [
   "STEM TAPE would not have been possible without the work, curiosity and ingenuity of the SP-1 development community.",
-  "A special thank you to Teenage Engineering, Kanye West, Chattock, Solderless, Futuremarc, Technics and the wider SP-1 developer community for creating the hardware, tools and technical foundations that made this project possible.",
+  "A special thank you to Teenage Engineering, Kanye West, Chattock, Solderless, Futuremarc and the wider SP-1 developer community for creating the hardware, tools and technical foundations that made this project possible.",
   "STEM TAPE was developed building upon these foundations to explore new creative possibilities for the SP-1.",
   "Thank you to everyone who continues to experiment, share knowledge and push the boundaries of what this little instrument can do.",
 ];
