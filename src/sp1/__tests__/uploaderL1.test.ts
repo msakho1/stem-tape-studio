@@ -183,7 +183,7 @@ describe("automatic tempo and downbeat", () => {
   it("low confidence still yields a usable value and never blocks", () => {
     const t = analyzeTiming([{ name: "vocal", channel: new Float32Array(64), sampleRate: 8000 }]);
     expect(t.bpm).toBeGreaterThan(0);
-    expect(timingLabel(t)).toMatch(/edit if needed|BPM/);
+    expect(timingLabel(t)).toMatch(/^\d+ BPM$/);
   });
 
   it("never says beat zero", () => {
@@ -195,7 +195,7 @@ describe("automatic tempo and downbeat", () => {
         origin: "drums",
         edited: false,
       }),
-    ).toBe("Tempo estimated at 92 BPM — edit if needed");
+    ).toBe("92 BPM");
     expect(
       timingLabel({
         bpm: 92,
@@ -204,7 +204,7 @@ describe("automatic tempo and downbeat", () => {
         origin: "drums",
         edited: false,
       }),
-    ).toBe("Detected: 92 BPM");
+    ).toBe("92 BPM");
   });
 });
 

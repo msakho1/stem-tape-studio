@@ -1390,13 +1390,6 @@ function DevicePage() {
               <span className="text-[var(--ink)]" data-testid="tempo">
                 {timingLabel(timing)}
               </span>
-              <button
-                className="st-btn st-btn--quiet"
-                data-testid="edit-timing"
-                onClick={() => setEditTiming((v) => !v)}
-              >
-                {editTiming ? "Done" : "Edit"}
-              </button>
             </div>
           )}
           {timing && editTiming && (

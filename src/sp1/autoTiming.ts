@@ -123,8 +123,5 @@ export function firstOnsetSeconds(sources: TimingSource[], floor = 0.01): number
 export function timingLabel(t: SongTiming | null): string {
   if (!t) return "Analysing tempo…";
   const bpm = Math.round(t.bpm);
-  if (t.edited) return `${bpm} BPM`;
-  return t.confidence === "high"
-    ? `Detected: ${bpm} BPM`
-    : `Tempo estimated at ${bpm} BPM — edit if needed`;
+  return `${bpm} BPM`;
 }
