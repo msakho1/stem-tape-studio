@@ -79,6 +79,24 @@ export interface HwFrame {
   caption: string;
 }
 
+/**
+ * Playback rate for every hardware-guide animation.
+ *
+ * Lesson timelines are authored in the firmware's own milliseconds, so they
+ * cannot be edited to slow the demo down without lying about the device.
+ * Instead the illustration advances its clock slower than wall time: one
+ * millisecond of timeline costs 1 / HW_GUIDE_PLAYBACK_RATE milliseconds of
+ * watching. Steps, fader travel, LED meters, beats and captions all slow
+ * together, so a gesture still looks the way the firmware performs it, just
+ * readable.
+ */
+export const HW_GUIDE_PLAYBACK_RATE = 0.4;
+
+/** Timeline milliseconds reached after `elapsedMs` of wall-clock watching. */
+export function hwGuideTimelineMs(elapsedMs: number): number {
+  return elapsedMs * HW_GUIDE_PLAYBACK_RATE;
+}
+
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** Firmware acknowledgement flash (ref §9.8): dark 0–40, on 40–110, dark 110–170, on 170–240, dark. */

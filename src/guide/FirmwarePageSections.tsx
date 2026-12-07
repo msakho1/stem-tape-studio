@@ -215,7 +215,7 @@ export function HardwareGuide() {
       <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
         Every gesture below is taken from the firmware itself. Open a lesson to read it and watch its animation. Coral
         outlines show which controls your hands use; the amber lights show what the SP-1’s own lights do. Animations
-        run at real speed unless marked.
+        play in slow motion at 40% of real speed; the timings quoted in the text are the firmware’s own.
       </p>
       <div className="mt-4 flex items-center justify-between gap-3">
         <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">

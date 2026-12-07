@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import svgMarkup from "@/assets/stem-tape-sp1-outline.svg?raw";
-import { evaluateTimeline, type HwTimeline } from "@/guide/hardwareTimeline";
+import { evaluateTimeline, hwGuideTimelineMs, type HwTimeline } from "@/guide/hardwareTimeline";
 
 /**
  * Timeline-driven variant of the shared SP-1 illustration. It injects the same
@@ -47,7 +47,7 @@ export const Sp1HardwareIllustration = memo(function Sp1HardwareIllustration({
     let raf = 0;
     let last = -1;
     const tick = (now: number) => {
-      const el = (now - start) % cycle;
+      const el = hwGuideTimelineMs(now - start) % cycle;
       // ~30 fps is plenty for brightness and travel.
       if (now - last > 32) {
         last = now;
