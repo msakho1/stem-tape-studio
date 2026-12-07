@@ -3460,7 +3460,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_fast_upload_mutations.py \
             audit/fast-upload-mutations.md | tee audit/fast-upload-mut.txt
-          grep -q 'All 65 mutations compile and turn their gate red' audit/fast-upload-mutations.md
+          grep -q 'All 68 mutations compile and turn their gate red' audit/fast-upload-mutations.md
           {
             echo '### Stem Tape fast upload stream, CRC-32 and the scrub ceiling (st79)'
             echo '```text'

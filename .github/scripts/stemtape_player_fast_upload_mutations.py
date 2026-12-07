@@ -391,8 +391,8 @@ MUTATIONS = [
      "cap every batch. The warble."),
 
     ("SC-2 one deep cap lowers a full-speed scrub", "SC", SCRATCH,
-     "\t\tif (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16 && x->arm_n == 0u) {\n",
-     "\t\tif (false) {\n", [],
+     "\t\t\tdrop = (x->chain_n >= ST_SCR_CEIL_PERSIST);\n",
+     "\t\t\tdrop = true;\n", [],
      "A healthy scrub that meets one short batch on arriving at the limit is "
      "held below it: not st73's scrub."),
 
@@ -444,12 +444,12 @@ MUTATIONS = [
      "\t} else if (false) {\n", [],
      "The same small easing every batch, for ever: the warble, smaller."),
 
-    ("SC-11 the ceiling drops to the deeper cap", "SC", SCRATCH,
-     "\t\t\tuint32_t to = (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16) ? x->arm_cap : cap;\n",
-     "\t\t\tuint32_t to = cap;\n", [],
-     "From the limit the ceiling goes to the cap that followed from ignoring "
-     "the first objection, not to the objection: far lower than storage "
-     "asked."),
+    ("SC-11 the ceiling drops toward the cap of the moment", "SC", SCRATCH,
+     "\t\t\tto = x->arm_cap;\n",
+     "", [],
+     "From the limit the ceiling goes toward whichever cap it happened to drop "
+     "on -- the deep one that followed from ignoring the gentler ones: far "
+     "lower than storage asked."),
 
     ("SC-12 a cap is judged against the ceiling, not the tape", "SC", SCRATCH,
      "\tif (vn > 0 && cap < (uint32_t)vn - ((uint32_t)vn >> ST_SCR_CEIL_DEEP_SHIFT)) {\n",
@@ -475,6 +475,25 @@ MUTATIONS = [
      "The governor's cap is what is safe for one block at the end of a short "
      "batch, which is less than what can be held: speed the device has is "
      "given up."),
+
+    ("SC-16 a second deep cap inside the window lowers it", "SC", SCRATCH,
+     "\t\t\tdrop = (x->chain_n >= ST_SCR_CEIL_PERSIST);\n",
+     "\t\t\tdrop = (x->chain_n >= 1u);\n", [],
+     "AN ARRIVAL TAKEN FOR A PATTERN -- st79's own first attempt. Turning from "
+     "a forward scrub into a backward one, st73 is capped deep twice in nine "
+     "blocks and then runs at the limit; this holds it at 1.31x instead."),
+
+    ("SC-17 a run's clock is never restarted", "SC", SCRATCH,
+     "\t\t\tif (x->arm_n == 0u) {\n\t\t\t\tx->chain_n = 0u;\n",
+     "\t\t\tif (x->arm_n == 0u) {\n", [],
+     "Two arrivals, any time apart, add up to a pattern: a healthy scrub is "
+     "lowered the second time it meets a short batch."),
+
+    ("SC-18 the run remembers its first objection, not its gentlest", "SC", SCRATCH,
+     "\t\t\t} else if (cap > x->arm_cap) {\n\t\t\t\tx->arm_cap = cap;\n\t\t\t}\n",
+     "\t\t\t}\n", [],
+     "The first cap of a run is the arrival's -- the deepest there will be. "
+     "Dropping toward it gives up speed storage never refused."),
 ]
 
 

@@ -490,14 +490,21 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * what storage has just said:
  *
  *   DROP    a cap more than 1/16 under what the tape would do this block is
- *           storage saying that speed cannot be held. ONCE is let pass, as
- *           st73 let it: a healthy scrub can meet one short batch on
- *           arriving at full speed and never another. TWICE inside
- *           ST_SCR_CEIL_WIN blocks is the pattern above, and the ceiling
- *           goes halfway from the tape's speed to the cap that first
- *           objected. The tape is then HELD there -- it does not climb back
- *           to the edge it was just pushed off. A ceiling already lowered
- *           drops at once, and settles on any cap under it however small.
+ *           storage saying that speed cannot be held -- for this block. A
+ *           healthy scrub meets a few of those on ARRIVING: turning from a
+ *           forward scrub straight into a backward one, st73 is capped
+ *           deep twice in nine blocks while the ring refills for the new
+ *           direction, and then runs at the limit untouched for as long as
+ *           the button is down. st73 eased for those blocks and went on,
+ *           and so does this: the ceiling does not move for them. What it
+ *           moves for is PERSISTENCE -- deep caps that keep coming, each
+ *           within ST_SCR_CEIL_WIN blocks of the last, for
+ *           ST_SCR_CEIL_PERSIST blocks. That is the pattern above and not
+ *           an arrival, and the ceiling then goes halfway from the tape's
+ *           speed to the GENTLEST of those caps. The tape is then HELD
+ *           there -- it does not climb back to the edge it was just pushed
+ *           off. A ceiling already lowered drops at once, and settles on
+ *           any cap under it however small.
  *   RISE    only on evidence: the lowest cap of the last ST_SCR_CEIL_WIN
  *           to 2x that many blocks is at least 1/8 above the ceiling, or
  *           within 1/32 of the limit itself. Then 1/64 a block, and it
@@ -516,10 +523,11 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
  * only ever asks for LESS -- so nothing here can reach the edge of memory
  * sooner than before.
  *
- * In the same model the 3500 us scrub settles at about 1.07x within its first
- * second and then holds it to a couple of percent, where it was 0.41x to
- * 1.5x for as long as the button was down. Slower than the swing's own
- * average (1.19x): a steady tape is the point, and the governor's cap is
+ * In the same model the 3500 us scrub is shaken as before for the quarter
+ * second it takes to tell a pattern from an arrival, settles within its
+ * first second, and then holds its speed to a few percent, where it was
+ * 0.41x to 1.5x for as long as the button was down. Slower than the swing's
+ * own average (1.19x): a steady tape is the point, and the governor's cap is
  * conservative. It is a model: what the device settles at is read off
  * "STSCR2 ... ceil=" after a session.
  */
@@ -527,6 +535,8 @@ static inline uint32_t st_scr_cmd(const st_scr_out_t *o)
 #define ST_SCR_CEIL_HEAD_SHIFT 3                      /* rise: low >= ceiling + 1/8  */
 #define ST_SCR_CEIL_TOP_SHIFT  5                      /* ...or low >= limit - 1/32   */
 #define ST_SCR_CEIL_WIN        32u                    /* blocks per evidence bucket  */
+#define ST_SCR_CEIL_PERSIST    48u                    /* deep caps for this long: a
+						       * pattern, not an arrival (256 ms) */
 #define ST_SCR_CEIL_RISE_Q16   (ST_RS_ONE / 64u)
 #define ST_SCR_CEIL_FLOOR_Q16  (ST_RS_ONE / 2u)       /* never asked to scrub slower */
 #define ST_SCR_CEIL_HOLD_MIN   64u                    /* blocks held after a drop... */
@@ -556,11 +566,12 @@ typedef struct {
 	uint32_t low_cur;     /* lowest cap in the bucket being filled */
 	uint32_t low_prev;    /* ... and in the one before it */
 	bool     low_full;    /* a whole bucket has been seen since the last reset */
-	uint32_t arm_cap;     /* the cap that first bit deep into a full-speed scrub */
+	uint32_t arm_cap;     /* the gentlest deep cap of the run now being watched */
 	uint16_t hold_n;      /* blocks before a lowered ceiling may rise again */
 	uint16_t hold_len;    /* ... and how long that wait was last time (it doubles) */
 	uint8_t  low_n;       /* blocks in the current bucket */
-	uint8_t  arm_n;       /* blocks left in which a second one drops the ceiling */
+	uint8_t  arm_n;       /* blocks left in which another deep cap continues the run */
+	uint16_t chain_n;     /* blocks that run of deep caps has lasted */
 	int8_t   ceil_dir;    /* the direction it belongs to; 0 = no scrub */
 	bool     ceil_dropped; /* this block: storage lowered the ceiling */
 } st_scr_xport_t;
@@ -639,6 +650,7 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, ui
 		x->low_full = false;
 		x->low_n    = 0u;
 		x->arm_n    = 0u;
+		x->chain_n  = 0u;
 		x->hold_n   = 0u;
 		x->hold_len = 0u;
 	}
@@ -663,25 +675,40 @@ static inline uint32_t st_scr_ceiling(st_scr_xport_t *x, bool scrub, int dir, ui
 
 	if (x->arm_n != 0u) {
 		x->arm_n--;
+		if (x->chain_n != UINT16_MAX) {
+			x->chain_n++;
+		}
 	}
 	if (vn > 0 && cap < (uint32_t)vn - ((uint32_t)vn >> ST_SCR_CEIL_DEEP_SHIFT)) {
-		if (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16 && x->arm_n == 0u) {
-			/* ONCE IS NOT A PATTERN. Arriving at the top of the
-			 * climb, a healthy scrub can meet one short batch and
-			 * never another; st73 eased for that block and went on,
-			 * and so does this. It is remembered, no more. */
-			x->arm_n   = (uint8_t)ST_SCR_CEIL_WIN;
-			x->arm_cap = cap;
-		} else {
-			/* DROP -- the second time inside the window, or any
-			 * time the ceiling is already lowered. From the full
-			 * speed it goes to where storage FIRST objected, not to
-			 * the deeper cap that followed from ignoring it. And the
-			 * evidence starts again: what was seen while asking for
-			 * more says nothing about asking for this. */
-			uint32_t to = (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16) ? x->arm_cap : cap;
+		bool drop = true;
+		uint32_t to = cap;
 
-			/* HALFWAY from where the tape was to what storage said.
+		if (x->ceil_q16 >= ST_SCR_SUSTAIN_Q16) {
+			/* AT FULL SPEED A DEEP CAP IS ONLY WATCHED. A new run
+			 * of them starts its clock; one inside the window of
+			 * the last continues it. Until the run has lasted
+			 * ST_SCR_CEIL_PERSIST blocks it is an arrival, st73
+			 * eased for it and went on, and so does this. */
+			if (x->arm_n == 0u) {
+				x->chain_n = 0u;
+				x->arm_cap = cap;
+			} else if (cap > x->arm_cap) {
+				x->arm_cap = cap;
+			}
+			x->arm_n = (uint8_t)ST_SCR_CEIL_WIN;
+			drop = (x->chain_n >= ST_SCR_CEIL_PERSIST);
+			/* ...and when it is a pattern, the ceiling goes toward
+			 * the GENTLEST objection of the run, not the deepest:
+			 * the deep ones followed from ignoring the first. */
+			to = x->arm_cap;
+		}
+		if (drop) {
+			/* DROP -- a run that persisted, or any deep cap once the
+			 * ceiling is already lowered. And the evidence starts
+			 * again: what was seen while asking for more says
+			 * nothing about asking for this.
+			 *
+			 * HALFWAY from where the tape was to what storage said.
 			 * The governor's cap is the most that is safe for ONE
 			 * block at the end of a short batch -- less than what
 			 * can be held -- so going all the way to it gives up

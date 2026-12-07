@@ -1409,17 +1409,38 @@ static void ceil_arrive(st_scr_xport_t *x, int dir)
 	}
 }
 
-/* THE PATTERN: storage objects, the tape climbs back for six blocks, and
- * storage objects again. Leaves the ceiling lowered. */
+/* How long the tape is left to climb back between two objections in the
+ * patterns below: long enough that the same cap is deep again, short enough
+ * that it lands inside the window of the last. */
+#define CEIL_GAP 12u
+_Static_assert(CEIL_GAP + 1u <= ST_SCR_CEIL_WIN, "the next objection must fall inside the window");
+
+/* THE PATTERN: storage objects, the tape climbs back, storage objects again
+ * -- AND KEEPS DOING IT, past ST_SCR_CEIL_PERSIST blocks. Leaves the ceiling
+ * lowered; returns how many objections it took. `first` is the first cap,
+ * `rest` every one after it, `last` the one the ceiling drops on (0: rest). */
+static uint32_t ceil_run(st_scr_xport_t *x, int dir, uint32_t first, uint32_t rest, uint32_t last)
+{
+	uint32_t i, n;
+
+	(void)ceil_blk(x, dir, first);
+	for (n = 1u; n < 40u; n++) {
+		const bool due = (n * (CEIL_GAP + 1u) >= ST_SCR_CEIL_PERSIST);
+
+		for (i = 0; i < CEIL_GAP; i++) {
+			(void)ceil_blk(x, dir, ST_SCR_CAP_FREE);
+		}
+		(void)ceil_blk(x, dir, (due && last != 0u) ? last : rest);
+		if (x->ceil_dropped) {
+			return n + 1u;
+		}
+	}
+	return n;
+}
+
 static void ceil_lower(st_scr_xport_t *x, int dir, uint32_t deep)
 {
-	uint32_t i;
-
-	(void)ceil_blk(x, dir, deep);
-	for (i = 0; i < 6u; i++) {
-		(void)ceil_blk(x, dir, ST_SCR_CAP_FREE);
-	}
-	(void)ceil_blk(x, dir, deep);
+	(void)ceil_run(x, dir, deep, deep, 0u);
 }
 
 typedef struct {
@@ -1521,16 +1542,83 @@ static void case_scrub_ceiling(void)
 		      "%s: a second deep cap %u blocks later is not a pattern either", nm,
 		      (unsigned)(ST_SCR_CEIL_WIN + 40u));
 
-		/* TWICE inside the window is: the ceiling comes down, and holds */
+		/* TWICE ON ARRIVING IS NOT A PATTERN EITHER. This is st73 turning
+		 * from a forward scrub straight into a backward one, as the
+		 * renders have it: capped deep, climbing for eight blocks, capped
+		 * deep again while the ring refills for the new direction -- and
+		 * then at the limit, untouched, for as long as the button is
+		 * down. (st79's first ceiling dropped here, and the render gate
+		 * said so: the firmware's scrub was no longer st73's.) */
 		ceil_arrive(&x, d);
 		(void)ceil_blk(&x, d, deep);
-		for (i = 0; i < 5u; i++) {
+		for (i = 0; i < 8u; i++) {
 			(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
 		}
-		v = ceil_blk(&x, d, deep / 2u);
+		v = ceil_blk(&x, d, deep);
+		CHECK(!x.ceil_dropped && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+		      "%s: a second deep cap nine blocks after the first is an arrival: the "
+		      "ceiling does not move (%u)", nm, (unsigned)x.ceil_q16);
+		for (i = 0; i < 300u; i++) {
+			v = ceil_blk(&x, d, ST_SCR_CAP_FREE);
+			if (x.ceil_dropped || x.ceil_q16 != ST_SCR_SUSTAIN_Q16) {
+				break;
+			}
+		}
+		CHECK(i == 300u && v == ST_SCR_SUSTAIN_Q16,
+		      "%s: and the scrub is back at the limit and stays there (%u, block %u)", nm,
+		      (unsigned)v, (unsigned)i);
+
+		/* A RUN THAT STOPS SHORT of ST_SCR_CEIL_PERSIST is still an arrival,
+		 * however many objections are in it... */
+		ceil_arrive(&x, d);
+		{
+			uint32_t k, dropped = 0u;
+
+			for (k = 0; (k + 1u) * (CEIL_GAP + 1u) < ST_SCR_CEIL_PERSIST; k++) {
+				(void)ceil_blk(&x, d, deep);
+				dropped += x.ceil_dropped ? 1u : 0u;
+				for (i = 0; i < CEIL_GAP; i++) {
+					(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+				}
+			}
+			CHECK(k >= 3u && dropped == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+			      "%s: %u objections over %u blocks, then none: the ceiling does not move",
+			      nm, (unsigned)k, (unsigned)(k * (CEIL_GAP + 1u)));
+			/* ...and it is FORGOTTEN: a second short run, later, starts
+			 * its own clock. Two arrivals do not add up to a pattern. */
+			for (i = 0; i < ST_SCR_CEIL_WIN + 8u; i++) {
+				(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+			}
+			for (k = 0; (k + 1u) * (CEIL_GAP + 1u) < ST_SCR_CEIL_PERSIST; k++) {
+				(void)ceil_blk(&x, d, deep);
+				dropped += x.ceil_dropped ? 1u : 0u;
+				for (i = 0; i < CEIL_GAP; i++) {
+					(void)ceil_blk(&x, d, ST_SCR_CAP_FREE);
+				}
+			}
+			CHECK(dropped == 0u && x.ceil_q16 == ST_SCR_SUSTAIN_Q16,
+			      "%s: a second such run %u blocks later: still not a pattern", nm,
+			      (unsigned)(ST_SCR_CEIL_WIN + 8u + CEIL_GAP));
+		}
+
+		/* A RUN THAT PERSISTS IS: the ceiling comes down -- toward the
+		 * GENTLEST objection of the run, whichever came first and
+		 * whichever it drops on -- and holds. */
+		ceil_arrive(&x, d);
+		i = ceil_run(&x, d, deep / 2u, deep, 0u);
 		CHECK(x.ceil_dropped && x.ceil_q16 < ST_SCR_SUSTAIN_Q16 && x.ceil_q16 >= deep,
-		      "%s: a second deep cap six blocks later lowers the ceiling, to no less "
-		      "than where storage FIRST objected (%u, first %u)", nm, (unsigned)x.ceil_q16,
+		      "%s: a deeper objection first, then %u gentler ones: the ceiling is lowered, "
+		      "to no less than the gentlest (%u, gentlest %u)", nm, (unsigned)(i - 1u),
+		      (unsigned)x.ceil_q16, (unsigned)deep);
+		ceil_arrive(&x, d);
+		i = ceil_run(&x, d, deep, deep, deep / 2u);
+		v = (uint32_t)((x.v_q16 < 0) ? -x.v_q16 : x.v_q16);
+		CHECK(i * (CEIL_GAP + 1u) >= ST_SCR_CEIL_PERSIST && (i - 1u) * (CEIL_GAP + 1u) < ST_SCR_CEIL_PERSIST + CEIL_GAP + 1u,
+		      "%s: it took %u objections, %u blocks: the pattern, and no sooner", nm,
+		      (unsigned)i, (unsigned)((i - 1u) * (CEIL_GAP + 1u)));
+		CHECK(x.ceil_dropped && x.ceil_q16 < ST_SCR_SUSTAIN_Q16 && x.ceil_q16 >= deep,
+		      "%s: objections that persist, the last the deepest: the ceiling is lowered, "
+		      "to no less than the gentlest (%u, gentlest %u)", nm, (unsigned)x.ceil_q16,
 		      (unsigned)deep);
 		CHECK(v == deep / 2u, "%s: and that block still obeys its own cap (%u)", nm, (unsigned)v);
 		{
@@ -1695,7 +1783,56 @@ static void case_scrub_ceiling(void)
 		      "%s on healthy storage: %u..%u, mean %u", nm, (unsigned)h.vmin,
 		      (unsigned)h.vmax, (unsigned)h.mean_q16);
 
-		/* storage that cannot: it was 0.41x..1.5x every six blocks */
+		/* ...AND STRAIGHT INTO A SCRUB THE OTHER WAY, on the same healthy
+		 * storage: the ring is centred for the direction just left, the
+		 * first batches for the new one are short, and st73 is capped
+		 * for them and then runs at the limit. So must this. */
+		{
+			uint32_t k, drops = 0u, deepest = UINT32_MAX;
+
+			cmd_blocks(dir ? CMD_FWD : CMD_BACK, 141u);
+			for (k = 0; k < 600u; k++) {
+				cmd_blocks(dir ? CMD_FWDS : CMD_BAKS, 1u);
+				drops += SCR.ceil_dropped ? 1u : 0u;
+				if (SCR.ceil_q16 < deepest) {
+					deepest = SCR.ceil_q16;
+				}
+			}
+			CHECK(drops == 0u && deepest == ST_SCR_SUSTAIN_Q16 &&
+			      (uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16) >= ST_SCR_SUSTAIN_Q16 * 97u / 100u,
+			      "%s then the other way on healthy storage: the ceiling was lowered %u "
+			      "times (to %u); the scrub is at %d", nm, (unsigned)drops, (unsigned)deepest,
+			      (int)SCR.v_q16);
+		}
+
+		/* storage that cannot: it was 0.41x..1.5x every six blocks.
+		 * FROM THE FIRST BLOCK first, for the record: how long the tape
+		 * is shaken before the ceiling knows a pattern from an arrival. */
+		{
+			uint32_t k, first_drop = 0u, vlow = UINT32_MAX;
+
+			machine(0, dir ? 60000u : 6000u);
+			ST.avail_us = 3500u;
+			cmd_blocks(dir ? CMD_BACK : CMD_FWD, 150u);
+			for (k = 0; k < 300u; k++) {
+				const uint32_t vv_prev = (uint32_t)(SCR.v_q16 < 0 ? -SCR.v_q16 : SCR.v_q16);
+
+				cmd_blocks(dir ? CMD_BAKS : CMD_FWDS, 1u);
+				if (SCR.ceil_dropped && first_drop == 0u) {
+					first_drop = k + 1u;
+				}
+				if (k >= 40u && first_drop == 0u && vv_prev < vlow) {
+					vlow = vv_prev;
+				}
+			}
+			printf("    %s scrub, streamer 3500 us, from its first block: the ceiling first "
+			       "comes down at block %u (%u ms); until then the tape fell as low as "
+			       "%u.%03ux\n", nm, (unsigned)first_drop, (unsigned)(first_drop * 16u / 3u),
+			       (unsigned)(vlow >> 16), (unsigned)(((vlow & 0xFFFFu) * 1000u) >> 16));
+			CHECK(first_drop != 0u && first_drop <= 200u,
+			      "%s on slow storage: the ceiling came down within about a second "
+			      "(block %u)", nm, (unsigned)first_drop);
+		}
 		scrub_measure(3500u, dir, 300u, &s);
 		printf("    8 s %s scrub, streamer 3500 us: %u.%03ux .. %u.%03ux, mean %u.%03ux, "
 		       "ceiling lowered %u times, %u steps down of over 10%%, %u stalled\n", nm,

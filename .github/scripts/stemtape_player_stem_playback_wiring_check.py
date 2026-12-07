@@ -2538,7 +2538,7 @@ def main() -> int:
         "nothing in main.c assigns it":
             "g_stem_scr_diag.ceil_q16 = s_scr.ceil_q16;" in sab and
             len(re.findall(r"\bst_scr_xport_block\(", full_src)) == 1 and
-            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|low_cur|low_prev|hold_n|hold_len|arm_n|arm_cap)"
+            not re.search(r"s_scr\.(?:ceil_q16|ceil_dir|low_cur|low_prev|hold_n|hold_len|arm_n|arm_cap|chain_n)"
                           r"\s*(?:=[^=]|\+=|-=|\+\+|--)", full_src) and
             not re.search(r"\bst_scr_ceiling\(", full_src),
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
