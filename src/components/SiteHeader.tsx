@@ -85,7 +85,7 @@ export function SiteHeader({
               alt="Stem Tape logo"
               width={120}
               height={120}
-              className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]"
+              className="h-24 w-24 object-contain md:h-[168px] md:w-[168px]"
             />
           </Link>
           <div>

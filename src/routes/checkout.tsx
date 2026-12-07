@@ -33,7 +33,7 @@ function CheckoutPage() {
       <header className="border-b border-[var(--bench-line)] px-4 py-4 md:px-8">
         <div className="mx-auto flex max-w-[1080px] items-center justify-between gap-4">
           <Link to="/firmware" className="flex items-center gap-3">
-            <img src={logo.url} alt="Stem Tape logo" width={56} height={56} className="h-14 w-14 object-contain" />
+            <img src={logo.url} alt="Stem Tape logo" width={80} height={80} className="h-20 w-20 object-contain" />
             <span className="font-mono text-lg tracking-tight">STEM TAPE</span>
           </Link>
           <span className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.16em] text-[var(--ink-dim)]"><LockKeyhole size={13} /> Secure checkout</span>
