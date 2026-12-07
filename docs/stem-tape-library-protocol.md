@@ -1,9 +1,10 @@
 # STEM TAPE — Song Library USB Protocol (the `L` verb)
 
-**Protocol version 1 · firmware st78 and later**
+**Protocol version 1 · firmware st78 and later · fast upload stream: st79 and later (§14)**
 Source of truth: `firmware/stemtape_player/src/st_lib_proto.h`, `st_lib_proto.c`,
-`st_lib.h`. Every byte sequence in §11 was produced by running those files, not
-written by hand.
+`st_lib.h`, and for the stream `st_fastup.h`, `st_fastup.c`. Every byte
+sequence in §11 and §14 was produced by running those files, not written by
+hand.
 
 This is the complete companion-side specification. Nothing in it has to be
 inferred from the firmware.
@@ -29,6 +30,12 @@ Unchanged, byte for byte:
 
 New: the `L` verb (§4–§8), one capability bit and one format value in the `Q`
 reply (§3).
+
+**st79 adds one thing and changes nothing above:** an optional *stream* for
+the sectors of an upload (§14), announced by a second capability bit (§3.4)
+and opened with a new `L` command (`STREAM`, §6.14). `BEGIN`, `U`, `COMMIT`
+and every other command behave exactly as in st78. A companion that does not
+know about the stream keeps working, unmodified, against st79.
 
 **The device is the authority.** It assigns song IDs, decides where a song is
 stored, and owns the playlist order and the selection. The companion asks and
@@ -98,6 +105,19 @@ flags & 0x1000 != 0  -> send L INFO
     INFO.mode == 0 (UNAVAILABLE)       -> storage not usable. Read-only.
 ```
 
+### 3.4 Flag bit 13 — "this firmware has the upload stream" (st79)
+
+```
+CAP_FAST_UPLOAD = 1 << 13 = 0x00002000
+```
+
+| `flags & 0x2000` | Meaning | What to do |
+|---|---|---|
+| clear | st78, or a build without the stream | Upload sectors with `U`, as today. **Never send `STREAM`** (st78 answers `UNKNOWN_OP`, which is harmless, but there is no reason to ask). |
+| set | The stream is available | Read `INFO` bytes 60–63 (§6.1) for its parameters; upload sectors with §14. `U` still works. |
+
+Bit 13 is never set without bit 12.
+
 ---
 
 ## 4. Frame format
@@ -143,7 +163,7 @@ So: read the first byte of the reply. `0x6C` → a framed reply follows.
 |---|---|---|
 | Between `'L'` and the 3 header bytes | 1 000 ms | send the whole frame in one write |
 | Header to end of payload + CRC | 2 000 ms | — |
-| Reply to `INFO`, `LIST`, `GET`, `SELECT`, `ABORT`, `UPLOAD_STATUS`, `STATS` | — | 2 000 ms |
+| Reply to `INFO`, `LIST`, `GET`, `SELECT`, `ABORT`, `UPLOAD_STATUS`, `STATS`, `STREAM`, `XSTATS` | — | 2 000 ms |
 | Reply to `BEGIN`, `DELETE`, `REORDER`, `COMMIT`, `INIT` (they write and flush the catalog) | — | 15 000 ms |
 | Reply to `VERIFY` (reads up to 64 sectors) | — | 10 000 ms |
 | Transfer mode idle (no command byte at all) | **15 000 ms**, then the device leaves transfer mode by itself | send `L` `INFO` as a keep-alive if the UI is waiting on the user |
@@ -180,6 +200,7 @@ The `status` byte of every reply. These numbers are permanent.
 | 18 | `UNAVAILABLE` | No usable storage layout | Read-only. |
 | 19 | `LEGACY_UNSAFE` | The v1.3 song cannot be adopted as it is | Offer `INIT` without ADOPT (the song is not carried over) or cancel. |
 | 20 | `BAD_ARG` | An argument is out of range | Bug. |
+| 21 | `BAD_SEQ` | (st79, `STREAM` only) `first_seq` is not the upload's next sector, or the upload's running hash is no longer valid. **Payload: `next_seq:u32`, `hash_valid:u8`, 3 reserved bytes** | `hash_valid == 1`: send `STREAM` again with `first_seq = next_seq`. `hash_valid == 0`: `ABORT` and start the song again. |
 
 **Every mutating command is all-or-nothing.** After any non-`OK` status, and
 after a reply that never arrived, the library is either exactly as it was or
@@ -220,7 +241,12 @@ Reply: **64 bytes**.
 | 46 | u16 | `max_payload` | `336` |
 | 48 | 8 | `build_tag` | ASCII, NUL-padded: `"st78"` |
 | 56 | u32 | `next_song_id` | informational |
-| 60 | u32 | reserved | `0` |
+| 60 | u8 | `stream_version` | **st79.** `0` = no stream (st78 sends 0 here). `1` = §14 |
+| 61 | u8 | `stream_window` | sectors the host may have outstanding: `6` |
+| 62 | u16 | `stream_rx_chunk_max` | diagnostic: the largest USB receive transfer the device can arm, `1024` |
+
+`build_tag` is `"st79"` on this firmware. Bytes 60–63 were reserved and zero
+in st78, so a parser that ignores them is still correct.
 
 Bytes = blocks × 512. **Total storage** = `total_blocks × 512`,
 **occupied** = `used_blocks × 512`, **available** = `free_blocks × 512`,
@@ -427,6 +453,76 @@ These are the device's own measurements. Show `bytes_per_second` in the
 diagnostics panel; `rx_ms` vs `write_ms` vs `verify_ms` says where the time
 went.
 
+### 6.14 `0x0E` STREAM — open the upload stream (st79)
+
+Only when `flags & 0x2000` (§3.4). Requires an open upload (`BEGIN`).
+
+Request: **8 bytes**.
+
+| Off | Size | Field | |
+|---|---|---|---|
+| 0 | u32 | `first_seq` | the sector the host will send first. Must equal the upload's next sector: `0` after `BEGIN`, or `next_seq` from `UPLOAD_STATUS` / a `CLOSED` ack when resuming |
+| 4 | u16 | `rx_chunk` | `0` = let the device choose (use this). Otherwise the largest USB receive transfer to use, bytes; clamped to `stream_rx_chunk_max`, rounded down to a multiple of 64, minimum 64. `64` selects the st78 receive path — a diagnostic A/B, nothing else |
+| 6 | u16 | `flags` | `0`. Anything else → `BAD_ARG` |
+
+Reply: **16 bytes**.
+
+| Off | Size | Field | |
+|---|---|---|---|
+| 0 | u32 | `next_seq` | echo of `first_seq` |
+| 4 | u16 | `window` | `6` |
+| 6 | u16 | `burst` | `3` — informational: sectors per eMMC program |
+| 8 | u16 | `rx_chunk` | what the device settled on |
+| 10 | u16 | `frame_bytes` | `8208` |
+| 12 | u8 | `header_bytes` | `16` |
+| 13 | u8 | `ack_bytes` | `12` |
+| 14 | u8 | `stream_version` | `1` |
+| 15 | u8 | reserved | `0` |
+
+Errors: `NO_UPLOAD` (no `BEGIN`), `BAD_ARG` (flags), `BAD_SEQ` (§5, with
+payload), `BAD_LENGTH`, `UNKNOWN_OP` (a build without the stream).
+
+**After an `OK` reply the link is no longer in command mode.** The next byte
+the host sends must be the first byte of a stream frame (§14), and the next
+bytes the device sends are acks. No `L`, `P`, `U` or any other command may be
+sent until the stream has ended (`DONE`) or closed (`CLOSED`).
+
+### 6.15 `0x0F` XSTATS — where the upload's time went (st79)
+
+Request: empty. Reply: **96 bytes**, twenty-four `u32`. Valid during and
+after an upload, until the next `BEGIN`. All of it is the device's own
+measurement.
+
+| # | Field | |
+|---|---|---|
+| 0 | `mode` | `0` nothing yet · `1` sectors came by `U` · `2` by the stream |
+| 1 | `sectors` | verified through the stream |
+| 2 | `bursts` | eMMC programs issued |
+| 3 | `resends` | times the device asked for a sector again |
+| 4 | `dropped` | DATA frames read and discarded (duplicates, or behind a gap) |
+| 5 | `rx_waits` | times a frame arrived with no free slot (the host outran the window) |
+| 6 | `rx_calls` | receive passes |
+| 7 | `rx_bytes` | bytes received by the stream |
+| 8 | `rx_us` | µs spent in receive passes (copy + CRC of incoming sectors) |
+| 9 | `write_us` | µs programming the eMMC |
+| 10 | `read_us` | µs reading back |
+| 11 | `crc_us` | µs CRC-32 of the read-back |
+| 12 | `hash_us` | µs stem checksums |
+| 13 | `ack_us` | µs sending acks |
+| 14 | `idle_us` | µs the storage side had nothing received to write — **the link's (or the host's) time** |
+| 15 | `stream_ms` | total time streams were open |
+| 16 | `burst_max_us` | slowest single program + read-back + check |
+| 17 | `commit_ms` | the `COMMIT` command, start to reply |
+| 18 | `total_ms` | `BEGIN` accepted → `COMMIT` replied |
+| 19 | `rx_chunk` | USB transfer size in use |
+| 20 | `write_retries` | programs the device repeated itself before asking the host |
+| 21 | `blocks` | the upload's size in 512-byte blocks |
+| 22 | `stream_bytes_per_s` | `sectors × 8192 × 1000 / stream_ms` |
+| 23 | `total_bytes_per_s` | `blocks × 512 × 1000 / total_ms` — **the sustained end-to-end rate, verification and commit included** |
+
+Words 17, 18 and 23 are zero until `COMMIT` has replied; read `XSTATS`
+after it.
+
 ---
 
 ## 7. The song descriptor (320 bytes)
@@ -608,6 +704,9 @@ after 15 s of silence.
 | new | < st78 | v1.3 | flag bit clear → existing single-song workflow |
 | new | st78 | v1.3 | `L` INFO/LIST/GET work; offer `INIT`; existing workflow also still works |
 | new | st78 | library | full multi-song |
+| st78-era (no stream) | **st79** | any | exactly as against st78: `U` is unchanged, bit 13 is ignored |
+| stream-aware | st78 | any | bit 13 clear → sectors go by `U` |
+| stream-aware | st79 | library | sectors go by the stream (§14); falls back to `U` if the stream cannot be kept open |
 
 ---
 
@@ -791,3 +890,235 @@ Stated so the companion does not offer them:
 - No automatic advance to the next song at the end of one.
 - No compression: the image is PCM. (`format_minor` and the reserved bytes
   leave room for a later compressed format without changing this framing.)
+
+---
+
+## 14. The upload stream (st79)
+
+Optional, faster transport for the sectors of an upload. It replaces only
+the run of `U` commands between `BEGIN` and `COMMIT`:
+
+```
+st78:   L BEGIN → U U U U … (one per sector, each waits for its reply) → L COMMIT
+st79:   L BEGIN → L STREAM → DATA DATA DATA … END → L COMMIT
+                               ↑ acks from the device, cumulative
+```
+
+`BEGIN`, `COMMIT`, `ABORT`, `UPLOAD_STATUS`, the descriptor and every
+integrity rule are unchanged. What a sector goes through on the device is
+what `U` did to it, in the same order: programmed, **read back from the
+card**, CRC-32 compared with what the host declared, and only then counted
+and folded into the stem checksums that `COMMIT` compares.
+
+Use it when `flags & 0x2000` (§3.4). Otherwise use `U`.
+
+### 14.1 Frames (host → device)
+
+Every frame starts with a 16-byte header. Only DATA has a payload.
+
+| Off | Size | Field | |
+|---|---|---|---|
+| 0 | 1 | `0xA6` | |
+| 1 | 1 | `0x59` | |
+| 2 | 1 | `type` | `1` DATA · `2` END · `3` QUERY · `4` CLOSE |
+| 3 | 1 | `0` | reserved |
+| 4 | u32 | `seq` | DATA: the sector's index in the song image (0-based). END: the number of sectors in the upload. QUERY, CLOSE: not interpreted |
+| 8 | u32 | `payload_crc` | DATA: CRC-32 of the 8,192 payload bytes. Others: `0` |
+| 12 | u32 | `header_crc` | CRC-32 of bytes 0…11 |
+| 16 | 8192 | payload | **DATA only**: sector `seq` of the image, exactly as `U` would have carried it |
+
+A DATA frame is 8,208 bytes. The host sends **no destination address**: the
+device writes sector `seq` at `start_block + 16 × seq` inside the extent
+`BEGIN` reserved, and nowhere else.
+
+| Type | Meaning |
+|---|---|
+| DATA | one sector |
+| END | "that was all of them" — `seq` must equal the count of sectors sent |
+| QUERY | "send me an ack now" |
+| CLOSE | "I am stopping; close the stream" → the device answers `CLOSED`, reason `HOST` |
+
+Send QUERY and CLOSE as **exactly these bytes** (their content is chosen so
+that, should the device already be back in command mode, none of the sixteen
+is a command):
+
+```
+QUERY   A6 59 03 00 00 00 00 00 00 00 00 00 35 8F DA 04
+CLOSE   A6 59 04 00 01 00 00 00 00 00 00 00 D2 94 AC 2A
+```
+
+### 14.2 Acks (device → host)
+
+Always exactly 12 bytes. The device sends one whenever it has something to
+say; the host never has to ask in normal operation.
+
+| Off | Size | Field | |
+|---|---|---|---|
+| 0 | 1 | `0xA7` | |
+| 1 | 1 | `status` | `0` PROGRESS · `1` DONE · `2` RESEND · `3` CLOSED |
+| 2 | 1 | `reason` | for RESEND and CLOSED (§14.5); otherwise `0` |
+| 3 | 1 | `free` | receive slots free at that instant, 0…6. Informational |
+| 4 | u32 | `next_seq` | **Every sector below this is on flash, read back, matched and hashed. Nothing at or above it is.** |
+| 8 | u32 | `crc` | CRC-32 of bytes 0…7 |
+
+Verify the CRC and the `0xA7` tag before believing an ack. Acks are
+cumulative: a lost one costs nothing, the next says the same and more.
+
+| Status | Meaning | Host does |
+|---|---|---|
+| PROGRESS | `next_seq` advanced (or an answer to QUERY / a duplicate) | slide the window; report progress |
+| DONE | END was accepted and every sector is verified. **The stream is over and the link is in command mode.** `next_seq` = the sector count | send `L COMMIT` |
+| RESEND | something at `next_seq` was lost, damaged or failed on the card | **go back**: send DATA from `next_seq` again, in order, then everything after it (and END again if it had been sent) |
+| CLOSED | the stream is over; **the upload is still open** and everything below `next_seq` stands | stop sending; §14.6 |
+
+### 14.3 The window
+
+```
+the host may send DATA seq   only while   seq < next_seq + 6
+```
+
+with `next_seq` from the most recent ack (initially `first_seq`). That is
+the whole of flow control. Up to six sectors may be in flight; do **not**
+wait for an ack per sector.
+
+The device has six receive slots and writes three sectors per eMMC program,
+so in steady state `next_seq` advances by 3 (sometimes 1 or 2).
+
+A host that overruns the window loses nothing — the device stops reading,
+USB back-pressure holds the host's write — but it gains nothing either, and
+its own writes will block. Keep to the window.
+
+### 14.4 Rules
+
+1. **One writer.** From `STREAM`'s `OK` reply until `DONE` or `CLOSED`,
+   nothing but stream frames may be written to the port. Hold the command
+   lock for the whole stream; the keep-alive ping must not fire.
+2. **Sectors in order.** DATA `seq` must be `first_seq`, `first_seq + 1`, …
+   A sector that is not the next one wanted is discarded (and, if it is
+   ahead, RESEND asks for the missing one).
+3. **END exactly once per run**, after the last DATA, with `seq` = total
+   sector count. If a RESEND arrives after END was sent, resend from
+   `next_seq` and send END again.
+4. **After END, send nothing.** No QUERY, no CLOSE, no command. Wait for
+   DONE or CLOSED (give it 15 s: the card may be finishing three sectors).
+   If neither arrives, wait 600 ms more, discard input, and ask
+   `L UPLOAD_STATUS`: `next_seq == sector count` means it finished.
+5. **Read acks continuously**, and always process every ack already
+   received *before* writing the next frame. Never write a frame after a
+   CLOSED has arrived.
+6. **Do not pause mid-frame.** A frame that has started must arrive whole
+   within 3 s, and the next frame within 10 s of the last (when the device
+   is not the one that is busy), or the device closes the stream
+   (`CLOSED`, `STALL`). Write each 8,208-byte frame with a single write.
+7. **Lost ack.** If no ack has arrived for 1 s while sectors are
+   outstanding, send QUERY (at most once a second). If nothing for 4 s:
+   stop writing frames, wait 600 ms, discard input, `L UPLOAD_STATUS`.
+8. **Cancelling.** To stop a stream deliberately while acks are flowing,
+   send CLOSE and wait up to 1 s for `CLOSED` (`HOST`); then §14.6.
+
+### 14.5 Reasons
+
+| # | Name | With | Meaning |
+|---|---|---|---|
+| 0 | `NONE` | PROGRESS, DONE | |
+| 1 | `PAYLOAD_CRC` | RESEND | a sector arrived damaged; it was not written |
+| 2 | `WRITE` | RESEND | the card refused or timed out a program (after 3 tries on the device) |
+| 3 | `READBACK` | RESEND | the card could not be read back |
+| 4 | `VERIFY` | RESEND | what was read back is not what was sent |
+| 5 | `FRAMING` | CLOSED | a header failed its magic, type or CRC — the byte stream is out of step |
+| 6 | `BOUNDS` | CLOSED | DATA `seq` is past the end of the reserved extent |
+| 7 | `STALL` | CLOSED | the host stopped mid-frame (3 s) or went quiet (10 s) |
+| 8 | `STORAGE_GAVE_UP` | CLOSED | the same sector failed on the card four times running — a device fault |
+| 9 | `END_SHORT` | CLOSED | END named a count that is not what arrived |
+| 10 | `SEQUENCE` | RESEND | a sector arrived that is neither the one wanted nor one already held |
+| 11 | `HOST` | CLOSED | the host sent CLOSE |
+
+RESEND for reasons 2–4 is the device recovering from a storage hiccup; a few
+are normal on a long upload, and they are counted in `XSTATS`. Treat any
+RESEND the same way: go back to `next_seq`.
+
+### 14.6 After CLOSED
+
+The upload is still open and nothing verified is lost.
+
+1. Stop writing immediately.
+2. Wait **600 ms** (the device discards input until the line has been quiet
+   for 250 ms, then is in command mode), then discard anything buffered.
+3. `L UPLOAD_STATUS`. If `open == 1` and `hash_valid == 1`: resume with
+   `L STREAM` at `first_seq = next_seq`. Otherwise `ABORT` and start the
+   song again from `BEGIN`.
+4. Give up on the stream after three CLOSED for the same song, or after any
+   `STORAGE_GAVE_UP`, and send the remaining sectors with `U` (from
+   `UPLOAD_STATUS.next_seq`, as in st78). The two paths share the upload's
+   state and may be mixed sector-for-sector; only never at the same time.
+
+Leaving transfer mode (`X`, the 15 s idle timeout, disconnect, power)
+discards the open upload exactly as in st78. The catalog is untouched and
+the partial song was never listed.
+
+### 14.7 Example (generated by the firmware's test rig)
+
+Six sectors; the third is damaged on the way. Times are the model's — only
+the order is the protocol's.
+
+```
+host    L BEGIN  (expect_generation, block_count 96, replace 0)      → OK, start_block, 96, 6
+host    L STREAM 4C 0E 08 00 00 00 00 00 00 00 00 00 1E DA 26 2A
+device  reply    6C 0E 00 10 00 00 00 00 00 06 00 03 00 00 04 10 20 10 0C 01 00 27 04 C4 4A
+host    DATA     seq=0
+host    DATA     seq=1
+host    DATA     seq=2      (one payload bit flips on the way)
+host    DATA     seq=3
+host    DATA     seq=4
+host    DATA     seq=5
+host    END      seq=6
+device  PROGRESS reason=0 next_seq=1
+device  PROGRESS reason=0 next_seq=2
+device  RESEND   reason=1 next_seq=2          ← sectors 3,4,5 and the END were discarded
+host    DATA     seq=2
+host    DATA     seq=3
+host    DATA     seq=4
+host    DATA     seq=5
+host    END      seq=6
+device  PROGRESS reason=0 next_seq=3
+device  PROGRESS reason=0 next_seq=4
+device  PROGRESS reason=0 next_seq=5
+device  DONE     reason=0 next_seq=6
+host    L COMMIT (position, descriptor)                              → OK, song_id, generation, position
+```
+
+### 14.8 Test vectors (generated by the firmware's code)
+
+Printed by `firmware/stemtape_player/tests/test_fast_upload.c` from
+`st_fu_build_header()`, `st_fu_build_ack()`, `st_libp_request_crc()`,
+`st_libp_build_reply()` and `st_lib_proto_handle()`.
+
+```
+DATA  seq=7  payload_crc=0x12345678   A6 59 01 00 07 00 00 00 78 56 34 12 DF 0E C3 84
+DATA  seq=0  payload[i]=(7·i+3)&0xFF  A6 59 01 00 00 00 00 00 BF F7 5E B6 F2 02 8F F3
+             (so CRC-32 of that 8,192-byte payload is 0xB65EF7BF)
+END   seq=6                           A6 59 02 00 06 00 00 00 00 00 00 00 8C ED 77 2D
+QUERY                                 A6 59 03 00 00 00 00 00 00 00 00 00 35 8F DA 04
+CLOSE                                 A6 59 04 00 01 00 00 00 00 00 00 00 D2 94 AC 2A
+
+ack PROGRESS free=5 next_seq=42       A7 00 00 05 2A 00 00 00 D6 F1 C5 C2
+ack DONE     free=6 next_seq=6        A7 01 00 06 06 00 00 00 34 90 F6 C9
+ack RESEND   PAYLOAD_CRC free=4 next_seq=2   A7 02 01 04 02 00 00 00 3B 9D E0 C6
+ack CLOSED   STALL free=6 next_seq=3  A7 03 07 06 03 00 00 00 97 41 B2 74
+ack CLOSED   HOST  free=6 next_seq=5  A7 03 0B 06 05 00 00 00 30 DE 1B 26
+
+L STREAM request (first_seq 0, rx_chunk 0, flags 0)
+      4C 0E 08 00 00 00 00 00 00 00 00 00 1E DA 26 2A
+L STREAM reply OK (next 0, window 6, burst 3, rx_chunk 1024, frame 8208, hdr 16, ack 12, v1)
+      6C 0E 00 10 00 00 00 00 00 06 00 03 00 00 04 10 20 10 0C 01 00 27 04 C4 4A
+L STREAM reply BAD_SEQ (asked for 3; next_seq 0, hash_valid 1)
+      6C 0E 15 08 00 00 00 00 00 01 00 00 00 69 5A 2E E6
+L XSTATS request
+      4C 0F 00 00 2F 9E 1D F4
+```
+
+A mock device for the companion's tests should implement, in addition to
+§12: the window (six slots; a seventh outstanding sector is not read until
+one is verified), go-back-N on a damaged or out-of-order sector, cumulative
+`next_seq`, END accepted only at the right count and only with no sector
+owed, `CLOSED` + 250 ms drain, and the idle and stall timeouts.

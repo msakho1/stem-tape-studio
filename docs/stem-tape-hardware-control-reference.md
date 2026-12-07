@@ -14,21 +14,19 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st78`** (boot banner `STEMTAPE BUILD st78`) |
-| Firmware source commits | `0bd34ee` — *st78: multi-song library, playlist and song navigation*; `be3390c` (one fix) |
-| Built and released at | `be3390c3e7719675cecb88466dc26d18e51e4b8e` (CI run 47703836398, four jobs green) |
-| Binary | 153,364 B, SHA-256 `2fb66920bd1e990ef9046c0c6e2dcc692816946d54c5a3cb2e162c1183ea82cc` |
-| Previous build | `st77`, `1e5e600` — 142,364 B, SHA-256 `3998af7d6c7bcc15b01c8b4a732a6b406d06c305993719b8f69df15e2d2a0f1f` |
+| Build tag | **`st79`** (boot banner `STEMTAPE BUILD st79`) |
+| Firmware source commits | `a7c6644` — *st79: fast upload stream, table CRC-32, and a ceiling for the sustained scrub*; `db06eac` (the ceiling's rule corrected) |
+| Built and released at | `db06eac4f891bb24b280e4820a91b2e9f819b883` (CI run 47729934345, four jobs green) |
+| Binary | 161,664 B, SHA-256 `dfc7eb1a63aea9f79d2f3548f1b683a4849e7a3c3c87dc97aa05f9608cc37140` |
+| Previous build | `st78`, `be3390c` — 153,364 B, SHA-256 `2fb66920bd1e990ef9046c0c6e2dcc692816946d54c5a3cb2e162c1183ea82cc` (hardware-tested and accepted) |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
-Sections 0–2 and 4–13 were verified line by line against the source at st77.
-**st78 changed**: §3.2 (song navigation, new), §14.1 and §14.6 (its lights),
-§15.4 (the inherited FUNCTION + Volume surface it replaces), §16.1 (USB
-transfer and the song library), §17 rule 3a (ownership of FUNCTION +
-Volume), and the limitations. Those were written against the st78 source.
-Nothing else in the control surface was touched: the st78 change adds one
-block to the FUNCTION branch below the scratch sessions, and every existing
-gate and its mutations still pass.
+Sections 0–2 and 4–13 were verified line by line against the source at st77;
+st78 added §3.2, §14.6, §15.4, §16.1 and rule 3a of §17.
+**st79 changed**: §11 (sustained scrub: the ceiling) and §16.1 (USB transfer:
+the upload stream), and the limitations. **No control, gesture, light or
+timing at the front panel changed in st79.** The st78 hardware result is
+recorded in §3.2, §12, §14.6 and §16.1.
 
 Where the historical documentation, or a source comment, disagrees with the
 code, **the code is described** and the disagreement is listed in §19.
@@ -197,7 +195,7 @@ compete; §17 gives the full priority order.
 | Edge case | A transfer session (§16.1) stops playback. |
 | Sources | `st_ctl.c` (`play_tap`, `play_fn_chord`); `main.c` `stem_ctl_apply()`, `stem_streams_at_song_end()` / `stem_streams_rewind_to_start()`, end-of-song handling (`g_stem_eof_req`); `st_inertia.h` (`ST_INERTIA_SPINUP_MS 350`, `ST_INERTIA_SPINDOWN_MS 600`). |
 
-### 3.2 Song navigation — IMPLEMENTED (st78, not yet hardware-tested)
+### 3.2 Song navigation — VALIDATED (st78)
 
 The SP-1 holds a **playlist** of up to 64 songs (§16.1). One is *selected*;
 it is the one PLAY plays, and the selection survives power-off.
@@ -565,7 +563,7 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
 
 ---
 
-## 11. Scrubbing — VALIDATED (st73, st74, st76)
+## 11. Scrubbing — VALIDATED (st73, st74, st76); CHANGED st79, not yet hardware-tested
 
 | | |
 |---|---|
@@ -575,11 +573,32 @@ Source: `st_led_mvp.h` (`ST_LED_ACK_*`), `layer_fx_ack()`.
 | Loops | Scrubbing crosses every beat of a loop in order, both ways, at every loop length (validated st74). |
 | Lights | Scrubbing forward: S3 + S4 full. Backward: S1 + S2 full. Outer-LED variant when an effect has the middle side LEDs: the far end at full, the other end at 110. |
 | Release | Same as §10. |
-| Sources | `st_scratch.h` (`ST_SCR_SCRUB_HOLD_MS 750`, `ST_SCR_SUSTAIN_Q16 1.5×`, `ST_SCR_SCRUB_SLEW_Q16`); `st_led_mvp.c` `layer_scratch()`. |
+| Sources | `st_scratch.h` (`ST_SCR_SCRUB_HOLD_MS 750`, `ST_SCR_SUSTAIN_Q16 1.5×`, `ST_SCR_SCRUB_SLEW_Q16`, st79 `st_scr_ceiling()`); `st_led_mvp.c` `layer_scratch()`. |
+
+**Hardware report (st77, st78):** sustained fast-forward and rewind sounded
+warbled and unnatural compared with st73. Not an st78 regression; st73 is the
+accepted reference.
+
+**st79 — the scrub's ceiling.** The gesture, the 750 ms hold, the 1.5× limit,
+the lights and the release are unchanged. What changed is what happens when
+storage cannot feed 1.5×: instead of the tape being thrown between the limit
+and the storage governor's cap on every refill (the modelled cause of the
+warble), the scrub — once storage has kept refusing for about a quarter of
+a second, which is what tells that pattern from the few short refills any
+scrub meets on arriving — lowers its own target to a speed storage can hold,
+stays there, and creeps back up only on sustained evidence of headroom. When
+storage keeps up, the scrub is sample-for-sample the st73/st78 one (the
+render gate compares the audio). It applies
+to the sustained scrub only — strokes, master scratch, stem scratch, the
+stationary hold and the release never consult it. The device reports what it
+did: `STSCR2 … ceil=<now>,<lowest>,<times lowered> vmin=<slowest>` in 1/256
+(384 = 1.5×). Detail, model results and the hardware check:
+`docs/stem-tape-fast-upload-st79.md` §6 and §9.5. **Not yet hardware-tested;
+whether it sounds right is the ear's verdict.**
 
 ---
 
-## 12. Independent stem scratch — IMPLEMENTED (st77, not yet hardware-tested)
+## 12. Independent stem scratch — VALIDATED (st78: "sounds good", side LED feedback correct)
 
 | | |
 |---|---|
@@ -678,7 +697,7 @@ Source: `st_stem_meter.h`.
 
 ---
 
-### 14.6 Song navigation — IMPLEMENTED (st78, not yet hardware-tested)
+### 14.6 Song navigation — VALIDATED (st78)
 
 Track row only (T1–T4). The side row is never touched: it keeps the beat
 while playing and the battery gauge while stopped. Each pattern replaces the
@@ -801,8 +820,24 @@ asks. Conversion is one-way.
 Specification: `docs/stem-tape-library-protocol.md` (the `L` verb);
 `docs/stem-tape-library-st78.md` (architecture, capacity, limitations);
 `docs/stem-tape-transfer-v1.1.md`, `docs/stem-tape-bulk-upload-v1.md` (v1.3).
-Status: IMPLEMENTED, not yet hardware-tested. Tests:
+Status: **VALIDATED (st78)** — multi-song upload, playlist, navigation and
+playback transitions tested on hardware with the companion. Tests:
 `tests/test_song_library.c` (27 cases; power cut at every write), 31 mutations.
+
+**st79 — faster uploads (IMPLEMENTED, not yet hardware-tested).** Nothing
+changes at the front panel: transfer mode is entered, shown and left exactly
+as above. With a companion that supports it, a song's audio now travels as a
+*stream* — up to six 8 KB sectors in flight, written to the eMMC three at a
+time, each still read back from the card and verified before it counts —
+instead of one sector per round trip. An older companion keeps using the
+st78 path, which is unchanged. The receive window is the loop memory that
+transfer mode already releases on entry, so no playback buffer is borrowed
+that has to be given back. The power-off hold is honoured throughout. The
+device measures its own throughput (`L XSTATS`, and the `STFUP` diagnostic
+line). Specification: `docs/stem-tape-library-protocol.md` §14; architecture,
+modelled figures, limitations and the acceptance checklist:
+`docs/stem-tape-fast-upload-st79.md`. Tests: `tests/test_fast_upload.c`
+(18 cases; power cut at every write of a streamed upload), 68 mutations.
 
 ### 16.2 Firmware recovery (UF2 bootloader) — OUTSIDE THIS FIRMWARE
 
@@ -884,8 +919,10 @@ is in the named source.
 
 ## 18. Known limitations and edge cases (whole system)
 
-1. **st77 and st78 are not hardware-tested** — independent stem scratch
-   (st77), and the song library and song navigation (st78).
+1. **st79 is not hardware-tested** — the upload stream and the scrub's
+   ceiling. Every throughput figure for st79 is modelled, not measured.
+   (st77's independent stem scratch and st78's song library and navigation
+   were tested on hardware with st78 and accepted.)
 2. The **side-row direction** (S1 at the PLAY end) is not hardware-confirmed.
 3. The **PLAY + Track ladder voltages** are predicted, not measured. Two or
    more Track buttons under PLAY read as PLAY only.
