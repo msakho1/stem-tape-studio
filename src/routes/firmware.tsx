@@ -41,8 +41,8 @@ function FirmwarePage() {
           </p>
           <div className="flex shrink-0 items-center gap-4">
             <nav className="hidden items-center gap-6 lg:flex" aria-label="Site">
-              <Link to="/" className="st-tab">
-                instrument
+              <Link to="/shop" className="st-tab">
+                buy an sp-1
               </Link>
               <Link to="/device" className="st-tab">
                 uploader
@@ -58,16 +58,29 @@ function FirmwarePage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-x-8 gap-y-3 px-4 pb-3 pt-2 md:px-8 md:pb-4">
-          <Link to="/" className="flex items-center gap-3">
-            <img src={stemTapeLogo.url} alt="Stem Tape logo" width={120} height={120} className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]" />
+          <div className="flex items-center gap-3">
+            <Link to="/" aria-label="Stem Tape home">
+              <img src={stemTapeLogo.url} alt="Stem Tape logo" width={120} height={120} className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]" />
+            </Link>
             <div>
-              <p className="font-mono text-xl tracking-tight text-[var(--ink)]">Stem Tape</p>
-              <p className="font-mono text-[11px] text-[var(--ink-dim)]">firmware · sp-1</p>
+              <p className="font-mono text-xl tracking-tight text-[var(--ink)]">STEM TAPE</p>
+              <p className="font-mono text-[11px] uppercase text-[var(--ink-dim)]">
+                Created by{" "}
+                <a
+                  href="https://www.instagram.com/mounirsakho?igsh=MXI3NDM0ZXBoMGR2ZQ%3D%3D&utm_source=qr"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="st-link"
+                  data-testid="creator-link"
+                >
+                  Mounir Sakho
+                </a>
+              </p>
             </div>
-          </Link>
+          </div>
           <nav className="ml-auto flex items-center gap-6 lg:hidden" aria-label="Site">
-            <Link to="/" className="st-tab">
-              instrument
+            <Link to="/shop" className="st-tab">
+              buy an sp-1
             </Link>
             <Link to="/device" className="st-tab">
               uploader

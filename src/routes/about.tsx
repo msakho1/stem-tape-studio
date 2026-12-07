@@ -35,8 +35,8 @@ function AboutPage() {
           </p>
           <div className="flex shrink-0 items-center gap-4">
             <nav className="hidden items-center gap-6 lg:flex" aria-label="Site">
-              <Link to="/" className="st-tab">
-                instrument
+              <Link to="/shop" className="st-tab">
+                buy an sp-1
               </Link>
               <Link to="/device" className="st-tab">
                 uploader
@@ -60,8 +60,8 @@ function AboutPage() {
             </div>
           </Link>
           <nav className="ml-auto flex items-center gap-6 lg:hidden" aria-label="Site">
-            <Link to="/" className="st-tab">
-              instrument
+            <Link to="/shop" className="st-tab">
+              buy an sp-1
             </Link>
             <Link to="/device" className="st-tab">
               uploader

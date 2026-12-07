@@ -870,8 +870,8 @@ function DevicePage() {
           </p>
           <div className="flex shrink-0 items-center gap-4">
             <nav className="hidden items-center gap-6 lg:flex" aria-label="Site">
-              <Link to="/" className="st-tab">
-                instrument
+              <Link to="/shop" className="st-tab">
+                buy an sp-1
               </Link>
               <Link to="/firmware" className="st-tab">
                 firmware
@@ -891,16 +891,16 @@ function DevicePage() {
             <img src={stemTapeLogo.url} alt="Stem Tape logo" width={120} height={120} className="h-16 w-16 object-contain md:h-[120px] md:w-[120px]" />
             <div>
               <h1 className="font-mono text-[28px] leading-none tracking-tight text-[var(--ink)]">
-                stem tape uploader
+                STEM TAPE UPLOADER
               </h1>
               <p className="mt-2 font-mono text-[12px] tracking-[0.08em] text-[var(--ink-dim)]">
-                connect · load stems · upload
+                connect · your library · upload stems
               </p>
             </div>
           </Link>
           <nav className="flex w-full items-center gap-6 lg:hidden" aria-label="Site">
-            <Link to="/" className="st-tab">
-              instrument
+            <Link to="/shop" className="st-tab">
+              buy an sp-1
             </Link>
             <Link to="/firmware" className="st-tab">
               firmware
@@ -973,7 +973,7 @@ function DevicePage() {
               {connection.status === "disconnected" && (
                 <>
                   <p className="font-mono text-[13px] text-[var(--ink-dim)]" data-testid="status">
-                    No SP-1 found. Plug it in over USB, then connect.
+                    No SP-1 Found. Turn it on, plug it in over USB, then connect
                   </p>
                   <button
                     className="st-btn st-btn--primary mt-8 flex w-full items-center justify-center gap-4 py-4 sm:w-auto sm:px-10"
@@ -1100,7 +1100,7 @@ function DevicePage() {
         )}
 
         {lastLibraryUpload && (
-          <section className="up-card border-2 border-[var(--ink)]" data-testid="last-upload-report">
+          <section hidden className="up-card border-2 border-[var(--ink)]" data-testid="last-upload-report">
             <div className="up-card__head">
               <span className="up-card__title">last upload report</span>
               <span className="up-state" data-on><i />saved</span>
@@ -1127,7 +1127,8 @@ function DevicePage() {
         {/* what the SP-1 is holding */}
         <section className="up-card" data-testid="library">
           <div className="up-card__head">
-            <span className="up-card__title">on your sp-1</span>
+            <span className="up-card__num">2</span>
+            <span className="up-card__title">your library</span>
           </div>
 
           {connection.status !== "ready" ? (
@@ -1285,7 +1286,7 @@ function DevicePage() {
           </>
         )}
 
-        {/* 2 — load stems */}
+        {/* 3 — upload stems */}
         <section
           className="up-card"
           data-testid="step-stems"
@@ -1296,8 +1297,8 @@ function DevicePage() {
           }}
         >
           <div className="up-card__head">
-            <span className="up-card__num">2</span>
-            <span className="up-card__title">load stems</span>
+            <span className="up-card__num">3</span>
+            <span className="up-card__title">upload stems</span>
           </div>
 
           <p className="font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
@@ -1525,16 +1526,11 @@ function DevicePage() {
               )}
             </div>
           )}
-        </section>
-
         {!libActive && (
-          <>
-        {/* 3 — upload */}
-        <section className="up-card" data-testid="step-upload">
-          <div className="up-card__head">
-            <span className="up-card__num">3</span>
-            <span className="up-card__title">upload</span>
-          </div>
+          <div
+            className="mt-6 border-t border-[var(--bench-line)] pt-5"
+            data-testid="step-upload"
+          >
 
           {upload.phase === "idle" && !result?.ok && (
             <p className="font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]" data-testid="no-song">
@@ -1714,13 +1710,11 @@ function DevicePage() {
                 })()}
             </>
           )}
+          </div>
+        )}
         </section>
 
-        {/* advanced — collapsed, off the normal path */}
-          </>
-        )}
-
-        <details className="up-card" data-testid="advanced">
+        <details hidden className="up-card" data-testid="advanced">
           <summary className="cursor-pointer font-mono text-[13px] uppercase tracking-[0.18em] text-[var(--ink)]">
             advanced &amp; diagnostics
           </summary>

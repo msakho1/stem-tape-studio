@@ -171,7 +171,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     return (
       <section className="up-card" data-testid="lib-upgrade">
         <div className="up-card__head">
-          <span className="up-card__title">upgrade this sp-1 to a song library</span>
+          <span className="up-card__num">2</span>
+          <span className="up-card__title">your library</span>
         </div>
         <p className="font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
           This SP-1 runs firmware that can hold up to 64 songs in a playlist. Upgrading keeps the song that is on it now, as song 1, and takes a moment.
@@ -202,7 +203,10 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   if (p.screen === "corrupt") {
     return (
       <section className="up-card" data-testid="lib-corrupt">
-        <div className="up-card__head"><span className="up-card__title">on your sp-1</span></div>
+        <div className="up-card__head">
+          <span className="up-card__num">2</span>
+          <span className="up-card__title">your library</span>
+        </div>
         <p className="font-mono text-[13px] text-[var(--ink)]">The song library on this SP-1 cannot be read.</p>
         {confirm === "erase" ? (
           <div className="mt-4 grid gap-3">
@@ -367,7 +371,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     <>
       <section className="up-card" data-testid="lib-device">
         <div className="up-card__head">
-          <span className="up-card__title">on your sp-1</span>
+          <span className="up-card__num">2</span>
+          <span className="up-card__title">your library</span>
           <span className="up-state" data-on>
             <i />
             {info ? `${info.songCount} / ${info.maxSongs} songs` : "reading"}
@@ -532,7 +537,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         )}
       </section>
 
-      <details className="up-card" data-testid="lib-diagnostics">
+      <details hidden className="up-card" data-testid="lib-diagnostics">
         <summary className="cursor-pointer font-mono text-[13px] uppercase tracking-[0.18em] text-[var(--ink)]">library diagnostics</summary>
         {info && (
           <div className="mt-3 grid gap-1 font-mono text-[11px] text-[var(--ink-dim)]">

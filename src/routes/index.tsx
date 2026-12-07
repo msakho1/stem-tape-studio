@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DeviceSurface } from "@/device/DeviceSurface";
@@ -26,20 +26,23 @@ import { loadDemoProject } from "@/audio/loadDemo";
 import { session, type SessionState } from "@/audio/session";
 
 export const Route = createFileRoute("/")({
+  beforeLoad: () => {
+    throw redirect({ to: "/firmware" });
+  },
   component: LabPage,
   head: () => ({
     meta: [
-      { title: "Stem Tape — Four-Track Tape Looper for the Browser" },
+      { title: "Stem Tape — Firmware and Hardware Guide" },
       {
         name: "description",
         content:
-          "Load four stems, press the rendered SP-1 controls and hear them: loops, chops, varispeed, reverse and filters running on a real Web Audio engine, entirely on your device.",
+          "Load Stem Tape directly to your SP-1 and learn every hardware gesture with the complete firmware and installation guide.",
       },
-      { property: "og:title", content: "Stem Tape — Four-Track Tape Looper" },
+      { property: "og:title", content: "Stem Tape — Firmware and Hardware Guide" },
       {
         property: "og:description",
         content:
-          "An unofficial browser digital twin of the SP-1: four stems, four tape loops, gesture-driven performance. No audio ever leaves your device.",
+          "Stem Tape firmware for the SP-1: download, installation, recovery and the complete hardware guide.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

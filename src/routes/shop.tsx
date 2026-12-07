@@ -101,9 +101,9 @@ function ShopPage() {
             </div>
           </Link>
           <nav className="ml-auto flex items-center gap-6" aria-label="Site">
-            <Link to="/" className="st-tab">
-              instrument
-            </Link>
+            <span className="st-tab" data-on>
+              buy an sp-1
+            </span>
             <Link to="/device" className="st-tab">
               uploader
             </Link>
@@ -124,8 +124,8 @@ function ShopPage() {
           <span className="text-[var(--ink-faint)]">/</span>{" "}
           <span className="text-[var(--ink)]">stem tape</span>
         </p>
-        <Link to="/" className="st-link font-mono text-[10px] uppercase tracking-[0.18em]">
-          ← instrument
+        <Link to="/firmware" className="st-link font-mono text-[10px] uppercase tracking-[0.18em]">
+          ← home
         </Link>
       </div>
 
