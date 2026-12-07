@@ -26,6 +26,8 @@ export interface SongLibraryPanelProps {
   client: LibraryClient;
   deviceKey: string;
   screen: StorageScreen;
+  /** v1.3 storage with nothing stored on it: create the empty library without asking. */
+  autoCreate?: boolean;
   store: LibraryStore;
   cache: DeviceCacheStore;
   queue: QueueStore;
@@ -188,6 +190,26 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         throw e;
       }
     });
+
+  // A freshly flashed SP-1 has nothing to keep: create its library silently.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (p.screen !== "v13-storage" || !p.autoCreate || autoStarted.current) return;
+    autoStarted.current = true;
+    void upgrade(0);
+  });
+
+  if (p.screen === "v13-storage" && p.autoCreate && !error) {
+    return (
+      <section className="up-card" data-testid="lib-auto-create">
+        <div className="up-card__head">
+          <span className="up-card__num">2</span>
+          <span className="up-card__title">your library</span>
+        </div>
+        <p className="font-mono text-[12px] text-[var(--ink-dim)]">Reading your library…</p>
+      </section>
+    );
+  }
 
   if (p.screen === "v13-storage") {
     return (

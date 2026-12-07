@@ -1030,11 +1030,12 @@ function DevicePage() {
           </div>
         </section>
 
-        {connected && libClient && libScreen && (
+        {connected && libClient && libScreen && !readingDevice && (
           <SongLibraryPanel
             client={libClient}
             deviceKey={libKey}
             screen={libScreen}
+            autoCreate={libScreen === "v13-storage" && !!library?.requiresInitialization && library.status !== "legacy"}
             store={libStores.store}
             cache={libStores.cache}
             queue={libStores.queue}
@@ -1075,7 +1076,7 @@ function DevicePage() {
           </p>
         )}
 
-        {!libActive && (
+        {!(connected && libClient && libScreen) && (
           <>
         {/* what the SP-1 is holding */}
         <section className="up-card" data-testid="library">
