@@ -153,15 +153,25 @@ const usd = (cents: number | null | undefined) => `$${((cents ?? 0) / 100).toFix
 /** Order confirmation, deduplicated per Checkout Session by the idempotency key. Never blocks the status reply. */
 async function sendOrderConfirmation(session: any) {
   const email = session.customer_details?.email ?? session.customer_email;
-  if (!email) return;
   const ship = session.collected_information?.shipping_details;
   const a = ship?.address;
   const shipTo = ship ? [ship.name, a?.line1, a?.line2, a && `${a.city}, ${a.state} ${a.postal_code}`].filter(Boolean) : [];
+  const orderNumber = `ST-${String(session.id).slice(-8).toUpperCase()}`;
+  const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
   try {
-    const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
+    await sendTemplateEmail("order-notification", "Mounirsakho01@gmail.com", {
+      templateData: { orderNumber, buyerName: session.customer_details?.name, buyerEmail: email,
+        total: usd(session.amount_total), shipping: usd(session.total_details?.amount_shipping), shipTo, sessionId: session.id },
+      idempotencyKey: `order-notification-${session.id}`,
+    });
+  } catch (e) {
+    console.error("order notification email failed", (e as any)?.code ?? "unknown");
+  }
+  if (!email) return;
+  try {
     await sendTemplateEmail("order-confirmation", email, {
       templateData: {
-        orderNumber: `ST-${String(session.id).slice(-8).toUpperCase()}`,
+        orderNumber,
         name: session.customer_details?.name?.split(" ")[0],
         itemTotal: usd(session.amount_subtotal), shipping: usd(session.total_details?.amount_shipping),
         total: usd(session.amount_total), shipTo,
