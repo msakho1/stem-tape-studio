@@ -18,6 +18,8 @@ import { Route as FirmwareRouteImport } from './routes/firmware'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as CheckoutCompleteRouteImport } from './routes/checkout_.complete'
+import { Route as OrdersIndexRouteImport } from './routes/orders.index'
+import { Route as OrdersSessionIdRouteImport } from './routes/orders.$sessionId'
 import { Route as SupportCompleteRouteImport } from './routes/support_.complete'
 import { Route as LovableEmailTransactionalPreviewRouteImport } from './routes/lovable/email/transactional/preview'
 
@@ -66,6 +68,16 @@ const CheckoutCompleteRoute = CheckoutCompleteRouteImport.update({
   path: '/checkout/complete',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OrdersIndexRoute = OrdersIndexRouteImport.update({
+  id: '/orders/',
+  path: '/orders/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OrdersSessionIdRoute = OrdersSessionIdRouteImport.update({
+  id: '/orders/$sessionId',
+  path: '/orders/$sessionId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SupportCompleteRoute = SupportCompleteRouteImport.update({
   id: '/support_/complete',
   path: '/support/complete',
@@ -88,7 +100,9 @@ export interface FileRoutesByFullPath {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout/complete': typeof CheckoutCompleteRoute
+  '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support/complete': typeof SupportCompleteRoute
+  '/orders/': typeof OrdersIndexRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
 export interface FileRoutesByTo {
@@ -101,7 +115,9 @@ export interface FileRoutesByTo {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout/complete': typeof CheckoutCompleteRoute
+  '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support/complete': typeof SupportCompleteRoute
+  '/orders': typeof OrdersIndexRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
 export interface FileRoutesById {
@@ -115,7 +131,9 @@ export interface FileRoutesById {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout_/complete': typeof CheckoutCompleteRoute
+  '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support_/complete': typeof SupportCompleteRoute
+  '/orders/': typeof OrdersIndexRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
 export interface FileRouteTypes {
@@ -130,7 +148,9 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout/complete'
+    | '/orders/$sessionId'
     | '/support/complete'
+    | '/orders/'
     | '/lovable/email/transactional/preview'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -143,7 +163,9 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout/complete'
+    | '/orders/$sessionId'
     | '/support/complete'
+    | '/orders'
     | '/lovable/email/transactional/preview'
   id:
     | '__root__'
@@ -156,7 +178,9 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout_/complete'
+    | '/orders/$sessionId'
     | '/support_/complete'
+    | '/orders/'
     | '/lovable/email/transactional/preview'
   fileRoutesById: FileRoutesById
 }
@@ -170,7 +194,9 @@ export interface RootRouteChildren {
   ShopRoute: typeof ShopRoute
   SupportRoute: typeof SupportRoute
   CheckoutCompleteRoute: typeof CheckoutCompleteRoute
+  OrdersSessionIdRoute: typeof OrdersSessionIdRoute
   SupportCompleteRoute: typeof SupportCompleteRoute
+  OrdersIndexRoute: typeof OrdersIndexRoute
   LovableEmailTransactionalPreviewRoute: typeof LovableEmailTransactionalPreviewRoute
 }
 
@@ -239,6 +265,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CheckoutCompleteRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/orders/': {
+      id: '/orders/'
+      path: '/orders'
+      fullPath: '/orders/'
+      preLoaderRoute: typeof OrdersIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/orders/$sessionId': {
+      id: '/orders/$sessionId'
+      path: '/orders/$sessionId'
+      fullPath: '/orders/$sessionId'
+      preLoaderRoute: typeof OrdersSessionIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/support_/complete': {
       id: '/support_/complete'
       path: '/support/complete'
@@ -266,7 +306,9 @@ const rootRouteChildren: RootRouteChildren = {
   ShopRoute: ShopRoute,
   SupportRoute: SupportRoute,
   CheckoutCompleteRoute: CheckoutCompleteRoute,
+  OrdersSessionIdRoute: OrdersSessionIdRoute,
   SupportCompleteRoute: SupportCompleteRoute,
+  OrdersIndexRoute: OrdersIndexRoute,
   LovableEmailTransactionalPreviewRoute: LovableEmailTransactionalPreviewRoute,
 }
 export const routeTree = rootRouteImport

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Body, Container, Head, Heading, Hr, Html, Preview, Text } from '@react-email/components'
+import { Body, Button, Container, Head, Heading, Hr, Html, Preview, Text } from '@react-email/components'
 import type { TemplateEntry } from './registry'
 
 interface Props {
@@ -10,9 +10,10 @@ interface Props {
   shipping?: string
   shipTo?: string[]
   sessionId?: string
+  manageUrl?: string
 }
 
-const OrderNotification = ({ orderNumber, buyerName, buyerEmail, total, shipping, shipTo, sessionId }: Props) => (
+const OrderNotification = ({ orderNumber, buyerName, buyerEmail, total, shipping, shipTo, sessionId, manageUrl }: Props) => (
   <Html lang="en" dir="ltr">
     <Head />
     <Preview>{`New SP-1 order ${orderNumber ?? ''} · ${total ?? ''}`}</Preview>
@@ -27,6 +28,7 @@ const OrderNotification = ({ orderNumber, buyerName, buyerEmail, total, shipping
         <Text style={label}>SHIP TO</Text>
         {(shipTo ?? []).map((l, i) => <Text key={i} style={addr}>{l}</Text>)}
         <Hr style={hr} />
+        {manageUrl ? <Button href={manageUrl} style={button}>Add tracking &amp; notify buyer</Button> : null}
         <Text style={meta}>Buy the label in Shippo and ship manually. Stripe checkout: {sessionId ?? ''}</Text>
       </Container>
     </Body>
@@ -38,7 +40,7 @@ export const template = {
   subject: (d: Record<string, any>) => `New SP-1 order ${d['orderNumber'] ?? ''} · ${d['total'] ?? ''}`,
   displayName: 'New order alert (owner)',
   to: 'Mounirsakho01@gmail.com',
-  previewData: { orderNumber: 'ST-8F2K4Q', buyerName: 'Jane Doe', buyerEmail: 'jane@example.com', total: '$180.46', shipping: '$5.46', shipTo: ['Jane Doe', '276 Fifth Avenue', 'New York, NY 10001'], sessionId: 'cs_live_…' },
+  previewData: { orderNumber: 'ST-8F2K4Q', buyerName: 'Jane Doe', buyerEmail: 'jane@example.com', total: '$180.46', shipping: '$5.46', shipTo: ['Jane Doe', '276 Fifth Avenue', 'New York, NY 10001'], sessionId: 'cs_live_…', manageUrl: 'https://stemtape.com/orders' },
 } satisfies TemplateEntry
 
 const main = { backgroundColor: '#ffffff', fontFamily: 'Menlo, Consolas, monospace' }
@@ -50,3 +52,4 @@ const label = { fontSize: '10px', letterSpacing: '0.24em', color: '#777777', mar
 const addr = { fontSize: '13px', color: '#111111', margin: 0 }
 const meta = { fontSize: '12px', color: '#555555' }
 const hr = { borderColor: '#dddddd' }
+const button = { backgroundColor: '#111111', color: '#ffffff', padding: '12px 18px', fontSize: '12px', letterSpacing: '0.16em', textTransform: 'uppercase' as const, textDecoration: 'none', margin: '8px 0 12px' }

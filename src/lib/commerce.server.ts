@@ -11,7 +11,7 @@ function stripeKey(): string {
   return key;
 }
 
-async function stripe(path: string, body?: URLSearchParams, idempotency?: string): Promise<any> {
+export async function stripe(path: string, body?: URLSearchParams, idempotency?: string): Promise<any> {
   const response = await fetch(`https://api.stripe.com/v1/${path}`, {
     method: body ? "POST" : "GET",
     headers: {
@@ -161,7 +161,8 @@ async function sendOrderConfirmation(session: any) {
   try {
     await sendTemplateEmail("order-notification", "Mounirsakho01@gmail.com", {
       templateData: { orderNumber, buyerName: session.customer_details?.name, buyerEmail: email,
-        total: usd(session.amount_total), shipping: usd(session.total_details?.amount_shipping), shipTo, sessionId: session.id },
+        total: usd(session.amount_total), shipping: usd(session.total_details?.amount_shipping), shipTo, sessionId: session.id,
+        manageUrl: await manageUrl(session.id) },
       idempotencyKey: `order-notification-${session.id}`,
     });
   } catch (e) {
@@ -181,4 +182,11 @@ async function sendOrderConfirmation(session: any) {
   } catch (e) {
     console.error("order confirmation email failed", (e as any)?.code ?? "unknown");
   }
+}
+
+async function manageUrl(sessionId: string) {
+  const secret = process.env["ORDER_LINK_SECRET"];
+  if (!secret) return "https://stemtape.com/orders";
+  const { signOrder } = await import("@/orders/tracking");
+  return `https://stemtape.com/orders/${sessionId}?t=${signOrder(sessionId, secret)}`;
 }
