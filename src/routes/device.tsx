@@ -80,7 +80,7 @@ import {
   type UploadState,
 } from "@/device/deviceModel";
 
-export const Route = createFileRoute("/device")({
+export const Route = createFileRoute("/device")({ staticData: { sitemap: true },
   component: DevicePage,
   head: () => ({
     meta: [

@@ -7,7 +7,7 @@ import { useState } from "react";
 import { checkoutConfigQuery } from "@/commerce/queries";
 import { CheckoutFlow } from "@/commerce/CheckoutFlow";
 
-export const Route = createFileRoute("/checkout")({
+export const Route = createFileRoute("/checkout")({ staticData: { sitemap: false },
   loader: ({ context }) => context.queryClient.ensureQueryData(checkoutConfigQuery()),
   component: CheckoutPage,
   pendingComponent: () => <p className="p-8 font-mono">Preparing SP-1 checkout…</p>,
@@ -16,6 +16,7 @@ export const Route = createFileRoute("/checkout")({
   head: () => ({
     meta: [
       { title: "SP-1 Checkout — STEM TAPE" },
+      { name: "robots", content: "noindex" },
       { name: "description", content: "Buy a Teenage Engineering SP-1 with Stem Tape installed. Secure on-site checkout and shipping within the United States." },
       { property: "og:title", content: "SP-1 Checkout — STEM TAPE" },
       { property: "og:description", content: "A ready-to-play SP-1 with Stem Tape. $175 USD, including tax." },
