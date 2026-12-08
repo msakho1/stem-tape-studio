@@ -1,5 +1,7 @@
 # Roadmap
-- [x] Fix SP-1 checkout "shipping address required" error
-- [x] Contact / bug report form stored in Cloud
-- [ ] Owner email for new submissions — waits on email domain setup (stemtape.com)
-- [ ] Restore SP-1 price to $175 after live test
+
+- [ ] Expose every prepared pending song in Upload Stems with selection, removal, totals and estimates.
+- [ ] Reuse the existing batch runner and preserve single-song, persistence and recovery behavior.
+- [ ] Add focused regression tests and run uploader/full suites.
+- [ ] Verify single-song and batch flows in the simulated device UI.
+- [ ] Commit after verification; publish only if requested after checks pass.
