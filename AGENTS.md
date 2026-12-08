@@ -25,4 +25,3 @@
 - SP-1 inventory is derived from Stripe: SP1_INVENTORY.units minus paid current-price checkouts since SP1_INVENTORY.since; startCheckout refuses at zero. Why: Stripe stays the single order record, no app-owned stock table.
 
 - Upload time estimates come from src/device/transferRate.ts: separate persisted stream and legacy U measured rates, 290 KB/s stream / 122 KB/s legacy defaults. Why: mixing paths or using the U rate for stream uploads overstated times ~2.4x.
-- Sitemap is router-derived (src/lib/sitemap.ts, src/routes/sitemap[.]xml.ts); every route declares staticData.sitemap, private/checkout/redirect routes false. Why: new public pages appear automatically and private ones never leak.

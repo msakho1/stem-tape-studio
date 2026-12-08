@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { queryOptions,useSuspenseQuery } from "@tanstack/react-query";
 import { getSupportPaymentStatus } from "@/lib/commerce.functions";
 const statusQuery=(sessionId:string)=>queryOptions({queryKey:["support-payment",sessionId],queryFn:()=>getSupportPaymentStatus({data:{sessionId}}),retry:false});
-export const Route=createFileRoute("/support_/complete")({ staticData: { sitemap: false },
+export const Route=createFileRoute("/support_/complete")({
   validateSearch:(search:Record<string,unknown>)=>({session_id:typeof search["session_id"]==="string"?search["session_id"]:""}),
   loaderDeps:({search})=>({sessionId:search.session_id}),
   loader:({context,deps})=>context.queryClient.ensureQueryData(statusQuery(deps.sessionId)),

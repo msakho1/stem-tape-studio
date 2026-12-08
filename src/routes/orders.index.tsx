@@ -4,7 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { getOrders } from "@/lib/orders.functions";
 import { Unlock } from "@/orders/ui";
 
-export const Route = createFileRoute("/orders/")({ staticData: { sitemap: false },
+export const Route = createFileRoute("/orders/")({
   component: OrdersPage,
   head: () => ({ meta: [{ title: "Orders — STEM TAPE" }, { name: "robots", content: "noindex, nofollow" }] }),
 });

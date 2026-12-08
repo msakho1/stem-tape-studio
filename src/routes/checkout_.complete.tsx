@@ -3,7 +3,7 @@ import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
 import { getSp1PaymentStatus } from "@/lib/commerce.functions";
 
 const statusQuery=(sessionId:string)=>queryOptions({queryKey:["sp1-payment",sessionId],queryFn:()=>getSp1PaymentStatus({data:{sessionId}}),retry:false});
-export const Route=createFileRoute("/checkout_/complete")({ staticData: { sitemap: false },
+export const Route=createFileRoute("/checkout_/complete")({
   validateSearch:(search:Record<string,unknown>)=>({session_id:typeof search["session_id"]==="string"?search["session_id"]:""}),
   loaderDeps:({search})=>({sessionId:search.session_id}),
   loader:({context,deps})=>context.queryClient.ensureQueryData(statusQuery(deps.sessionId)),

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SiteHeader } from "@/components/SiteHeader";
 
-export const Route = createFileRoute("/about")({ staticData: { sitemap: true },
+export const Route = createFileRoute("/about")({
   component: AboutPage,
   head: () => ({
     meta: [

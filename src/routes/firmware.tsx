@@ -9,7 +9,7 @@ import {
   HowToGetStemsSection,
 } from "@/guide/FirmwarePageSections";
 
-export const Route = createFileRoute("/firmware")({ staticData: { sitemap: true },
+export const Route = createFileRoute("/firmware")({
   component: FirmwarePage,
   head: () => ({
     meta: [

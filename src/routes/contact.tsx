@@ -5,7 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { SiteHeader } from "@/components/SiteHeader";
 import { submitContact } from "@/lib/contact.functions";
 
-export const Route = createFileRoute("/contact")({ staticData: { sitemap: true },
+export const Route = createFileRoute("/contact")({
   component: ContactPage,
   head: () => ({ meta: [
     { title: "Report a Bug / Contact — STEM TAPE" },
