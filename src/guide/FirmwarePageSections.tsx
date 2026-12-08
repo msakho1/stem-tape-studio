@@ -52,6 +52,16 @@ export function FirmwareDownload() {
       <h1 id="fw-title" className="font-mono text-[26px] leading-[1.2] tracking-tight text-[var(--ink)] md:text-[34px]">
         STEM TAPE Firmware
       </h1>
+      <div className="mt-4 grid max-w-[62ch] gap-3 font-mono text-[12.5px] leading-[1.85] text-[var(--ink-dim)]">
+        <p className="m-0">
+          STEM TAPE reimagines the SP-1 as a standalone, pocket-sized DJ deck. Independent stem scratching, reversal,
+          beat-synchronized looping and live effects run natively on the original hardware, with no hardware modifications.
+        </p>
+        <p className="m-0">
+          Designed around the SP-1’s limited physical controls, STEM TAPE prioritizes playability with minimal mode switching,
+          uninterrupted playback, fast USB uploads and an extensive song library.
+        </p>
+      </div>
       <p className="mt-4 max-w-[62ch] font-mono text-[12.5px] leading-[1.85] text-[var(--ink-dim)]">
         Transform your SP-1 into a four-stem performance instrument. Deconstruct, remix, loop, reverse, pitch-shift,
         scratch and apply effects to individual elements of a song in real time — all on the original hardware, without
