@@ -12,17 +12,16 @@ const pendingRate = lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSeco
 
 ## Changes
 1. Estimate rate (presentation only, no transfer code touched)
-   - Choose fallback by the path the batch will actually use: fast-stream rate 290,000 B/s when the connected SP-1 reports stream support (Q bit 13 + stream v1), else 122,000 B/s.
-   - Persist the last device-measured rate (`XSTATS.totalBytesPerSecond`) in browser storage so the estimate survives refresh; it takes priority over fallbacks.
-   - Label the figure as "approx." and, when no measurement exists yet, "based on typical SP-1 speed".
-   - Same rate source for the live `VerifiedRate` seed so the in-progress ETA does not open at 122 KB/s.
-2. Uploader copy in Upload Stems (existing mono style, no dropdown)
-   - Line: "You can prepare several songs and upload them to the SP-1 together. Prepared songs wait here until you upload them."
-   - Near the stem drop/prepare step: "Stems for one song are processed one after another; the song is ready when all its stems finish."
-3. Tests: unit test that rate selection returns measured > stream fallback > U fallback, and that 312.77 MB at the stream fallback yields ~18 min, not 42:44.
+   - Default when no device is connected and nothing is measured: 290,000 B/s.
+   - Keep two separate measured rates, persisted in browser storage: fast-stream (`XSTATS.totalBytesPerSecond` from stream uploads) and legacy `U` (`stats.bytesPerSecond`). Never mix them.
+   - Rate choice: connected SP-1 with stream support (Q bit 13 + stream v1) -> measured fast-stream rate, else 290,000; connected SP-1 without stream support -> measured legacy rate, else 122,000; no device -> measured fast-stream rate, else 290,000.
+   - Same selection seeds the live `VerifiedRate` so the in-progress ETA starts from the right path.
+2. Uploader copy in Upload Stems (existing mono style, always visible, no dropdown), verbatim:
+   "Prepare one song at a time by processing its individual stems. You can prepare multiple songs before connecting your SP-1 and upload them together in a single batch."
+3. Tests: one unit test per rate-choice branch above, a test that stream and legacy measurements never overwrite each other, and that 312.77 MB at the stream fallback yields ~18 min, not 42:44.
 
 ## Not changed
 Firmware, storage format, USB protocol, stream/U transfer code, integrity checks, batch engine.
 
 ## Verification
-Unit tests + full suite; preview check that the summary for a prepared set shows the corrected estimate and the new copy.
+Unit tests + full regression suite before publishing; preview check that the summary for a prepared set shows the corrected estimate and the new copy.
