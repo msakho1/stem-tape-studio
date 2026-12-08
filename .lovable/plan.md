@@ -6,6 +6,7 @@
 - Newly prepared songs are selected automatically so the existing single-song flow stays direct. Preparing another song does not hide or discard earlier pending songs.
 - Show the selected songs’ combined prepared upload size and an estimated transfer time using the same measured/fallback rate already used by upload progress.
 - Keep confirmed songs out of the pending queue and out of Your Library until the existing confirmed-commit/device-sync promotion runs.
+- Verify completed songs automatically leave pending, interrupted songs remain available, and the selected batch’s song-count, total free-space and per-song contiguous-space requirements pass before starting.
 
 ## Implementation
 - Add small pure helpers for listing pending songs, reconciling selections, combined byte totals and transfer-time estimates.

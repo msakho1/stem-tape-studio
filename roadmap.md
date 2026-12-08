@@ -1,7 +1,8 @@
 # Roadmap
 
-- [ ] Expose every prepared pending song in Upload Stems with selection, removal, totals and estimates.
-- [ ] Reuse the existing batch runner and preserve single-song, persistence and recovery behavior.
-- [ ] Add focused regression tests and run uploader/full suites.
-- [ ] Verify single-song and batch flows in the simulated device UI.
-- [ ] Commit after verification; publish only if requested after checks pass.
+- [x] Expose every prepared pending song in Upload Stems with selection, removal, totals and estimates.
+- [x] Reuse the existing batch runner and preserve single-song, persistence and recovery behavior.
+- [x] Verify committed songs leave pending, interrupted songs remain, and combined capacity is checked before upload.
+- [x] Add focused regression tests and run uploader/full suites.
+- [x] Verify single-song and batch flows in the simulated device UI.
+- [ ] Commit and publish after the completed regression checks.

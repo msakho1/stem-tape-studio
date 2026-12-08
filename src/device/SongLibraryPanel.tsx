@@ -8,7 +8,13 @@ import { formatSize } from "@/device/formatSize";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Loader2 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { completePreparedUpload, visibleLibrarySongs } from "@/device/uploadHandoff";
+import {
+  batchUploadBlockedReason,
+  completePreparedUpload,
+  pendingUploadSongs,
+  summarizePendingUpload,
+  visibleLibrarySongs,
+} from "@/device/uploadHandoff";
 import { Button } from "@/components/ui/button";
 import { VerifiedRate, lastMeasuredRate } from "@/sp1/library/stream";
 import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "@/sp1/library/client";
@@ -66,7 +72,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [directUploadId, setDirectUploadId] = useState<string | null>(null);
+  const [pendingPicked, setPendingPicked] = useState<Set<string>>(new Set());
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [rx64, setRx64] = useState(false);
   const cancel = useRef<AbortController | null>(null);
@@ -123,13 +129,28 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
 
   useEffect(() => { p.onBusyChange(!!busy); }, [busy, p.onBusyChange]);
   const visibleLocal = visibleLibrarySongs(local);
-  const prepared = p.preparedLocalId
-    ? local.find((song) => song.localId === p.preparedLocalId)
-    : p.localVersion === 0 ? local.find((song) => song.localId === directUploadId) ?? local.filter((song) => song.pendingUpload).at(-1) : undefined;
+  const pendingSongs = useMemo(() => pendingUploadSongs(local), [local]);
   const info = sync?.info ?? null;
   const match = useMemo(() => matchSongs(order, local.map((l) => ({ ...batchSongFor(store, l) }))), [order, local, store]);
   const localById = useMemo(() => new Map(local.map((l) => [l.localId, l])), [local]);
   const resumeItems = useMemo(() => resumable(pendingQueue, match.localOnDevice).filter((q) => localById.has(q.localId)), [pendingQueue, match, localById]);
+  const selectablePending = pendingSongs.filter((song) => !match.localOnDevice.has(song.localId));
+  const selectedPending = selectablePending.filter((song) => pendingPicked.has(song.localId));
+  const pendingRate = lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSecond || 122000;
+  const pendingSummary = summarizePendingUpload(selectedPending, pendingRate);
+  const pendingBlockedReason = info ? batchUploadBlockedReason(selectedPending, info) : null;
+
+  // A restored queue starts ready to send; each newly prepared song joins the
+  // current selection without hiding or deselecting earlier pending songs.
+  useEffect(() => {
+    setPendingPicked((current) => {
+      const available = new Set(pendingSongs.map((song) => song.localId));
+      const next = new Set([...current].filter((id) => available.has(id)));
+      if (p.preparedLocalId && available.has(p.preparedLocalId)) next.add(p.preparedLocalId);
+      else if (p.localVersion === 0 && current.size === 0) for (const id of available) next.add(id);
+      return next;
+    });
+  }, [pendingSongs, p.preparedLocalId, p.localVersion]);
 
   // Reconnect recovers a committed song even if its final reply was lost.
   useEffect(() => {
@@ -363,9 +384,22 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     });
   };
 
-  const startBatch = (ids: string[]) =>
-    act("Upload", async () => {
-      const songs = ids.map((id) => localById.get(id)).filter((x): x is LocalSong => !!x).map((l) => batchSongFor(store, l));
+  const startBatch = (ids: string[]) => {
+    const selected = ids.map((id) => localById.get(id)).filter((x): x is LocalSong => !!x);
+    const onDevice = new Set(order.map((s) => contentIdHex(s.descriptor.contentId)));
+    const needsUpload = selected.filter((song) => !onDevice.has(song.contentIdHex));
+    if (!info) {
+      setError("The SP-1 storage information is not available yet. Reconnect and try again.");
+      return;
+    }
+    const blocked = batchUploadBlockedReason(needsUpload, info);
+    if (blocked) {
+      setError(blocked);
+      onLog(`Upload not started: ${blocked}`, "warning");
+      return;
+    }
+    return act("Upload", async () => {
+      const songs = selected.map((l) => batchSongFor(store, l));
       const t0 = performance.now();
       const rate = new VerifiedRate(t0, lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSecond || 122000);
       rate.update(0, t0);
@@ -395,8 +429,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         setBatch({ ...view });
       };
       const res = await runBatch(client, songs, {
-        key: deviceKey, queue, generation: gen, freeBlocks: info?.freeBlocks ?? 0,
-        onDevice: new Set(order.map((s) => contentIdHex(s.descriptor.contentId))), onEvent,
+        key: deviceKey, queue, generation: gen, freeBlocks: info.freeBlocks,
+        onDevice, onEvent,
       });
       await Promise.all(promotions);
       // Already-on-device recovery is also a confirmed completed image.
@@ -414,8 +448,26 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
       if (res.stopped && !(await client.rawLink.ping())) throw new LinkError("the SP-1 left transfer mode");
       await refresh();
     });
+  };
 
   const removeLocal = (id: string) => void store.remove(id).then(() => store.list().then(setLocal));
+
+  const removePending = (id: string) => {
+    if (busy) return;
+    setPendingPicked((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+    void store.remove(id).then(() => {
+      const remaining = queue.load(deviceKey).filter((item) => item.localId !== id);
+      queue.save(deviceKey, remaining);
+      setPendingQueue(remaining);
+      return store.list();
+    }).then(setLocal).catch((e) => {
+      setError(e instanceof Error ? e.message : String(e));
+    });
+  };
 
   const usedPct = info && info.totalBlocks ? (info.usedBlocks / info.totalBlocks) * 100 : 0;
 
@@ -574,15 +626,67 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
 
       {p.uploadTarget && createPortal(
         <div className="mt-4" data-testid="lib-prepared-upload">
-          {prepared && (
-            <>
-              <button className="st-btn st-btn--primary" data-testid="lib-prepared-add"
-                disabled={!!busy || !info || match.localOnDevice.has(prepared.localId) || !!addBlockedReason(prepared.blockCount, info)}
-                onClick={() => { setDirectUploadId(prepared.localId); void startBatch([prepared.localId]); }}>
-                {busy === "Upload" ? "Adding song…" : match.localOnDevice.has(prepared.localId) ? "Added to the SP-1" : "Add 1 song to the SP-1"}
+          {resumeItems.length > 0 && !batch?.running && (
+            <div className="mb-4 flex flex-wrap items-center gap-3 border border-[var(--ink)] p-3 font-mono text-[12px]" data-testid="lib-resume-visible">
+              <span className="min-w-0 flex-1 text-[var(--ink)]">Interrupted upload: {resumeItems.length} song{resumeItems.length === 1 ? "" : "s"} left</span>
+              <button className="st-btn st-btn--primary" data-testid="lib-resume-upload" disabled={!!busy || !info} onClick={() => void startBatch(resumeItems.map((q) => q.localId))}>Resume upload</button>
+              <button className="st-btn st-btn--quiet" disabled={!!busy} onClick={() => { queue.save(deviceKey, []); setPendingQueue([]); }}>Discard recovery queue</button>
+            </div>
+          )}
+          {pendingSongs.length > 0 && (
+            <div className="grid gap-3" data-testid="lib-pending-queue">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="m-0 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+                  {pendingSongs.length} prepared song{pendingSongs.length === 1 ? "" : "s"} awaiting upload
+                </p>
+                <div className="flex gap-2">
+                  <button className="st-btn st-btn--quiet" data-testid="lib-pending-select-all" disabled={!!busy || selectablePending.length === 0} onClick={() => setPendingPicked(new Set(selectablePending.map((song) => song.localId)))}>Select All</button>
+                  <button className="st-btn st-btn--quiet" data-testid="lib-pending-clear" disabled={!!busy || pendingPicked.size === 0} onClick={() => setPendingPicked(new Set())}>Clear</button>
+                </div>
+              </div>
+              <ul className="m-0 grid list-none gap-2 p-0">
+                {pendingSongs.map((song) => {
+                  const on = match.localOnDevice.has(song.localId);
+                  return (
+                    <li key={song.localId} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 border border-[var(--bench-line)] p-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center" data-testid="lib-pending-row">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${song.title || "untitled"} for upload`}
+                        disabled={on || !!busy}
+                        checked={!on && pendingPicked.has(song.localId)}
+                        onChange={(e) => setPendingPicked((current) => {
+                          const next = new Set(current);
+                          if (e.target.checked) next.add(song.localId);
+                          else next.delete(song.localId);
+                          return next;
+                        })}
+                      />
+                      <div className="min-w-0 font-mono">
+                        <p className="m-0 truncate text-[13px] text-[var(--ink)]">{song.title || "untitled"}</p>
+                        <p className="m-0 mt-1 truncate text-[11px] text-[var(--ink-dim)]">
+                          {dur(song.durationSeconds)} · {song.bpm ? `${song.bpm.toFixed(1)} BPM · ` : ""}{fmtSize(song.blockCount * 512)}{on ? " · on this SP-1" : ""}
+                        </p>
+                      </div>
+                      <button className="st-btn st-btn--quiet col-start-2 justify-self-start sm:col-start-auto" disabled={!!busy} onClick={() => removePending(song.localId)} aria-label={`Remove ${song.title || "untitled"} from pending uploads`}>Remove</button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {selectedPending.length > 0 && (
+                <p className="m-0 font-mono text-[12px] text-[var(--ink-dim)]" data-testid="lib-pending-summary">
+                  Selected: {fmtSize(pendingSummary.totalBytes)} · estimated transfer time {pendingSummary.estimatedSeconds === null ? "—" : dur(Math.ceil(pendingSummary.estimatedSeconds))}
+                </p>
+              )}
+              <button
+                className="st-btn st-btn--primary justify-self-start"
+                data-testid="lib-prepared-add"
+                disabled={!!busy || !info || selectedPending.length === 0 || !!pendingBlockedReason}
+                onClick={() => void startBatch(selectedPending.map((song) => song.localId))}
+              >
+                {busy === "Upload" ? "Uploading…" : selectedPending.length > 0 ? `Upload ${selectedPending.length} Song${selectedPending.length === 1 ? "" : "s"}` : "Upload Songs"}
               </button>
-              {info && addBlockedReason(prepared.blockCount, info) && <p className="mt-2 font-mono text-[12px] text-[var(--ink-dim)]">{addBlockedReason(prepared.blockCount, info)}</p>}
-            </>
+              {pendingBlockedReason && <p className="m-0 font-mono text-[12px] text-[var(--signal)]" data-testid="lib-pending-blocked">{pendingBlockedReason}</p>}
+            </div>
           )}
           {error && <p className="mt-2 font-mono text-[12px] text-[var(--signal)]">{error}</p>}
         {batch && (
