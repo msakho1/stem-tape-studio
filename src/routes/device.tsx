@@ -1259,6 +1259,9 @@ function DevicePage() {
           </div>
 
           <fieldset disabled={libraryBusy} className="min-w-0">
+          <p className="mb-2 font-mono text-[12px] leading-relaxed text-[var(--ink)]" data-testid="stems-batch-instructions">
+            Prepare one song at a time by processing its individual stems. You can prepare multiple songs before connecting your SP-1 and upload them together in a single batch.
+          </p>
           <p className="font-mono text-[12px] leading-relaxed text-[var(--ink-dim)]">
             Select all four stem files, or drag them here.
             <br />

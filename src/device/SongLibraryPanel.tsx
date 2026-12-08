@@ -16,7 +16,9 @@ import {
   visibleLibrarySongs,
 } from "@/device/uploadHandoff";
 import { Button } from "@/components/ui/button";
-import { VerifiedRate, lastMeasuredRate } from "@/sp1/library/stream";
+import { VerifiedRate } from "@/sp1/library/stream";
+import { useFastUpload } from "@/sp1/library/flows";
+import { estimateRate, loadRates, saveRates, withOutcome, type MeasuredRates } from "@/device/transferRate";
 import { LibraryClient, LibraryError, LinkError, noSpaceDetail } from "@/sp1/library/client";
 import {
   syncDevice, matchSongs, runBatch, uploadSong, mutate, noSpaceMessage, addBlockedReason, resumable,
@@ -127,6 +129,12 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     void store.list().then(setLocal);
   }, [store, p.localVersion]);
 
+  const [measuredRates, setMeasuredRates] = useState<MeasuredRates>({ stream: 0, legacy: 0 });
+  useEffect(() => { setMeasuredRates(loadRates()); }, []);
+  const noteOutcome = (o: typeof client.lastUpload) => {
+    if (!o) return;
+    setMeasuredRates((r) => { const n = withOutcome(r, o); saveRates(n); return n; });
+  };
   useEffect(() => { p.onBusyChange(!!busy); }, [busy, p.onBusyChange]);
   const visibleLocal = visibleLibrarySongs(local);
   const pendingSongs = useMemo(() => pendingUploadSongs(local), [local]);
@@ -136,7 +144,8 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
   const resumeItems = useMemo(() => resumable(pendingQueue, match.localOnDevice).filter((q) => localById.has(q.localId)), [pendingQueue, match, localById]);
   const selectablePending = pendingSongs.filter((song) => !match.localOnDevice.has(song.localId));
   const selectedPending = selectablePending.filter((song) => pendingPicked.has(song.localId));
-  const pendingRate = lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSecond || 122000;
+  const transferMode = info ? (useFastUpload(client.capabilityFlags, info) ? "stream" : "legacy") : "none";
+  const pendingRate = estimateRate(transferMode, measuredRates);
   const pendingSummary = summarizePendingUpload(selectedPending, pendingRate);
   const pendingBlockedReason = info ? batchUploadBlockedReason(selectedPending, info) : null;
 
@@ -401,7 +410,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
     return act("Upload", async () => {
       const songs = selected.map((l) => batchSongFor(store, l));
       const t0 = performance.now();
-      const rate = new VerifiedRate(t0, lastMeasuredRate() || client.lastUpload?.stats?.bytesPerSecond || 122000);
+      const rate = new VerifiedRate(t0, pendingRate);
       rate.update(0, t0);
       const view: BatchView = { current: null, songFraction: 0, committedBytes: 0, sentBytes: 0, totalBytes: 0, bytesPerSecond: 0, etaSeconds: null, done: [], skipped: [], stopped: null, running: true };
       setBatch({ ...view });
@@ -414,7 +423,7 @@ export function SongLibraryPanel(p: SongLibraryPanelProps) {
         if (e.kind === "committed") {
           view.done = [...view.done, title];
           if (e.localId) promotions.push(completePreparedUpload(store, e.localId));
-          if (client.lastUpload) p.onUploadOutcome(client.lastUpload);
+          if (client.lastUpload) { p.onUploadOutcome(client.lastUpload); noteOutcome(client.lastUpload); }
         }
         if (e.kind === "stopped") view.stopped = e.message ?? "stopped";
         view.current = e.kind === "start" || e.kind === "progress" ? title : view.current;
