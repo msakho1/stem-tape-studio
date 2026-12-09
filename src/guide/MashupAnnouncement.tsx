@@ -65,7 +65,8 @@ export function MashupAnnouncement() {
     const colA = css.getPropertyValue("--signal").trim() || "#e5484d";
     const colB = css.getPropertyValue("--ink").trim() || "#000";
     const faint = css.getPropertyValue("--ink-faint").trim() || "#888";
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Reduced-motion visitors still get the animation (owner request), at half speed.
+    const speed = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0.5 : 1;
 
     let w = 0, h = 0, raf = 0, visible = true;
     const start = performance.now();
@@ -98,7 +99,7 @@ export function MashupAnnouncement() {
     };
 
     const frame = (now: number) => {
-      const t = reduced ? 9.5 : (now - start) / 1000;
+      const t = ((now - start) / 1000) * speed;
       const P = progressAt(t);
       ctx.clearRect(0, 0, w, h);
 
@@ -168,16 +169,16 @@ export function MashupAnnouncement() {
         }
       }
       ctx.globalAlpha = 1;
-      if (!reduced && visible) raf = requestAnimationFrame(frame);
+      if (visible) raf = requestAnimationFrame(frame);
     };
 
     resize();
-    const ro = new ResizeObserver(() => { resize(); if (reduced) frame(performance.now()); });
+    const ro = new ResizeObserver(() => { resize(); });
     ro.observe(canvas);
     const io = new IntersectionObserver(([e]) => {
       const was = visible;
       visible = !!e?.isIntersecting;
-      if (visible && !was && !reduced) raf = requestAnimationFrame(frame);
+      if (visible && !was) raf = requestAnimationFrame(frame);
     });
     io.observe(canvas);
     raf = requestAnimationFrame(frame);
