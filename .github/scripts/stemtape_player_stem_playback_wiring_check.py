@@ -632,6 +632,14 @@ def _st83_ok(sab, full_src, render_code, main_c_path):
         once(sab, "if (s_mash.active || st_mash_mul_max(&s_mash) != ST_RS_ONE) {") and
         once(sab, "base_q16 = mash_base_rate(base_q16, scr_on);") and
         once(sab, "rate_q16 = st_mash_rate_of(base_q16, st_mash_mul_clock(&s_mash));") and
+        # ...and "the pitch is at zero" no longer means "the cursors are at
+        # unity": the reset that follows it is taken only with every song at
+        # its own speed, in main.c and in the gate
+        re.search(r"s_stem_slow_q16 == ST_PITCH_ONE && !stem_rs_all_aligned\(\) &&\s*"
+                  r"!s_mash\.active && st_mash_mul_max\(&s_mash\) == ST_RS_ONE\) \{\s*"
+                  r"stem_rs_drop\(\);", sab) and
+        re.search(r"&& !M\.active && st_mash_mul_max\(&M\) == ST_RS_ONE\s*#endif\s*\) \{\s*"
+                  r"rs_drop\(\);", mg) and
         order(sab, "st_scr_xport_block(", "uint32_t base_q16 = rate_q16;",
               "const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);") and
         # the hooks, once each, in order, between the transport's own steps

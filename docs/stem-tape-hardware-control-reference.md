@@ -126,8 +126,11 @@ compete; §17 gives the full priority order.
 | FX mode: hold T*n* + VOL− / VOL+ | Overlay open, FUNCTION up | Effect *n*'s parameter | 9.5 |
 | FX mode: FUNCTION + hold T*n* 600 ms | Overlay open | FX target = stem *n* (same stem again → master) | 9.6 |
 | FX mode: FUNCTION + VOL− / VOL+ | Overlay open, no loop owning Volume | Step the FX target | 9.6 |
-| **FUNCTION + VOL+** | No loop active, FX mode closed | **Next song** (st78) | 3.2 |
+| **FUNCTION + tap VOL+** | No loop active, FX mode closed | **Next song** (st78). **st83: acts on the release** of a press shorter than 500 ms (st82 fired 120 ms into the press) | 3.2, 21 |
+| **FUNCTION + hold VOL+ 500 ms** | Playing, no loop active, FX mode closed | **st83: arm the next song** for a stem-by-stem transition | 21 |
 | **FUNCTION + VOL−** | No loop active, FX mode closed | **Restart the song**; again within 2 s → **previous song** (st78) | 3.2 |
+| **FUNCTION + hold VOL− 500 ms** | A transition armed, no loop active, FX mode closed | **st83: cancel** the transition | 21 |
+| **Rocker ▲ / ▼ held ≥ 300 ms** | A transition armed, FUNCTION up | **st83: move the transition** toward the incoming / outgoing song (a click is still a pitch step) | 21 |
 | FUNCTION + rocker | Playing | Master scratch | 10 |
 | FUNCTION + rocker held 750 ms one way | Master scratch | Scrub at 1.5× | 11 |
 | FUNCTION + move Fader *n* ≥ 48 counts | Playing | Independent stem scratch (st77) | 12 |
@@ -1048,3 +1051,59 @@ authoritative**. They are recorded so the public guide does not inherit them.
 | Song library (st78) | `st_lib.h/.c` (catalog, playlist, allocation, migration), `st_lib_proto.h/.c` (the `L` verb); `main.c` `lib_meta_write()`, `xfer_lib_command()`, boot mount |
 | Song navigation (st78) | `st_songnav.h`; `main.c` `song_nav_press()`, `song_nav_housekeeping()`, `lib_nav_service()`, `lib_stage_song()`; `st_led_mvp.c` `layer_nav()` |
 | Recovery | UF2 bootloader (separate image); `main.c` removal note |
+
+---
+
+## 21. Stem-based song transitions (st83) — NOT hardware-tested
+
+Full description, limitations and the hardware acceptance checklist:
+[`stem-tape-transitions-st83.md`](stem-tape-transitions-st83.md). This section
+is the control-reference summary.
+
+### 21.1 What it is
+
+With a transition **armed**, the four stems can be moved from the playing
+(outgoing) song to the next (incoming) song one at a time, in the order
+**drums (T2) → bass (T3) → instruments (T4) → vocals (T1)**, and left at any
+point in between. Each stem crosses in silence: its own transition filter
+closes, its gain falls to zero, its source is switched, and it opens again.
+The incoming song is tempo-matched from `bpm_q8` (matched, double or half
+time) and its first downbeat is laid on the outgoing song's current bar line.
+
+### 21.2 Gestures
+
+| Gesture | Condition | Result |
+|---|---|---|
+| FUNCTION + hold VOL+ 500 ms | Playing; no loop; FX mode closed; a next song with usable tempo and downbeat, matchable inside 0.5×–1.155× | Arm. T1+T4 then T2+T3. |
+| — as above, condition not met | | Refused: all four Track LEDs blink five times; nothing changes |
+| Rocker ▲ held | Armed, FUNCTION up | After 300 ms, moves toward the incoming song, 2 s per stem, for as long as held |
+| Rocker ▼ held | Armed, FUNCTION up | Moves back toward the outgoing song |
+| Rocker released | Armed | The transition stays where it is |
+| Rocker click / double-click | Armed or not | Pitch ±½ / ±1 semitone, exactly as §6.1 |
+| FUNCTION + hold VOL− 500 ms | Armed; no loop; FX mode closed | Cancel: walks back to the outgoing song, then T2+T3, T1+T4 |
+| All four stems across and open | Armed; no loop running | Completes: "next song" chase; the incoming song is the song |
+| FUNCTION + tap VOL+ / VOL− | Armed | An ordinary song change (§3.2); the transition is abandoned |
+
+### 21.3 Priority (adds to §17)
+
+- FUNCTION + Volume is the **loop's** while a loop is active and the **FX
+  overlay's** while it is open, as before; arm and cancel exist only when the
+  pair belongs to song navigation.
+- FUNCTION + rocker is master scratch, as before; only the **bare** rocker,
+  **held**, moves a transition.
+- The power-off hold is decided before any of this and is not delayed by it.
+
+### 21.4 Lights (adds to §14)
+
+While armed, the Track LED of a stem that is on the incoming song is inverted
+for 60 ms once every 960 ms; that of a stem part way across, every 240 ms.
+Arm / cancel / refuse / complete are shown on the Track row by the navigation
+layer (§14.6) and last 240–250 ms.
+
+### 21.5 What is unchanged
+
+Every control in §§2–13 works during an armed transition and a sustained
+mashup. Loops apply to all four stems (the same bars of each song); reverse,
+scratch, shuttle, pitch, half speed, volume, solo and FX act as they do on one
+song. Snap home (§6.3) additionally returns a song to its own tempo if a
+completed transition left it matched to another's.

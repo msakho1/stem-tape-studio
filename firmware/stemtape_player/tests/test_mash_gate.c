@@ -730,7 +730,15 @@ static void audio_block(void)
 
 	st_xport_wrap_abandon(&JUMP_PEND, JUMP_WRAP, C.loop_active, &SEAM);
 
-	if (!scr_on && rate_q16 == ST_RS_ONE && !M.active && !rs_all_aligned()) {
+	/* main.c: "back at exact unity, drop what the cursors carry" -- the
+	 * pitch at zero, no reel, no half speed; here, the performer's rate at
+	 * one. AND EVERY SONG AT ITS OWN SPEED: a lane at 0.95x carries a
+	 * fraction on every block. */
+	if (!scr_on && C.rate_q16 == ST_RS_ONE && !rs_all_aligned()
+#ifndef MG_UNITY_DROP_ALWAYS    /* mutation: the pitch at zero is taken to mean the cursors are */
+	    && !M.active && st_mash_mul_max(&M) == ST_RS_ONE
+#endif
+	    ) {
 		rs_drop();
 	}
 
@@ -1384,6 +1392,9 @@ static void test_envelope(void)
 {
 	static const uint8_t order[4] = ST_MASH_ORDER_INIT;
 	uint32_t p, k, bad = 0u, two = 0u;
+	uint32_t bad_end = 0u, bad_mid = 0u, bad_side = 0u;
+	uint32_t first_p = 0u, first_k = 0u, first_op = 0u;
+	int32_t first_gain = 0;
 	st_mash_xf_t x;
 	st_mash_xf_prep_t pr;
 	int32_t l, r;
@@ -1405,20 +1416,29 @@ static void test_envelope(void)
 				moving++;
 			}
 			if ((ph == 0u || ph == ST_MASH_POS_ONE) && op != ST_MASH_OPEN_FULL) {
-				bad++;
+				bad_end++;
 			}
 			if (ph == ST_MASH_POS_ONE / 2u && (op != 0u || st_mash_gain_q15(op) != 0)) {
-				bad++;
+				if (bad_mid == 0u) {
+					first_p = p;
+					first_k = k;
+					first_op = op;
+					first_gain = st_mash_gain_q15(op);
+				}
+				bad_mid++;
 			}
-			if (st_mash_phase_incoming(ph) != (ph >= 128u)) {
-				bad++;
+			if (st_mash_phase_incoming(ph) != (ph >= ST_MASH_POS_ONE / 2u)) {
+				bad_side++;
 			}
 		}
 		if (moving > 1u) {
 			two++;
 		}
 	}
-	CHECK(bad == 0u, "open at both ends of a stem's unit and silent at its middle (%u)", bad);
+	CHECK(bad_end == 0u, "open at both ends of a stem's unit (%u)", bad_end);
+	CHECK(bad_mid == 0u, "silent at its middle (%u; first at position %u, lane %u: opening %u, gain %d)",
+	      bad_mid, first_p, first_k, first_op, (int)first_gain);
+	CHECK(bad_side == 0u, "the incoming song's from the middle on (%u)", bad_side);
 	CHECK(two == 0u, "never two stems crossing at once (%u)", two);
 	CHECK(st_mash_coef_q15(ST_MASH_OPEN_FULL) == 32768 && st_mash_gain_q15(ST_MASH_OPEN_FULL) == 32768,
 	      "fully open is a coefficient and a gain of exactly one");
@@ -1428,7 +1448,8 @@ static void test_envelope(void)
 			bad++;
 		}
 	}
-	CHECK(bad == 0u, "the filter and the gain only ever open as the opening does");
+	CHECK(bad == 0u, "the filter and the gain only ever open as the opening does (%u)", bad);
+	bad = 0u;
 
 	/* fully open, the filter is its input */
 	memset(&x, 0, sizeof(x));

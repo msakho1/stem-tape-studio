@@ -4792,7 +4792,15 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 * snap happens once, after the hand lets go, as it does after a ramp. */
 	if (!scr_on && st_inertia_at_unity(&s_stem_inertia) &&
 	    st_pitch_is_unity(&s_stem_pitch) &&
-	    s_stem_slow_q16 == ST_PITCH_ONE && !stem_rs_all_aligned()) {
+	    s_stem_slow_q16 == ST_PITCH_ONE && !stem_rs_all_aligned() &&
+	    /* st83: ...AND EVERY SONG AT ITS OWN SPEED. With a transition in
+	     * progress, or a song still at the tempo one matched it to, the
+	     * pitch being "at unity" does not mean the cursors are: a lane at
+	     * 0.95x carries a fraction on every block and must keep it. Without
+	     * this the fractions -- and the carried frames -- of all four lanes
+	     * would be thrown away every 5 ms for as long as the pitch sat at
+	     * zero. */
+	    !s_mash.active && st_mash_mul_max(&s_mash) == ST_RS_ONE) {
 		stem_rs_drop();
 	}
 

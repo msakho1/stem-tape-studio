@@ -158,6 +158,12 @@ MUTATIONS = [
      ["-DMG_WRONG_GEN"],
      "THE RACE THE GENERATION CLOSES: a read made for the old song, landing "
      "after the switch, is played as the same-numbered sector of the new one."),
+    ("MA-33 with the pitch at zero the cursors are reset every block", None, "", "",
+     ["-DMG_UNITY_DROP_ALWAYS"],
+     "st82's 'back at exact unity' reset, left as it was: with a song at a "
+     "matched tempo every lane's fraction and carried frame is thrown away every "
+     "5 ms for as long as the pitch sits at zero. (The condition is main.c's; "
+     "the wiring check pins it there and in the gate.)"),
     # ---- the renderer and the transport -----------------------------------
     ("MA-28 every lane walks at the master's rate", CURSOR,
      "\t\tf0 = frac[lead] + rate[lead];\n",
