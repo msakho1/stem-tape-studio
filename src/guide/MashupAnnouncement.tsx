@@ -40,7 +40,7 @@ function wave(kind: number, song: number, x: number, t: number) {
     case 0: { // drums: transient pulses
       const beat = (x * 0.045 - t * 1.6 + s) % 1;
       const ph = beat < 0 ? beat + 1 : beat;
-      return Math.exp(-ph * 7) * (0.75 + 0.25 * Math.sin(x * 0.9 + t * 9)) * Math.sin(x * 1.3 + t * 20);
+      return Math.exp(-ph * 7) * (0.7 + 0.3 * Math.sin(x * 0.08 + t * 0.8));
     }
     case 1: // bass: slow, round
       return 0.7 * Math.sin(x * 0.06 + t * 1.4 + s) * (0.8 + 0.2 * Math.sin(x * 0.013 - t * 0.6));
