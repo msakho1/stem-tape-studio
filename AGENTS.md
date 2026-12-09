@@ -25,3 +25,4 @@
 - SP-1 inventory is derived from Stripe: SP1_INVENTORY.units minus paid current-price checkouts since SP1_INVENTORY.since; startCheckout refuses at zero. Why: Stripe stays the single order record, no app-owned stock table.
 
 - Upload time estimates come from src/device/transferRate.ts: separate persisted stream and legacy U measured rates, 290 KB/s stream / 122 KB/s legacy defaults. Why: mixing paths or using the U rate for stream uploads overstated times ~2.4x.
+- Preparation lifecycle diagnostics live in src/device/prepLifecycle.ts, recorded only from call sites in src/routes/device.tsx (wrappers, onStage, storage proxy) and exported via the diagnostic report. Why: observe ingestion without altering the pipeline; nothing leaves the browser.

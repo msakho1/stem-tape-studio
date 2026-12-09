@@ -30,6 +30,7 @@ import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
 import { SongLibraryPanel } from "@/device/SongLibraryPanel";
 import { UploadDiagnostics } from "@/device/UploadDiagnostics";
+import { PrepLifecycle, observeStorage, describeStall } from "@/device/prepLifecycle";
 import { LibraryClient, type LibraryLink } from "@/sp1/library/client";
 import { evaluateLibrary, screenFor, deviceKey as libDeviceKey, type StorageScreen, type UploadOutcome } from "@/sp1/library/flows";
 import { uploadReport as formatLibraryUploadReport } from "@/sp1/library/stream";
@@ -214,6 +215,25 @@ function DevicePage() {
   const say = useCallback((text: string, level: LogLevel = "info") => {
     setLog((l) => [...l.slice(-200), { at: new Date().toLocaleTimeString(), level, text }]);
   }, []);
+
+  /* Local-only preparation lifecycle recorder (never transmitted). */
+  const lifecycleRef = useRef<PrepLifecycle | null>(null);
+  if (!lifecycleRef.current) lifecycleRef.current = new PrepLifecycle();
+  const lifecycle = lifecycleRef.current;
+  const stallSeenRef = useRef(new Set<number>());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      for (const st of lifecycle.stalls()) {
+        if (stallSeenRef.current.has(st.id)) continue;
+        stallSeenRef.current.add(st.id);
+        say(describeStall(st), "warning");
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [lifecycle, say]);
+  const trace = useCallback((text: string, ms: number | null, level: LogLevel = "info") => {
+    say(ms === null ? text : `${text} (${ms.toFixed(0)} ms)`, level);
+  }, [say]);
 
   useEffect(() => {
     setSupported(
@@ -422,12 +442,37 @@ function DevicePage() {
     async (role: StemSlotName, file: File) => {
       setFiles((f) => ({ ...f, [role]: file }));
       setResult(null);
-      const ac = new AudioContext();
+      const subject = STEM_LABEL[role];
+      const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
+      const ingest = lifecycle.begin("ingest", subject, {
+        file: file.name, mime: file.type || "unknown", extension: ext, bytes: file.size,
+      });
+      trace(`${subject}: ingest ${file.name} · ${file.type || "unknown type"} · ${fmtSize(file.size)}`, null);
+      const acRec = lifecycle.begin("audiocontext", subject);
+      let ac: AudioContext;
       try {
-        const buf = await ac.decodeAudioData(await file.arrayBuffer());
+        ac = new AudioContext();
+        acRec.ok({ state: ac.state, sampleRate: ac.sampleRate });
+        trace(`${subject}: AudioContext ${ac.state} @ ${ac.sampleRate} Hz`, acRec.record.elapsedMs);
+      } catch (e) {
+        acRec.fail(e); ingest.fail(e);
+        say(`${subject}: AudioContext failed — ${e instanceof Error ? e.message : String(e)}`, "error");
+        return;
+      }
+      try {
+        const bytes = await lifecycle.track("file-read", subject, () => file.arrayBuffer(), { bytes: file.size },
+          (b) => ({ readBytes: b.byteLength }));
+        trace(`${subject}: file read complete`, lifecycle.all().at(-1)?.elapsedMs ?? null);
+        const buf = await lifecycle.track("decode", subject, () => ac.decodeAudioData(bytes),
+          { contextState: ac.state },
+          (b) => ({ sampleRate: b.sampleRate, channels: b.numberOfChannels, durationS: Math.round(b.duration * 1000) / 1000 }));
+        const dec = lifecycle.all().filter((r) => r.stage === "decode" && r.subject === subject).at(-1);
+        trace(`${subject}: decoded ${buf.sampleRate} Hz × ${buf.numberOfChannels} ch`, dec?.elapsedMs ?? null);
+        ingest.ok({ status: "decoded" });
         setDecoded((d) => ({ ...d, [role]: buf }));
         say(`${STEM_LABEL[role]}: ${file.name} · ${fmtDur(buf.duration)}`);
       } catch (e) {
+        ingest.fail(e, { status: "failed" });
         setDecoded((d) => {
           const n = { ...d };
           delete n[role];
@@ -441,7 +486,7 @@ function DevicePage() {
         void ac.close();
       }
     },
-    [say],
+    [lifecycle, say, trace],
   );
 
   const acceptFiles = useCallback(
@@ -503,12 +548,22 @@ function DevicePage() {
       return;
     }
     if (timing?.edited) return;
-    const t = analyzeTiming(
+    const tempoRec = lifecycle.begin("tempo-analysis", "song");
+    let t: SongTiming;
+    try {
+    t = analyzeTiming(
       STEM_ORDER.map((name) => {
         const buf = decoded[name]!;
         return { name, channel: buf.getChannelData(0), sampleRate: buf.sampleRate };
       }),
     );
+    } catch (e) {
+      tempoRec.fail(e);
+      say(`Tempo analysis failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return;
+    }
+    tempoRec.ok({ bpm: t.bpm, confidence: t.confidence, origin: t.origin });
+    trace("Tempo analysis complete", tempoRec.record.elapsedMs);
     setTiming(t);
     say(
       `${timingLabel(t)} · first beat at ${t.downbeatSeconds.toFixed(3)}s (${t.origin} analysis, ${t.confidence} confidence)`,
@@ -538,8 +593,12 @@ function DevicePage() {
       setPreparedLocalId(null);
       setPrepDetail("Preparing audio…");
       setPrepFraction(0);
+      const subj = `song ${title || "untitled"}`;
+      lifecycle.supersedePending(subj);
+      const cur: { rec: ReturnType<PrepLifecycle["begin"]> | null } = { rec: null };
       try {
-        const cached = await loadPrepared(storage, fingerprint);
+        const cached = await lifecycle.track("cache-lookup", subj, () => loadPrepared(storage, fingerprint),
+          { fingerprint }, (m) => ({ hit: !!m }));
         const prepared = await prepareCanonicalSong(
           STEM_ORDER.map((n) => ({ name: n, filename: files[n]!.name, buffer: decoded[n]! })),
           {
@@ -549,8 +608,17 @@ function DevicePage() {
               bpm: timing.bpm,
               downbeatSeconds: timing.downbeatSeconds,
             },
+            onStage: (stage, fraction) => {
+              const idx = Math.round(fraction * 4);
+              const name = stage === "resampling" ? "resample" : "pack";
+              cur.rec?.ok();
+              cur.rec = lifecycle.begin(name, subj, { stem: STEM_ORDER[idx] ?? idx });
+            },
           },
         );
+        cur.rec?.ok();
+        cur.rec = null;
+        trace(`Resampled and packed ${STEM_ORDER.length} stems to 48 kHz`, null);
         if (prepTokenRef.current !== token) return;
         setSong(prepared);
         if (prepared.lengthSpreadSeconds > 0.001) {
@@ -561,20 +629,21 @@ function DevicePage() {
         }
         const m =
           cached ??
-          (await prepareChunked({
+          (await lifecycle.track("encode", subj, () => prepareChunked({
             song: prepared,
             fingerprint,
-            storage,
+            storage: observeStorage(storage, lifecycle, subj),
             onProgress: (f) => {
               if (prepTokenRef.current === token) {
                 setPrepFraction(f);
                 setPrepDetail(`Preparing audio… ${Math.round(f * 100)}%`);
               }
             },
-          }));
+          }), {}, (mm) => ({ sectors: mm.sectorCount, chunks: mm.chunkCount, totalBytes: mm.totalBytes })));
         if (prepTokenRef.current !== token) return;
         setManifest(m);
-        const localSong = await addPreparedSong(libStores.store, storage, m, prepared);
+        const localSong = await lifecycle.track("library-write", subj,
+          () => addPreparedSong(libStores.store, storage, m, prepared));
         if (prepTokenRef.current !== token) return;
         setPreparedLocalId(localSong.localId);
         setLocalVersion((v) => v + 1);
@@ -588,14 +657,17 @@ function DevicePage() {
           "success",
         );
       } catch (e) {
+        cur.rec?.fail(e);
         if (prepTokenRef.current !== token) return;
         setPrepState("error");
         setSong(null);
         setManifest(null);
         setPrepFraction(null);
         const msg = e instanceof Error ? e.message : String(e);
+        const failed = lifecycle.all().filter((r) => r.status === "error").at(-1);
+        const at = failed ? ` at ${failed.stage} after ${failed.elapsedMs ?? 0} ms` : "";
         setPrepDetail(`Preparation failed: ${msg}`);
-        say(`Preparation failed: ${msg}`, "error");
+        say(`Preparation failed${at}: ${msg}`, "error");
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -844,6 +916,7 @@ function DevicePage() {
         ? formatLibraryUploadReport(lastLibraryUpload.outcome, navigator.userAgent, lastLibraryUpload.savedAt)
         : null,
       events: log,
+      preparationLifecycle: lifecycle.snapshot(),
     };
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }),
@@ -853,7 +926,7 @@ function DevicePage() {
     a.download = `stem-tape-diagnostic-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [bulkCapable, capacity, lastLibraryUpload, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
+  }, [bulkCapable, capacity, lastLibraryUpload, lifecycle, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
 
   const stemRows = useMemo(
     () => STEM_ORDER.map((name) => ({ name, file: files[name], buf: decoded[name] })),
