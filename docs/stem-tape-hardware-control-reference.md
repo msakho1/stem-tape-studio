@@ -1107,3 +1107,8 @@ mashup. Loops apply to all four stems (the same bars of each song); reverse,
 scratch, shuttle, pitch, half speed, volume, solo and FX act as they do on one
 song. Snap home (§6.3) additionally returns a song to its own tempo if a
 completed transition left it matched to another's.
+
+Stem scratch (§12) takes the stem's **own** song: a hand on a stem that is
+already the incoming song's scratches the incoming song. If the transition is
+moved past a stem while that stem is held, the stem goes quiet, changes song,
+and comes back under the fader on the new song where that song is.

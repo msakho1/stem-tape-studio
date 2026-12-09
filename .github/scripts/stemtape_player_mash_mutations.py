@@ -177,6 +177,22 @@ MUTATIONS = [
      "\t\tif (s[k].foreign) {\n\t\t\tcontinue;       /* st83: st_mash_lane_backstop() */\n\t\t}\n",
      "", [],
      "A reversed lane of the other song is sent to a frame of the wrong song."),
+    # ---- one stem under a hand (st77), in a mashup -------------------------
+    ("MA-34 a stem under a hand is waited for like any other", MASH,
+     "\t\tm->lane_res[k] = (resident[k] || quiet[k]) ? 1u : 0u;\n",
+     "\t\tm->lane_res[k] = resident[k] ? 1u : 0u;\n", [],
+     "A DEFECT THIS GATE FOUND: a stem that changes song while it is being "
+     "scratched stays shut -- silent under the hand -- until it is let go, because "
+     "the lane it is waiting for is silent on purpose."),
+    ("MA-35 a hand on the other song's stem is given the clock's tape", None, "", "",
+     ["-DMG_SCR_CLOCK_TAPE"],
+     "The voice is put down at the clock's position, in a ring that holds the "
+     "other song: the wrong place in the right song, or past its end. (The "
+     "condition is main.c's; the wiring check pins it there and in the gate.)"),
+    ("MA-36 a stem that changes song under the hand keeps the old tape", None, "", "",
+     ["-DMG_SCR_KEEPS_OLD_TAPE"],
+     "The voice goes on reading at the old song's position in a ring that is "
+     "being refilled with the new one. (main.c's; pinned likewise.)"),
     # ---- the gestures ------------------------------------------------------
     ("MA-31 a rocker click moves the transition", GEST,
      "\tif (g->rk_moving == 0u && (uint32_t)(now_ms - g->rk_t0) >= ST_MASH_ROCKER_HOLD_MS) {\n",

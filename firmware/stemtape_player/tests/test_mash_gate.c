@@ -39,6 +39,7 @@
 #include "st_mash.h"
 #include "st_planar.h"
 #include "st_rs_cursor.h"
+#include "st_stem_scr.h"
 
 #define NS     ST_PL_STEMS
 #define FPS    ST11_FRAMES_PER_SECTOR
@@ -171,6 +172,8 @@ static uint32_t           MRATE[NS];
 static bool               MULTI;
 static uint8_t            CTL;
 static uint32_t           ARM_SEEN;
+/* main.c: s_sscr -- the one stem under a hand (st77) */
+static st_sscr_voice_t    V;
 
 /* what the control thread publishes */
 static struct {
@@ -181,6 +184,7 @@ static struct {
 	uint32_t lp_lo, lp_hi;  /* in the frames of the song the control counts in */
 	bool     exit_req;
 	uint32_t reverse_req;   /* 0 none, else stem + 1 */
+	uint32_t sscr_cmd;      /* st_sscr_cmd(): a hand on ONE stem, by its fader */
 	uint32_t pos_req;       /* the transition's position, Q8 */
 	uint32_t arm_seq;
 	uint32_t finish_req;    /* 0, 1 complete, 2 cancel */
@@ -228,6 +232,12 @@ static struct {
 	uint64_t hash;                  /* of everything rendered */
 	uint32_t wraps;
 	uint64_t src[NS];               /* source frames each lane consumed */
+	/* the stem under a hand (st_stem_scr.h), judged on its own */
+	uint64_t scr_heard;             /* frames it sounded at full gain */
+	uint64_t scr_heard_song[N_SONGS];
+	uint32_t scr_wrong_song;        /* ... that were not its lane's song and stem */
+	uint32_t scr_wrong_place;       /* ... that were not the tape under its head */
+	uint32_t scr_out;               /* frames its head stood outside where it may */
 } O;
 
 static uint32_t BLOCK_NO;
@@ -302,6 +312,7 @@ static void machine_init(uint32_t song)
 		WAS_SILENT[k] = false;
 		SETTLE[k] = 0u;
 	}
+	st_sscr_voice_reset(&V);
 	/* main.c: stem_streams_init() -- on a machine that has counted nothing */
 	memset(&M, 0, sizeof(M));
 	st_mash_set_home(&M, &SONG[song].g);
@@ -409,6 +420,41 @@ static void hash_mix(int32_t v)
 }
 
 /*
+ * The stem under a hand, one rendered frame of it. At full gain it is the
+ * tape under the voice's head and nothing else: the right channel names the
+ * song and the stem, the left lies between the frame at the head and the
+ * next. Coming to rest and starting again are ramps and are not judged.
+ */
+static void observe_voice(uint32_t sp, int32_t l, int32_t r)
+{
+	const uint32_t song = song_of_block(S[sp].song_start_block);
+
+	if ((int32_t)V.pos < V.lo || (int32_t)V.pos > V.hi + 1) {
+		O.scr_out++;
+	}
+	if (!V.primed || V.gain != 256) {
+		return;
+	}
+	O.scr_heard++;
+	if (song < N_SONGS) {
+		O.scr_heard_song[song]++;
+	}
+	if (r != tape_r(song, sp)) {
+		O.scr_wrong_song++;
+	}
+	{
+		const int32_t a = tape_l(V.pos);
+		const int32_t b = tape_l(V.pos + 1u);
+		const int32_t lo = (a < b) ? a : b;
+		const int32_t hi = (a < b) ? b : a;
+
+		if (hi - lo <= 2 * TAPE_SLOPE && (l < lo || l > hi)) {
+			O.scr_wrong_place++;
+		}
+	}
+}
+
+/*
  * main.c: stem_render_run(), as far as the cursors go -- the same choice of
  * path, the same helpers -- and then what was rendered is LOOKED AT instead
  * of mixed.
@@ -418,6 +464,7 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 		       const int8_t dirs[NS], const bool resident[NS], const uint32_t needed[NS])
 {
 	const bool multi = MULTI;
+	const bool sscr_on = st_sscr_busy(&V);
 	uint8_t members[NS] = { 0u, 0u, 0u, 0u };
 	uint32_t frac[NS], cur[NS], idx[NS];
 	uint32_t sp, k;
@@ -508,6 +555,17 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			}
 		}
 
+		/* main.c: the stem under a hand takes its lane's place in the frame,
+		 * before the transition's filter and the mixer */
+		const uint32_t v_away = st_sscr_absent(&V) | V.in_mask |
+					((V.tail_gain > 0) ? (1u << ((uint32_t)V.tail_lane & 3u)) : 0u);
+		const int v_lane = (int)V.lane;
+
+		if (sscr_on) {
+			st_sscr_frame(&V, MB, (const uint8_t *)RING, sizeof(RING[0]),
+				      frame.stem_l, frame.stem_r);
+		}
+
 		/* ---- what was that? ---- */
 		for (sp = 0; sp < NS; sp++) {
 			const int32_t l = frame.stem_l[sp];
@@ -516,6 +574,16 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 
 			hash_mix(l);
 			hash_mix(r);
+			if ((int)sp == v_lane) {
+				observe_voice(sp, l, r);
+				continue;
+			}
+			if ((v_away >> sp) & 1u) {
+				/* let go and on its way back to its song, or fading
+				 * in: silent or a ramp on purpose (st_stem_scr.h) */
+				WAS_SILENT[sp] = true;
+				continue;
+			}
 			if (!resident[sp]) {
 				if (M.active && M.lane_wait[sp] != 0u && M.open[sp] != 0u) {
 					O.open_waiting++;
@@ -684,6 +752,14 @@ static void block_begin(int xdir)
 		if (M.open[k] != 0u) {
 			O.switch_audible++;
 		}
+#ifndef MG_SCR_KEEPS_OLD_TAPE   /* mutation: the hand is left on the song the stem has left */
+		if (st_sscr_lane_active(&V, k)) {
+			/* main.c: the voice lets go of the old song's tape and
+			 * takes the stem up again where the new one is */
+			st_sscr_voice_let_go(&V, MB);
+			V.tail_gain = 0;
+		}
+#endif
 		if (st_mash_switch_lane(&M, S, MB, k, &tr, FRAC, PV, xdir, &JUMP_PEND, &SEAM,
 					&flipped)) {
 			PIN_ADOPTED[k] = false;
@@ -795,6 +871,50 @@ static void audio_block(void)
 		}
 	}
 
+	/* ---- a hand on one stem, once per block (st77): main.c ---- */
+	{
+		const uint32_t sscr_cmd = C.sscr_cmd;
+		const st_stream_t *const v_tr = &S[TRANSPORT];
+		bool v_on = C.loop_active;
+		uint32_t v_lo = v_on ? C.lp_lo : 0u;
+		uint32_t v_hi = v_on ? C.lp_hi : 0u;
+		uint32_t v_pos = v_tr->song_frame;
+		uint32_t v_frames = S[TRANSPORT].frames;
+		uint32_t v_secs = S[TRANSPORT].sector_count;
+		uint32_t rev = 0u, j;
+
+		for (j = 0; j < NS; j++) {
+			rev |= S[j].reverse ? (1u << j) : 0u;
+		}
+		if (v_on && v_hi <= v_lo) {
+			v_on = false;
+		}
+		if (hk && M.active) {
+			const uint32_t vk = (sscr_cmd & ST_SSCR_CMD_STEM_MASK) >> ST_SSCR_CMD_STEM_SHIFT;
+
+#ifdef MG_SCR_CLOCK_TAPE        /* mutation: a hand on the other song's stem is given the clock's tape */
+			if (vk >= NS) {
+#else
+			if (vk < NS && S[vk].foreign) {
+#endif
+				uint32_t fl = 0u, fh = 0u;
+
+				v_on = st_mash_window(&M, M.lane_deck[vk], CTL, v_on, v_lo, v_hi, &fl, &fh);
+				v_lo = fl;
+				v_hi = fh;
+				v_pos = S[vk].song_frame;
+				v_frames = S[vk].frames;
+				v_secs = S[vk].sector_count;
+			} else {
+				window_to_clock(&v_on, &v_lo, &v_hi);
+			}
+		}
+		st_sscr_voice_block(&V, sscr_cmd,
+				    !scr_on && (v_tr->state == ST_STREAM_PLAYING ||
+						v_tr->state == ST_STREAM_UNDERRUN),
+				    rev, v_pos, v_frames, v_on, v_lo, v_hi, MB, v_secs);
+	}
+
 	/* ---- the turn ---- */
 	if (xdir != (int)XDIR) {
 		bool     t_on = C.loop_active;
@@ -822,7 +942,7 @@ static void audio_block(void)
 	while (f < BLK) {
 		st_stream_t *const tr = &S[TRANSPORT];
 		uint32_t needed[NS], fis[NS], run_k[NS], stem_used[NS];
-		bool     resident[NS], from_pin[NS];
+		bool     resident[NS], from_pin[NS], res_set[NS], res_pol[NS];
 		int8_t   dirs[NS];
 		uint32_t run, out_n;
 		bool     at_edge = false;
@@ -885,12 +1005,22 @@ static void audio_block(void)
 				resident[sk] = false;
 				continue;
 			}
+			if (st_sscr_lane_active(&V, sk) ||
+			    (!S[sk].reverse &&
+			     st_sscr_lane_waiting(&V, &MB[sk], sk, needed[sk], S[sk].sector_count))) {
+				resident[sk] = false;
+				continue;
+			}
 			(void)st_xport_adopt(&S[sk], &MB[sk], needed[sk], false, &PIN_ADOPTED[sk],
 					     &ACTIVE_SLOT[sk]);
 			resident[sk] = (S[sk].ready_sector == needed[sk]) &&
 				       (S[sk].state != ST_STREAM_START_OF_SONG);
+			if (resident[sk]) {
+				st_sscr_rejoined(&V, sk);
+			}
 		}
-		st_xport_settle(S, MB, resident, from_pin, &D);
+		st_sscr_residency(&V, S, resident, res_set, res_pol);
+		st_xport_settle(S, MB, res_set, from_pin, &D);
 
 		const int cmd_dir = scr_on ? ((C.rate_q16 == 0u) ? 0 : C.xdir) : 1;
 		const int want_dir = st_xport_want_dir(tr, xdir, cmd_dir, REFILL);
@@ -898,6 +1028,7 @@ static void audio_block(void)
 		for (sk = 0; sk < NS; sk++) {
 			st_stem_mbox_set_requested_sector(
 				&MB[sk],
+				st_sscr_lane_active(&V, sk) ? V.request :
 				st_xport_want(&S[sk], needed[sk], resident[sk], from_pin[sk], 0u,
 					      S[sk].sector_count, REFILL,
 					      S[sk].foreign
@@ -909,7 +1040,7 @@ static void audio_block(void)
 					      : ST_XPORT_NO_REQ));
 		}
 
-		if (st_xport_policy(&POL, S, TRANSPORT, resident, &D) == ST_XPORT_STALL) {
+		if (st_xport_policy(&POL, S, TRANSPORT, res_pol, &D) == ST_XPORT_STALL) {
 			O.stalls++;
 			st_seam_advance(&SEAM, BLK - f);
 			break;
@@ -991,16 +1122,18 @@ static void audio_block(void)
 			O.src[sk] += stem_used[sk];
 		}
 
-		const bool eof_seen = st_xport_commit(S, TRANSPORT, stem_used, resident, FRAC, PV,
+		st_sscr_commit_begin(&V, S);
+		const bool eof_seen = st_xport_commit(S, TRANSPORT, stem_used, res_pol, FRAC, PV,
 						      &D, xdir);
 		if (hk && M.active) {
 			bool quiet[NS];
 
 			for (sk = 0; sk < NS; sk++) {
-				quiet[sk] = false;
+				quiet[sk] = ((st_sscr_absent(&V) >> sk) & 1u) != 0u;
 			}
 			st_mash_lane_commit(&M, S, stem_used, resident, quiet, FRAC, PV, xdir);
 		}
+		st_sscr_commit_end(&V, S);
 		if (lp_on && lp_end > lp_lo) {
 			if (st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, lp_hi, FRAC,
 					      PV, &D)) {
@@ -2228,6 +2361,218 @@ static void test_hand(void)
 	check_clean("hand in a loop");
 }
 
+/* st_sscr_cmd(), as the control thread would have built it. */
+static uint32_t sscr_word(uint32_t stem, uint32_t seq, int32_t disp)
+{
+	return ST_SSCR_CMD_ON | ((stem << ST_SSCR_CMD_STEM_SHIFT) & ST_SSCR_CMD_STEM_MASK) |
+	       ((seq << ST_SSCR_CMD_SEQ_SHIFT) & ST_SSCR_CMD_SEQ_MASK) |
+	       ((uint32_t)(uint16_t)(int16_t)disp << ST_SSCR_CMD_DISP_SHIFT);
+}
+
+/* A fader worked back and forth: `amp` counts either side of where it was
+ * taken, once every `period` blocks. */
+static void strokes(uint32_t stem, uint32_t seq, uint32_t blocks, int32_t amp, uint32_t period)
+{
+	uint32_t i;
+
+	for (i = 0; i < blocks && !EOF_SEEN; i++) {
+		const uint32_t ph = (i % period) * 4u;
+		const int32_t q = (int32_t)(ph / period);                /* 0..3 */
+		const int32_t t = (int32_t)(ph % period);                /* 0..period-1 */
+		const int32_t up = (amp * t) / (int32_t)period;
+		const int32_t disp = (q == 0) ? up : (q == 1) ? (amp - up) : (q == 2) ? -up
+										      : (up - amp);
+
+		C.sscr_cmd = sscr_word(stem, seq, disp);
+		step(1u);
+	}
+}
+
+static void scr_fresh(void)
+{
+	memset(&O, 0, sizeof(O));
+}
+
+static void check_voice(const char *what, uint32_t song)
+{
+	CHECK(O.scr_heard > 20000u, "%s: the stem was heard under the hand (%llu frames)", what,
+	      (unsigned long long)O.scr_heard);
+	CHECK(O.scr_wrong_song == 0u && O.scr_heard_song[song] == O.scr_heard,
+	      "%s: and every frame of it was song %u's tape of that stem (%u were not)", what, song,
+	      O.scr_wrong_song);
+	CHECK(O.scr_wrong_place == 0u, "%s: from under the head (%u were not)", what,
+	      O.scr_wrong_place);
+	CHECK(O.scr_out == 0u, "%s: and the head never left where it may stand (%u)", what, O.scr_out);
+}
+
+static void check_others(const char *what, uint32_t under)
+{
+	uint32_t k;
+
+	check_clean(what);
+	for (k = 0; k < NS; k++) {
+		if (k != under) {
+			CHECK(O.open_silent[k] == 0u, "%s: lane %u went on playing (%u silent frames)",
+			      what, k, O.open_silent[k]);
+		}
+	}
+}
+
+static void let_go(const char *what)
+{
+	C.sscr_cmd = 0u;
+	step(300u);
+	CHECK(!st_sscr_busy(&V) && st_sscr_absent(&V) == 0u, "%s: let go, the stem is back with its song",
+	      what);
+	scr_fresh();
+	step(400u);
+	check_clean(what);
+	check_no_dropouts(what);
+}
+
+static void test_stem_hand(void)
+{
+	CASE("a hand on ONE stem in a mashup: its own song's tape under it, the others untouched, back on the map when let go");
+	songs_default();
+	machine_init(0u);
+	step(6000u);
+	CHECK(arm(1u) == ST_MASH_OK, "armed");
+	move_to(512u);
+	settle();
+	step(200u);
+	CHECK(lanes_on(1u) == 0x6u && S[1].foreign && S[2].foreign && !S[0].foreign && !S[3].foreign,
+	      "drums and bass are the incoming song's, vocals and instruments the outgoing one's");
+
+	/* ---- a stem of the INCOMING song ---- */
+	{
+		const uint32_t there = S[1].song_frame, clock = S[TRANSPORT].song_frame;
+		const uint32_t far = (there > clock) ? (there - clock) : (clock - there);
+
+		scr_fresh();
+		C.sscr_cmd = sscr_word(1u, 1u, 0);
+		step(1u);
+		CHECK(far > 500000u, "(the two songs are %u frames apart, so which tape it is can be told)", far);
+		CHECK(V.lane == 1, "the drums are under the hand");
+		CHECK(V.pos + 2u * BLK > there && V.pos < there + 2u * BLK,
+		      "the hand comes down where the INCOMING song is (%u; that song is at %u, the clock at %u)",
+		      V.pos, there, clock);
+		strokes(1u, 1u, 600u, 300, 40u);
+		check_voice("drums, incoming", 1u);
+		CHECK(V.pos + 4000u > there && V.pos < there + 4000u,
+		      "it is still where the hand took it, give or take the stroke (%u, taken at %u)", V.pos, there);
+		check_others("drums under the hand", 1u);
+		CHECK(O.heard_song[2][1] > 0u && O.heard_song[0][0] > 0u && O.heard_song[3][0] > 0u,
+		      "bass from the incoming song, vocals and instruments from the outgoing one, all the while");
+		let_go("drums let go");
+		CHECK(O.heard_song[1][1] > 90000u, "and the drums are the incoming song's again (%llu frames)",
+		      (unsigned long long)O.heard_song[1][1]);
+	}
+
+	/* ---- a stem of the OUTGOING song ---- */
+	{
+		const uint32_t clock = S[TRANSPORT].song_frame;
+
+		scr_fresh();
+		C.sscr_cmd = sscr_word(0u, 2u, 0);
+		step(1u);
+		CHECK(V.lane == 0 && V.pos + 2u * BLK > clock && V.pos < clock + 2u * BLK,
+		      "the vocals are taken where the outgoing song is (%u, clock %u)", V.pos, clock);
+		strokes(0u, 2u, 600u, 300, 40u);
+		check_voice("vocals, outgoing", 0u);
+		check_others("vocals under the hand", 0u);
+		let_go("vocals let go");
+	}
+
+	/* ---- inside a loop: the hand stays inside ITS song's copy of it ---- */
+	{
+		const uint32_t lo = S[TRANSPORT].song_frame + 3000u, hi = lo + 24000u;
+		uint32_t fl = 0u, fh = 0u, i, pmin = UINT32_MAX, pmax = 0u;
+
+		C.loop_active = true;
+		C.lp_lo = lo;
+		C.lp_hi = hi;
+		step(600u);
+		CHECK(st_mash_window(&M, M.lane_deck[2], CTL, true, lo, hi, &fl, &fh) && fh > fl + 20000u,
+		      "(the loop, in the incoming song's frames: %u..%u)", fl, fh);
+		CHECK(S[2].song_frame >= fl && S[2].song_frame < fh, "the bass is inside it");
+		scr_fresh();
+		/* thrown forward by more than the loop is long, then back by twice that */
+		for (i = 0; i < 500u; i++) {
+			const int32_t d = (i < 250u) ? (int32_t)(i * 24u) : (int32_t)(6000 - (int32_t)(i - 250u) * 48);
+
+			C.sscr_cmd = sscr_word(2u, 3u, d);
+			step(1u);
+			if (V.lane == 2) {
+				pmin = (V.pos < pmin) ? V.pos : pmin;
+				pmax = (V.pos > pmax) ? V.pos : pmax;
+			}
+		}
+		CHECK(pmin >= fl && pmax + 2u <= fh, "thrown past both ends, the head stays in the incoming song's loop (%u..%u in %u..%u)",
+		      pmin, pmax, fl, fh);
+		CHECK(pmax + 4u >= fh && pmin == fl, "and it reached both ends of it (%u..%u in %u..%u)", pmin, pmax, fl, fh);
+		check_voice("bass in a loop", 1u);
+		check_others("bass under the hand in a loop", 2u);
+		let_go("bass let go in the loop");
+		CHECK(S[2].song_frame >= fl && S[2].song_frame < fh && S[TRANSPORT].song_frame >= lo &&
+		      S[TRANSPORT].song_frame < hi, "both songs are still going round the loop");
+		C.loop_active = false;
+		C.exit_req = true;
+		step(200u);
+	}
+
+	/* ---- the stem changes song UNDER the hand ---- */
+	{
+		C.sscr_cmd = sscr_word(3u, 4u, 0);
+		step(1u);
+		CHECK(V.lane == 3 && !S[3].foreign, "the instruments, still the outgoing song's, are taken");
+		strokes(3u, 4u, 200u, 300, 40u);
+		C.sscr_cmd = sscr_word(3u, 4u, 0);
+		scr_fresh();
+		move_to(768u);
+		settle();
+		CHECK(M.lane_deck[3] == 1u && S[3].foreign, "moved across under the hand: the instruments are the incoming song's");
+		CHECK(O.switch_audible == 0u, "the change was made in silence");
+		CHECK(V.lane == 3, "and the hand still has them");
+		CHECK(M.lane_wait[3] == 0u && M.open[3] == ST_MASH_OPEN_FULL,
+		      "the stem opens again under the hand (waiting %u, opening %u)", M.lane_wait[3], M.open[3]);
+		{
+			const uint32_t there = S[3].song_frame;
+			const uint32_t d = (V.pos > there) ? (V.pos - there) : (there - V.pos);
+
+			CHECK(d < 200000u, "the hand is on the INCOMING song's tape now (%u; that song is at %u)", V.pos, there);
+		}
+		scr_fresh();
+		strokes(3u, 4u, 600u, 300, 40u);
+		check_voice("instruments, after the change", 1u);
+		check_others("instruments changed song under the hand", 3u);
+		/* ... and back again, still held */
+		C.sscr_cmd = sscr_word(3u, 4u, 0);
+		scr_fresh();
+		move_to(512u);
+		settle();
+		CHECK(M.lane_deck[3] == 0u && !S[3].foreign && V.lane == 3 && M.open[3] == ST_MASH_OPEN_FULL,
+		      "taken back to the outgoing song under the hand, and open (deck %u, opening %u)",
+		      M.lane_deck[3], M.open[3]);
+		scr_fresh();
+		strokes(3u, 4u, 600u, 300, 40u);
+		check_voice("instruments, back again", 0u);
+		check_others("instruments back under the hand", 3u);
+		let_go("instruments let go");
+	}
+
+	/* ---- and the transition is finished as usual ---- */
+	move_to(ST_MASH_POS_MAX);
+	settle();
+	C.finish_req = 1u;
+	step(100u);
+	CHECK(!M.active, "completed");
+	scr_fresh();
+	C.sscr_cmd = sscr_word(1u, 5u, 0);
+	strokes(1u, 5u, 300u, 300, 40u);
+	check_voice("drums, after completion", 1u);
+	let_go("after completion");
+}
+
 static void test_envelope_limit(void)
 {
 	CASE("the envelope: the performer's rate is held to what the tape may be read at for the faster song");
@@ -2514,6 +2859,7 @@ int main(void)
 	test_loops();
 	test_reverse();
 	test_hand();
+	test_stem_hand();
 	test_envelope_limit();
 	test_storage();
 	test_song_ends();

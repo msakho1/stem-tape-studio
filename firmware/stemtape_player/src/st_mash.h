@@ -959,7 +959,12 @@ static inline void st_mash_lane_commit(st_mash_t *m, st_stream_t s[], const uint
 		return;
 	}
 	for (k = 0u; k < ST_MASH_STEMS; k++) {
-		m->lane_res[k] = resident[k] ? 1u : 0u;
+		/* A stem the scratch has -- under the hand, or on its way back --
+		 * is not waited for. The voice reads that stem's tape itself and
+		 * every edge of it is one of st_stem_scr.h's own ramps; waiting
+		 * for the LANE's audio, which is silent on purpose, would keep a
+		 * stem that changed song under the hand shut until it was let go. */
+		m->lane_res[k] = (resident[k] || quiet[k]) ? 1u : 0u;
 		if (!s[k].foreign) {
 			continue;
 		}

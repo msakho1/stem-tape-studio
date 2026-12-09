@@ -3176,6 +3176,7 @@ jobs:
                    'a loop in a mashup: every lane inside its own window' \
                    'a reversed stem in a mashup' \
                    'a hand on the tape in a mashup' \
+                   'a hand on ONE stem in a mashup' \
                    'the envelope: the performer'"'"'s rate is held' \
                    'storage that is late: a switched stem waits in silence' \
                    'the ends of the songs' \
@@ -3186,7 +3187,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_mash_mutations.py \
             audit/mash-mutations.md | tee audit/mash-mut.txt
-          grep -q 'All 33 mutations compile and turn the gate red' audit/mash-mutations.md
+          grep -q 'All 36 mutations compile and turn the gate red' audit/mash-mutations.md
           {
             echo '### Stem Tape stem-based transitions (st83)'
             echo '```text'

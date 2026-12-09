@@ -211,7 +211,7 @@ Nothing was disabled, at any stage of development or in the build.
 | Loop resizing, immutable anchor | Works; st82's rule holds for the clock's stems exactly, and the incoming stems' window keeps its own start. | MODEL: 1 → ½ → ¼ → ⅛ → ¼ → ½ → 1 at 3 speeds |
 | Stem reverse | Works for a stem of either song. Released, it rejoins its song where that song has got to. A reversed stem can itself be taken across. | MODEL |
 | Master scratch / shuttle | Works: both songs go under the hand, in the ratio of their tempos, and turn round together. | MODEL: shuttle back/forward, rest, 400 random strokes, also inside a loop |
-| Stem scratch | Wired: a hand on a stem of the incoming song scratches that song's tape. | **SOURCE only** — not exercised by the host gate |
+| Stem scratch | Works for a stem of either song: the hand has *that stem's own song* under it — its place, its length and its copy of the loop — and the other three play on. Let go, the stem is back where its song has got to. If the stem is taken across *while it is held*, the change is made in silence, the hand is put down again on the new song where that song is, and the stem opens under it. | MODEL: a stem of each song, inside a loop thrown past both ends, a stem changed across and back while held, and after completion |
 | Varispeed, half speed | Work (section 4.5). | MODEL: four speeds, 160 s each |
 | Stem volume, solo | Unchanged code; the transition's gain is applied before the mixer. | SOURCE |
 | Master and per-stem FX | Unchanged code. The transition filter runs before the mixer and the rack, shares no state with the rack and reads or writes none of its settings (checked in CI). The rack's beat-synced times follow the song's played tempo. | SOURCE |
@@ -347,7 +347,13 @@ All on the existing diagnostics output; nothing has to be enabled.
    borrows four rows of the loop kit for a few milliseconds; if a loop exit is
    being played from those rows at that moment the read waits, and an arm in
    that window is refused (reason 1).
-10. **Stem scratch during a mashup** is wired but has no host test.
+10. **Stem scratch when the stem changes song.** A stem that is taken across
+    while it is being scratched cannot keep its place: the tape under the hand
+    becomes the other song's. The hand is put down again where that song is,
+    so the fader's position no longer corresponds to where it was first taken.
+    (The first st83 build had a defect here — the stem stayed silent under the
+    hand until it was let go; the host gate found it and it is fixed in this
+    build. Not heard on hardware.)
 11. **Dropouts at turns.** When the tape is turned round or a stem is sent
     somewhere new, the sector it needs may not be in memory. For the clock's
     stems that is a brief stall of everything (as in st82); for incoming stems
@@ -403,7 +409,8 @@ and, where a line is named, its numbers.
 - [ ] E3. **Reverse** an outgoing stem; release. Reverse an incoming stem; release. Each comes back in time.
 - [ ] E4. Take three stems across, then **reverse the vocals**. Playback continues; `flip=` rises by one. Release.
 - [ ] E5. **Master scratch** and **shuttle** both ways. Both songs move together and come back in time.
-- [ ] E6. **Stem scratch** an outgoing stem, then an incoming one.
+- [ ] E6. **Stem scratch** an outgoing stem, then an incoming one. Each is its own song under the fader; the other three play on; let go, it is back in time.
+- [ ] E6b. Hold a stem scratch on the *next* stem due to cross and move the transition past it with the rocker. The stem goes quiet, then comes back under the fader as the incoming song. No click, no stuck silence.
 - [ ] E7. **Pitch** clicks up and down; **half speed**; **snap home**. Both songs follow, in time.
 - [ ] E8. **Faders, solo** on stems of each song.
 - [ ] E9. **FX**: master, then on an outgoing stem, then on an incoming stem. Echo and stutter in time. Move a stem across with an FX on it.
@@ -438,8 +445,8 @@ For each: ordinary playback; armed with nothing across; two-and-two; three-and-o
 
 | | |
 |---|---|
-| New host gate | `tests/test_mash_gate.c` — 18 cases, 606 checks. Every rendered sample names its song, stem and frame. |
-| Its mutation suite | `stemtape_player_mash_mutations.py` — 33 mutations of production source, all turn the gate red |
+| New host gate | `tests/test_mash_gate.c` — 19 cases, 762 checks. Every rendered sample names its song, stem and frame. |
+| Its mutation suite | `stemtape_player_mash_mutations.py` — 36 mutations (of production source, and of the gate's copy of `main.c`'s wiring where the code is `main.c`'s), all turn the gate red |
 | Song-navigation gate | 19 cases, 125 checks (tap / hold / arm / cancel added) |
 | Regression | every host command and mutation suite that existed at st82 |
 | Wiring check | a new item pins `main.c`'s transition hooks against the gate's audio block, call by call; six existing pins updated where st83 changed pinned text, each with its reason |
@@ -454,7 +461,7 @@ forty lines of unsigned arithmetic — is compiled wrongly by gcc 15.2 at `-O2`
 no project header goes wrong the same way, while gcc 13, clang 18, gcc 15.2 at
 `-O1`, and the address and undefined-behaviour sanitizers all agree on the
 right answer. The check now takes each point through a call the compiler
-cannot fold, and the gate, the 33 mutants and every other host command pass
+cannot fold, and the gate, its mutants and every other host command pass
 under gcc 15.2 as well as gcc 13.3. The firmware image is built by a different
 compiler (arm gcc 12.2, unchanged since st82), so this says nothing either way
 about the image.
@@ -463,7 +470,8 @@ What the gate covers, by the request's own list: song identity and source
 frame for every rendered stem; forward and backward progression; sustained
 mashups (160 s at four speeds, no re-placement, drift under a tenth of a frame
 at or below 1×); the tempo match and bar alignment; completion and
-cancellation; loops, resizing, reverse, the hand, varispeed during a mashup;
+cancellation; loops, resizing, reverse, the hand on the tape, a hand on one
+stem, varispeed during a mashup;
 late storage, a stale read with colliding sector numbers, starvation and
 recovery; the ends of both songs; storage demand; and bit-identity with st82
 when inactive. RAM and CPU are CI's and hardware's respectively.

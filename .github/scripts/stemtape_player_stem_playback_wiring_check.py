@@ -666,6 +666,39 @@ def _st83_ok(sab, full_src, render_code, main_c_path):
         order(render_code, "st_sscr_frame(&s_sscr,", "if (xf_mask != 0u) {",
               "st_mash_xf_frame(&s_mash.xf[xs], &s_mash_xf, xs, f,",
               "st_stem_mix_frame_prepared_inline(&frame, prep, &stem_l, &stem_r);") and
+        # one stem under a hand (st77): its own song's tape, let go when the
+        # stem changes song, never waited for -- in main.c and in the gate
+        order(sab, "if (vk < ST_PL_STEMS && g_stem_stream[vk].foreign) {",
+              "v_on = st_mash_window(&s_mash, s_mash.lane_deck[vk], s_mash_ctl,",
+              "v_pos = g_stem_stream[vk].song_frame;", "v_frames = g_stem_stream[vk].frames;",
+              "v_secs = g_stem_stream[vk].sector_count;", "mash_window_to_clock(&v_on, &v_lo, &v_hi);",
+              "st_sscr_voice_block(&s_sscr, sscr_cmd,", "st_xport_turn(",
+              "st_sscr_lane_waiting(&s_sscr,", "st_sscr_rejoined(&s_sscr, sk);",
+              "st_sscr_residency(&s_sscr, g_stem_stream, resident, res_set, res_pol);",
+              "st_xport_settle(g_stem_stream, g_stem_mbox, res_set,",
+              "st_sscr_lane_active(&s_sscr, sk) ? s_sscr.request :",
+              "st_sscr_commit_begin(&s_sscr, g_stem_stream);",
+              "quiet[sk] = ((st_sscr_absent(&s_sscr) >> sk) & 1u) != 0u;",
+              "st_sscr_commit_end(&s_sscr, g_stem_stream);") and
+        order(mg, "if (vk < NS && S[vk].foreign) {",
+              "v_on = st_mash_window(&M, M.lane_deck[vk], CTL, v_on, v_lo, v_hi, &fl, &fh);",
+              "v_pos = S[vk].song_frame;", "v_frames = S[vk].frames;",
+              "v_secs = S[vk].sector_count;", "window_to_clock(&v_on, &v_lo, &v_hi);",
+              "st_sscr_voice_block(&V, sscr_cmd,", "st_xport_turn(S, TRANSPORT,",
+              "st_sscr_lane_waiting(&V,", "st_sscr_rejoined(&V, sk);",
+              "st_sscr_residency(&V, S, resident, res_set, res_pol);",
+              "st_xport_settle(S, MB, res_set,",
+              "st_sscr_lane_active(&V, sk) ? V.request :",
+              "st_sscr_commit_begin(&V, S);",
+              "quiet[sk] = ((st_sscr_absent(&V) >> sk) & 1u) != 0u;",
+              "st_sscr_commit_end(&V, S);") and
+        order(begin, "st_mash_env_step(", "if (st_sscr_lane_active(&s_sscr, k)) {",
+              "st_sscr_voice_let_go(&s_sscr, g_stem_mbox);", "s_sscr.tail_gain = 0;",
+              "st_mash_switch_lane(") and
+        order(rig_begin, "st_mash_env_step(", "if (st_sscr_lane_active(&V, k)) {",
+              "st_sscr_voice_let_go(&V, MB);", "V.tail_gain = 0;", "st_mash_switch_lane(") and
+        once(mash_h, "m->lane_res[k] = (resident[k] || quiet[k]) ? 1u : 0u;") and
+        "st_sscr_frame(&V, MB, (const uint8_t *)RING, sizeof(RING[0])," in mg and
         # the filter and the rack do not know each other
         "st_fx" not in mash_h and "s_fx" not in mash_h and "mash" not in fx_c and
         not re.search(r"\b(?:g_stem_fx|s_fx_[a-z_]+)\b", begin) and
@@ -2773,7 +2806,9 @@ def main() -> int:
         "them after its backstop -- each exactly once; the renderer walks them at "
         "their own rates and runs the transition filter after the stem scratch's "
         "voice and before the mixer; the filter knows nothing of the FX rack and the "
-        "rack nothing of it; a loaded song is simply the song; the selection a "
+        "rack nothing of it; a hand on ONE stem is given that stem's own song -- its "
+        "place, its length, its copy of the loop -- is taken off the tape when the "
+        "stem changes song, and is never waited for; a loaded song is simply the song; the selection a "
         "transition leaves is changed in RAM and written only with the audio thread "
         "stood down and nothing playing -- and tests/test_mash_gate.c's audio block "
         "makes the same calls in the same order":
