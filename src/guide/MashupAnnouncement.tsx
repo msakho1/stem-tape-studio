@@ -81,7 +81,7 @@ export function MashupAnnouncement() {
 
     /** Bar-style waveform envelope (0..1) for stem `kind` of `song` at bar index n. */
     const level = (kind: number, song: number, n: number, t: number) => {
-      const v = Math.abs(wave(kind, song, n * 6 + t * 32, t * 0.48));
+      const v = Math.abs(wave(kind, song, n * 6 + t * (kind === 0 ? 8 : 32), t * (kind === 0 ? 0.2 : 0.48)));
       const grain = 0.55 + 0.45 * Math.abs(Math.sin(n * 2.37 + song * 5.1 + kind * 1.3));
       return Math.min(1, 0.18 + v * 0.95 * grain);
     };
