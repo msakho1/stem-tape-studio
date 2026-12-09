@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SiteHeader } from "@/components/SiteHeader";
+import { MashupAnnouncement } from "@/guide/MashupAnnouncement";
 import {
   FirmwareDownload,
   InstallSection,
@@ -37,6 +38,7 @@ function FirmwarePage() {
       <SiteHeader active="firmware" />
 
       <main className="mx-auto w-full max-w-[920px] px-4 pb-24 pt-10 md:px-8">
+        <MashupAnnouncement />
         <FirmwareDownload />
         <InstallSection />
         <HardwareGuide />
