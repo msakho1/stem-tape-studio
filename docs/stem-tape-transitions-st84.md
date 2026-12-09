@@ -25,10 +25,10 @@ confirms or refutes each one.
 | | |
 |---|---|
 | Build tag | `st84` (boot banner `STEMTAPE BUILD st84`) |
-| Commit | @@COMMIT@@ |
-| CI | @@CI@@ |
-| Binary | @@BINARY@@ |
-| RAM | @@RAM@@ |
+| Commit | `31009f322c7bfd63ff85c5f493a5e6ba73ff4428` |
+| CI | run 48337848434 — all four jobs green (`build`, `stemtape-m0`, `stemtape-player`, `release-report`) |
+| Binary | 178,568 B, SHA-256 `60cca8f5d0a1312e1f13759fb60ee9f3d0fa357ad52ec1bee397c1a00c637ead` — `stemtape_player.bin` in the `stemtape-player-audit` artifact of CI run 48337848434 (st83 +2,676 B) |
+| RAM | 228,226 B used of 262,144; **33,918 B free**, 1,150 B above the 32,768 B floor (st83: 228,226 used, 33,918 free; st84 +0 B) |
 | Development baseline | `st83` — `48f952660869f9525135ec55db6ec4e11ad19bf3`, 175,892 B, SHA-256 `a0d922862e2bde2b938be726cf34a34d5eea0197dd05b019bc4e10cdb8f454dd` |
 | **Stable production firmware** | **`st82`** — `b541b9d7e7fd73b07c87e6307866ecf55f3443f9` (CI run 48212550677), 162,632 B, SHA-256 `7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50` |
 
@@ -96,6 +96,9 @@ already answered for.
 st83's mashup cost more than a path the device is known not to afford at high
 pitch, and it paid that at *every* pitch — a mashup never takes the unity path.
 st84's is below the grouped walk, which the device does afford.
+
+For scale: at 64 MHz and 48 kHz the whole core is 1,333 cycles per output
+frame, and an instruction is rather more than a cycle.
 
 What this does not establish: that the processor *was* the cause (no `over=`
 figure exists), or that 330 instructions fit — the rest of the audio block (FX
@@ -335,4 +338,8 @@ within two seconds.
 10. **The stem-in-flight rule changes a gesture that had been specified.** If
     resting inside a stem's sweep is wanted after all, it is one constant
     (`ST_MASH_COMMIT`) and one branch to revisit.
-11. **RAM headroom.** See section 1.
+11. **RAM headroom is unchanged and still thin**: 33,918 B free, 1,150 B above
+    the 32,768 B floor — st84's new state fitted in what the linker had
+    already rounded up. The renderer's stack frame grew from 276 B to 332 B
+    (the two cursors' state); the audio block's is 452 B as before. Stack use
+    on the device is not measured.

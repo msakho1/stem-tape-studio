@@ -14,9 +14,10 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st83`** (boot banner `STEMTAPE BUILD st83`) — **EXPERIMENTAL, for hardware validation. Not hardware-tested. It does not replace st82.** |
-| Built at | `48f952660869f9525135ec55db6ec4e11ad19bf3` (CI run 48251385880, four jobs green) |
-| Binary | 175,892 B, SHA-256 `a0d922862e2bde2b938be726cf34a34d5eea0197dd05b019bc4e10cdb8f454dd` (RAM 228,226 B used, 33,918 B free) |
+| Build tag | **`st84`** (boot banner `STEMTAPE BUILD st84`) — **EXPERIMENTAL, for hardware validation. Not hardware-tested. It does not replace st82.** |
+| Built at | `31009f322c7bfd63ff85c5f493a5e6ba73ff4428` (CI run 48337848434, four jobs green) |
+| Binary | 178,568 B, SHA-256 `60cca8f5d0a1312e1f13759fb60ee9f3d0fa357ad52ec1bee397c1a00c637ead` (RAM 228,226 B used, 33,918 B free) |
+| Previous experimental build | `st83`, `48f952660869f9525135ec55db6ec4e11ad19bf3` — 175,892 B, SHA-256 `a0d922862e2bde2b938be726cf34a34d5eea0197dd05b019bc4e10cdb8f454dd`. Hardware (first session): both songs audible; crackling, unclear incoming stems, an unexpected stop, pitch limited after a transition (§21.6) |
 | **Maintenance baseline** | **`st82`**, `b541b9d7e7fd73b07c87e6307866ecf55f3443f9` (CI run 48212550677) — 162,632 B, SHA-256 `7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50` (RAM 227,586 B used, 34,558 B free). Firmware source commit `68641f9`. Untouched and independently recoverable. |
 | Before that | `st81`, `46a0424` — 162,092 B, SHA-256 `cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f` (hardware: loop resizing changed what was played, §8.4) |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
@@ -34,6 +35,9 @@ bare rocker held moves an armed one — all in the new §21, which is **not
 hardware-tested**. Everything else is st82's, and with no transition armed the
 audio is st82's sample for sample in the host model
 (`docs/stem-tape-transitions-st83.md`).
+**st84 changed**: §21 only — what the rocker's release does, what a song's end
+does during a transition, and the pitch after one (§21.6;
+`docs/stem-tape-transitions-st84.md`). **Not hardware-tested.**
 
 Where the historical documentation, or a source comment, disagrees with the
 code, **the code is described** and the disagreement is listed in §19.
