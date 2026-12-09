@@ -247,6 +247,24 @@ MUTATIONS = [
      "BASE LED EXTINCTION IN FX MODE, the other row: the beat and the loop "
      "marker go out for as long as the overlay is open."),
 
+    ("LM-39 a transition's blip is not confined to its 60 ms (st83)", LED,
+     "\t\tif ((!moving && !incoming) || in->mash_ms % period >= ST_LED_MASH_BLIP_MS) {\n",
+     "\t\tif ((!moving && !incoming) || in->mash_ms % period >= period) {\n", [],
+     "A stem on the incoming song has its Track LED inverted for as long as the "
+     "transition is armed: the beat pulse, the meter and the effect lights on "
+     "that LED are gone."),
+    ("LM-40 a transition blips every Track LED, part of it or not (st83)", LED,
+     "\t\tif ((!moving && !incoming) || in->mash_ms % period >= ST_LED_MASH_BLIP_MS) {\n",
+     "\t\tif ((!moving && !incoming && period == 0u) || in->mash_ms % period >= ST_LED_MASH_BLIP_MS) {\n", [],
+     "Arming a transition disturbs the lights of stems that have not moved."),
+    ("LM-41 a transition's lights are drawn when nothing is playing (st83)", LED,
+     "\tif (!in->mash_on || !in->playing || !in->song_selected) {\n",
+     "\tif (!in->mash_on) {\n", [],
+     "The battery gauge and the stopped display are written over."),
+    ("LM-42 a transition's blips are drawn over the answers to gestures (st83)", LED,
+     "\tlayer_mash(in, out);\n\n\t/* 5. THE FX ACKNOWLEDGEMENT (st73/st74): all eight LEDs or one Track\n\t *    LED, 280 ms. */\n\tlayer_fx_ack(in, out);\n\n\t/* 6. SONG NAVIGATION (st78): the Track row, 180-250 ms, then gone. */\n\tlayer_nav(in, out);\n",
+     "\t/* 5. THE FX ACKNOWLEDGEMENT (st73/st74): all eight LEDs or one Track\n\t *    LED, 280 ms. */\n\tlayer_fx_ack(in, out);\n\n\t/* 6. SONG NAVIGATION (st78): the Track row, 180-250 ms, then gone. */\n\tlayer_nav(in, out);\n\tlayer_mash(in, out);\n", [],
+     "An arm, a cancel or a song change is confirmed with holes in it."),
     ("LM-38 the lights draw whichever word is current when they look (st70..st73)", FXH,
      "\treturn (w & ~0x7FFFu) | (f0 > f1 ? f0 : f1) | ((e0 > e1 ? e0 : e1) << 5) |\n"
      "\t       ((d0 > d1 ? d0 : d1) << 10);\n",

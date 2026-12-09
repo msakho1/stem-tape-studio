@@ -3770,7 +3770,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_led_compose_mutations.py \
             audit/led-compose-mutations.md | tee audit/led-compose-mut.txt
-          grep -q 'All 38 mutations compile and turn a gate red' audit/led-compose-mutations.md
+          grep -q 'All 42 mutations compile and turn a gate red' audit/led-compose-mutations.md
           {
             echo '### Stem Tape LED composition (st70)'
             echo '```text'
@@ -4525,6 +4525,8 @@ jobs:
           grep -qF 'Independent stem scratch (st77)' audit/led-acceptance-matrix.txt
           # st78: and the five song-navigation confirmations
           grep -qF 'Song navigation (st78)' audit/led-acceptance-matrix.txt
+          # st83: and a transition's lights, against the same frame without one
+          grep -qF 'A stem-based transition (st83)' audit/led-acceptance-matrix.txt
           # st73: contrast, the stutter on a shared LED, effects under the
           # hand, and the FX target acknowledgement
           grep -qF 'two flashes acknowledge an FX target' audit/led-acceptance-matrix.txt

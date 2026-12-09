@@ -448,6 +448,7 @@ For each: ordinary playback; armed with nothing across; two-and-two; three-and-o
 | New host gate | `tests/test_mash_gate.c` — 19 cases, 762 checks. Every rendered sample names its song, stem and frame. |
 | Its mutation suite | `stemtape_player_mash_mutations.py` — 36 mutations (of production source, and of the gate's copy of `main.c`'s wiring where the code is `main.c`'s), all turn the gate red |
 | Song-navigation gate | 19 cases, 125 checks (tap / hold / arm / cancel added) |
+| LED acceptance matrix | 17 cases, 597 checks. New case: every frame with a transition armed is compared with the frame the same inputs give without one — the side row and the other stems' LEDs never differ, a stem's own LED differs only inside its 60 ms and is inverted there, nothing shows when stopped, and ARM / CANCEL are drawn whole. Four new mutants in the LED suite (42 in all), all red |
 | Regression | every host command and mutation suite that existed at st82 |
 | Wiring check | a new item pins `main.c`'s transition hooks against the gate's audio block, call by call; six existing pins updated where st83 changed pinned text, each with its reason |
 | CI | @@CI@@ |

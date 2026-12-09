@@ -2217,6 +2217,155 @@ static void case_st73(void)
 	}
 }
 
+/* ======================= a stem-based transition (st83) =================== */
+/*
+ * What the transition may do to the lights, and what it may not. Every frame
+ * is compared with the frame the SAME inputs give with no transition armed:
+ * outside its 60 ms the layer must be invisible, inside it must touch only the
+ * Track LEDs of the stems it is talking about, and never the side row.
+ */
+static void case_transition(void)
+{
+	st_led_inputs_t in;
+	st_led_frame_t f, plain;
+	unsigned ctx, ms, k;
+
+	g_cases++;
+	printf("\n-- A stem-based transition (st83): a 60 ms blip on a stem's own Track LED; "
+	       "every other light, and every other moment, is what it was\n");
+
+	CHECK(ST_LED_MASH_SLOW_MS == 960u && ST_LED_MASH_FAST_MS == 240u && ST_LED_MASH_BLIP_MS == 60u,
+	      "a stem on the incoming song blips once in 960 ms, one that is crossing once in 240 ms, 60 ms each");
+	CHECK(ST_LED_NAV_MASH_MS == 240u, "arm / cancel: 240 ms in all");
+
+	for (ctx = 0; ctx < 6u; ctx++) {
+		unsigned outside_bad = 0, side_bad = 0, other_bad = 0, blip_bad = 0, blips = 0;
+		const uint8_t in_mask = (ctx < 3u) ? 0x6u : 0x0u;       /* drums + bass across */
+		const uint8_t mv_mask = (ctx < 3u) ? 0x0u : 0x8u;       /* instruments crossing */
+		const uint32_t period = (ctx < 3u) ? ST_LED_MASH_SLOW_MS : ST_LED_MASH_FAST_MS;
+
+		for (ms = 0; ms < 2000u; ms += 5u) {
+			make_playing(&in, 48000u * 9u + ms * 48u, (ctx % 3u == 2u) ? 0u : 140u);
+			if (ctx % 3u == 1u) {
+				in.loop_state = ST_LED_LOOP_LATCHED;    /* the chase and S1 */
+			}
+			st_led_mvp_decide(&in, &plain);
+			in.mash_on = true;
+			in.mash_in_mask = in_mask;
+			in.mash_moving_mask = mv_mask;
+			in.mash_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			for (k = 0; k < ST_LED_COUNT; k++) {
+				const bool track = k < ST_LED_TRACK_COUNT;
+				const bool mine = track && (((in_mask | mv_mask) >> k) & 1u) != 0u;
+				const bool blip = (ms % period) < ST_LED_MASH_BLIP_MS;
+
+				if (!track && f.level[k] != plain.level[k]) {
+					side_bad++;
+				} else if (track && !mine && f.level[k] != plain.level[k]) {
+					other_bad++;
+				} else if (mine && !blip && f.level[k] != plain.level[k]) {
+					outside_bad++;
+				} else if (mine && blip) {
+					const uint8_t want = (plain.level[k] > ST_LED_MASH_DARK_OVER)
+							     ? 0u : ST_LED_MASH_BLIP;
+
+					blips++;
+					if (f.level[k] != want || f.level[k] == plain.level[k]) {
+						blip_bad++;
+					}
+				}
+			}
+		}
+		CHECK(side_bad == 0, "context %u: the side row is never touched (%u)", ctx, side_bad);
+		CHECK(other_bad == 0, "context %u: nor the Track LED of a stem that is not part of it (%u)", ctx, other_bad);
+		CHECK(outside_bad == 0, "context %u: outside its 60 ms a stem's LED is exactly what it was (%u)", ctx, outside_bad);
+		CHECK(blips > 0 && blip_bad == 0,
+		      "context %u: inside it the LED is inverted -- lit goes dark, dark lights -- so it always shows (%u of %u wrong)",
+		      ctx, blip_bad, blips);
+	}
+
+	/* armed, and no stem across yet: nothing at all */
+	{
+		unsigned diff = 0;
+
+		for (ms = 0; ms < 2000u; ms += 5u) {
+			make_playing(&in, 48000u * 9u + ms * 48u, 140u);
+			st_led_mvp_decide(&in, &plain);
+			in.mash_on = true;
+			in.mash_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			diff += memcmp(&f, &plain, sizeof(f)) != 0;
+		}
+		CHECK(diff == 0, "armed with every stem still on the outgoing song: no light changes (%u frames differ)", diff);
+	}
+	/* not playing: the layer is off */
+	{
+		memset(&in, 0, sizeof(in));
+		in.song_selected = true;
+		in.batt_state = ST_LED_BATT_CHARGER_ABSENT;
+		in.batt_level = 3u;
+		st_led_mvp_decide(&in, &plain);
+		in.mash_on = true;
+		in.mash_in_mask = 0xFu;
+		in.mash_moving_mask = 0xFu;
+		in.mash_ms = 10u;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0, "stopped: nothing of it shows, the battery gauge is the gauge");
+	}
+	/* the answers to gestures outrank it, as they outrank everything */
+	{
+		unsigned bad = 0;
+
+		for (ms = 0; ms < ST_LED_NAV_MASH_MS; ms += 5u) {
+			make_playing(&in, 48000u * 9u, 140u);
+			in.nav_kind = ST_LED_NAV_MASH_ARM;
+			in.nav_ms = ms;
+			st_led_mvp_decide(&in, &plain);
+			in.mash_on = true;
+			in.mash_in_mask = 0xFu;
+			in.mash_moving_mask = 0xFu;
+			in.mash_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			bad += memcmp(&f, &plain, sizeof(f)) != 0;
+			{
+				const bool first = ms < ST_LED_NAV_MASH_MS / 2u;
+
+				bad += !((f.level[0] != 0u) == first && (f.level[3] != 0u) == first &&
+					 (f.level[1] != 0u) == !first && (f.level[2] != 0u) == !first);
+			}
+		}
+		CHECK(bad == 0, "ARM: T1 + T4, then T2 + T3, and the blips do not show through it (%u)", bad);
+		bad = 0;
+		for (ms = 0; ms < ST_LED_NAV_MASH_MS; ms += 5u) {
+			const bool first = ms < ST_LED_NAV_MASH_MS / 2u;
+
+			make_playing(&in, 48000u * 9u, 140u);
+			in.nav_kind = ST_LED_NAV_MASH_CANCEL;
+			in.nav_ms = ms;
+			st_led_mvp_decide(&in, &f);
+			bad += !((f.level[1] != 0u) == first && (f.level[2] != 0u) == first &&
+				 (f.level[0] != 0u) == !first && (f.level[3] != 0u) == !first);
+		}
+		CHECK(bad == 0, "CANCEL: T2 + T3, then T1 + T4 (%u)", bad);
+		make_playing(&in, 48000u * 9u, 140u);
+		st_led_mvp_decide(&in, &plain);
+		in.nav_kind = ST_LED_NAV_MASH_ARM;
+		in.nav_ms = ST_LED_NAV_MASH_MS;
+		st_led_mvp_decide(&in, &f);
+		CHECK(memcmp(&f, &plain, sizeof(f)) == 0, "and after 240 ms it is gone");
+	}
+	make_playing(&in, 48000u * 9u, 140u);
+	in.mash_on = true;
+	in.mash_in_mask = 0x6u;
+	in.mash_ms = 0u;
+	st_led_mvp_decide(&in, &f);
+	show("drums + bass across, blip", &f);
+	in.mash_ms = 500u;
+	st_led_mvp_decide(&in, &f);
+	show("the same, between blips", &f);
+}
+
 int main(void)
 {
 	printf("STEM TAPE LED ACCEPTANCE MATRIX (st13 behaviour)\n");
@@ -2236,6 +2385,7 @@ int main(void)
 	case_scratch();
 	case_stem_scratch();
 	case_song_nav();
+	case_transition();
 	case_st73();
 	case_solo();
 	case_solo_chords();
