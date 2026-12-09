@@ -136,6 +136,12 @@ Not changed:
 What is heard from outside the window after a shortening: the fade of that
 one wrap, `ST_SEAM_FRAMES` = 128 output frames (2.7 ms), going down.
 
+A reversed stem's move is like its own wrap on every lap: a plain seek, not
+faded, and that stem is silent for the few milliseconds its new sector takes
+to arrive. It is one more seek in the transport — the workflow's two
+"closed set of seeks" checks now count four in `st_transport.h` and six in
+the audio path, and name it.
+
 ### What it costs
 
 When a loop is shortened behind the head, it restarts from its anchor **at

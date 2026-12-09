@@ -2281,9 +2281,20 @@ jobs:
           # links. main.c itself must have NONE of this shape left -- a loop
           # seek written into main.c again would be one the shared transport
           # does not own.
+          # st82: FOUR. The fourth is the backward containment again, for the
+          # one case the backstop cannot see: a resize brings the window's END
+          # down past a reversed head, which is then above the loop and
+          # travelling toward it. st_xport_resize_rev() puts it on the
+          # window's last frame -- the frame its own wrap lands on, by the
+          # same un-ducked seek, once, on the block the resize is seen. (The
+          # forward group in the same position takes the DUCKED wrap,
+          # st_xport_resize_arm(), which is no new seek at all.) Until st82
+          # such a head was left to play the old loop backwards from outside
+          # the new one. Still a closed set, and still every one of them
+          # either the ducked wrap or a containment move.
           seeks="$(grep -cE '(if \(|wrapped = )st_stream_seek\(' "$X")"
-          echo "  st_stream_seek() call sites in the shared transport: $seeks (want 3)"
-          [ "$seeks" = 3 ] || { echo "  an un-ducked loop seek has appeared"; fail=1; }
+          echo "  st_stream_seek() call sites in the shared transport: $seeks (want 4)"
+          [ "$seeks" = 4 ] || { echo "  an un-ducked loop seek has appeared"; fail=1; }
           mseeks="$(grep -cE '(if \(|wrapped = )st_stream_seek\(' "$M" || true)"
           echo "  loop seeks left in main.c itself: $mseeks (want 0)"
           [ "$mseeks" = 0 ] || { echo "  main.c seeks a loop on its own again"; fail=1; }
@@ -2295,9 +2306,18 @@ jobs:
             echo "  main.c no longer takes the ducked wrap through st_xport_wrap_jump()"; fail=1; }
           grep -q 'wrapped = st_stream_seek(&s\[k\], lp_lo)' "$X" || {
             echo "  the FORWARD containment backstop is gone"; fail=1; }
-          grep -q 'wrapped = st_stream_seek(&s\[k\], lp_end - 1u)' "$X" || {
+          # st82: to the WINDOW's last frame (lp_hi - 1), not to the end of
+          # the period the master is in (lp_end - 1) -- see st_transport.h,
+          # THE LOOP ANCHOR. The old spelling must be gone.
+          grep -q 'wrapped = st_stream_seek(&s\[k\], lp_hi - 1u)' "$X" || {
             echo "  the BACKWARD containment backstop is gone -- a reversed head"
             echo "  would run out of the loop window instead of wrapping"; fail=1; }
+          if grep -q 'st_stream_seek(&s\[k\], lp_end - 1u)' "$X"; then
+            echo "  a reversed head is wrapped to the end of the master's period"
+            echo "  again (lp_end - 1), not to the window's last frame"; fail=1; fi
+          grep -q 'if (st_stream_seek(&s\[k\], lp_hi - 1u))' "$X" || {
+            echo "  the fourth seek is not st_xport_resize_rev()'s: a reversed head"
+            echo "  left above a shortened window, sent to its last frame"; fail=1; }
           [ "$fail" = 0 ] || exit 1
           echo "seam wiring: the wrap ducks before it jumps"
           # st_seam.h is header-only inline; there is no st_seam.c.
@@ -2399,17 +2419,21 @@ jobs:
                      | grep -c 'st_stream_seek(' || true)"
           NSEEK=$((NSEEK_M + NSEEK_X))
           echo "st_stream_seek call sites in the audio path: ${NSEEK} (main.c ${NSEEK_M}, st_transport.h ${NSEEK_X})"
-          # FIVE since st63. Three are the loop's: the ducked wrap and its
-          # containment backstop in each of the two directions a head can
-          # travel. The fourth is stem_streams_rewind_to_start(), the
+          # FIVE since st63, SIX since st82. Three are the loop's: the ducked
+          # wrap and its containment backstop in each of the two directions a
+          # head can travel. st82's is the backward containment for a
+          # reversed head a RESIZE has left above the window
+          # (st_xport_resize_rev(); argued in the LOOP SEAM gate's own note,
+          # above). The fourth is stem_streams_rewind_to_start(), the
           # deliberate PLAY after the natural end of the song. The fifth is the
           # reverse-release rejoin -- a stem leaving reverse returns to the
           # captured MASTER position. Both extras are TRANSPORT moves, not loop
           # ones, and they are counted here rather than exempted so that adding
           # a sixth still has to be argued for.
-          if [ "$NSEEK" -ne 5 ] || [ "$NSEEK_M" -ne 2 ]; then
-            echo "FAIL: expected exactly 5 (the ducked wrap and its backstop in"
-            echo "      each direction, the end-of-song replay rewind, and the"
+          if [ "$NSEEK" -ne 6 ] || [ "$NSEEK_M" -ne 2 ]; then
+            echo "FAIL: expected exactly 6 (the ducked wrap and its backstop in"
+            echo "      each direction, a reversed head brought into a resized"
+            echo "      window, the end-of-song replay rewind, and the"
             echo "      reverse-release rejoin), found ${NSEEK}"
             grep -n 'st_stream_seek' "$M" || true
             exit 1
