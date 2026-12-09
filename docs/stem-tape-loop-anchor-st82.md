@@ -20,11 +20,13 @@ Each statement is labelled by where it comes from:
 | | |
 |---|---|
 | Build tag | `st82` (boot banner `STEMTAPE BUILD st82`) |
+| Commit | `b541b9d7e7fd73b07c87e6307866ecf55f3443f9` (firmware source as of `68641f9`; CI run 48212550677, all four jobs green) |
+| Binary | 162,632 B, SHA-256 `7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50` |
+| RAM | 227,586 B used, 34,558 B free (floor 32,768) |
 | Baseline | `st81`, `46a0424` |
 | Changes | `src/st_transport.h` (the anchor rule), `src/main.c` (its four call sites, one diagnostic field, the tag) |
 | Not changed | `st_loop.c`, `st_ctl.c`, the gestures, loop entry, latching, release, the seam, the pins, scratch, shuttle, FX, reverse toggling, navigation, the library, the upload stream |
 
-Commit, CI run and binary hash: `docs/stem-tape-hardware-control-reference.md` §0.1.
 
 ---
 

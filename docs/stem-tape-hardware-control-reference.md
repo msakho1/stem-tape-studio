@@ -14,11 +14,11 @@ the public hardware guide.
 | | |
 |---|---|
 | Firmware | `firmware/stemtape_player` (Zephyr, nRF52840) |
-| Build tag | **`st81`** (boot banner `STEMTAPE BUILD st81`) |
-| Firmware source commit | `46a0424` — *st81: the shuttle keeps nothing between holds, and a hiccup costs nothing* |
-| Built and released at | `46a04249be6264c88108afecbc08ab381ae2fe51` (CI run 47770526730, four jobs green) |
-| Binary | 162,092 B, SHA-256 `cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f` (RAM 227,586 B used, 34,558 B free) |
-| Previous build | `st80`, `7dd7a40` — 161,728 B, SHA-256 `1e1d8499cef5be0c85007e8b8caf38cd04e7390df1ae3193c7d42ddd34032539` (hardware: forward shuttle **failed**, §11) |
+| Build tag | **`st82`** (boot banner `STEMTAPE BUILD st82`) |
+| Firmware source commit | `68641f9` — *st82: a resized loop is played from its anchor, and from nowhere else* (`b541b9d` updates two workflow checks only; no firmware source differs) |
+| Built and released at | `b541b9d7e7fd73b07c87e6307866ecf55f3443f9` (CI run 48212550677, four jobs green) |
+| Binary | 162,632 B, SHA-256 `7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50` (RAM 227,586 B used, 34,558 B free) |
+| Previous build | `st81`, `46a0424` — 162,092 B, SHA-256 `cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f` (hardware: loop resizing changed what was played, §8.4) |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
 Sections 0–2 and 4–13 were verified line by line against the source at st77;
