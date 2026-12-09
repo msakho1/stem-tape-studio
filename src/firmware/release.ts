@@ -55,6 +55,7 @@ export const FIRMWARE_RELEASES: readonly FirmwareRelease[] = [
       "Master and independent stem scratching.",
       "Independent reverse playback.",
       "Beat-synchronized looping with adjustable lengths.",
+      "Improvements to looping.",
       "Varispeed and half-speed playback.",
       "Forward and backward shuttle.",
       "Real-time filter, echo, distortion and stutter effects.",
