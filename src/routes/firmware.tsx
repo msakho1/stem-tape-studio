@@ -10,6 +10,7 @@ import {
 } from "@/guide/FirmwarePageSections";
 
 export const Route = createFileRoute("/firmware")({
+  staticData: { sitemap: true },
   component: FirmwarePage,
   head: () => ({
     meta: [

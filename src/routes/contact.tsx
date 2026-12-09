@@ -6,6 +6,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { submitContact } from "@/lib/contact.functions";
 
 export const Route = createFileRoute("/contact")({
+  staticData: { sitemap: true },
   component: ContactPage,
   head: () => ({ meta: [
     { title: "Report a Bug / Contact — STEM TAPE" },

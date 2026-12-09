@@ -7,6 +7,7 @@ import { createSupportCheckout } from "@/lib/commerce.functions";
 import { StripePayment } from "@/commerce/StripePayment";
 
 export const Route=createFileRoute("/support")({
+  staticData: { sitemap: true },
   validateSearch:(search:Record<string,unknown>)=>({amount:typeof search["amount"]==="string"?search["amount"]:""}),
   component:SupportPage,
   head:()=>({meta:[{title:"Support the Project — STEM TAPE"},{name:"description",content:"Support independent Stem Tape engineering with $6, $10, $25 or a custom contribution."},{property:"og:title",content:"Support the Project — STEM TAPE"},{property:"og:description",content:"Buy the engineer a coffee, keep the tape rolling or fund the next firmware experiment."},{property:"og:type",content:"website"},{name:"twitter:card",content:"summary"}]}),

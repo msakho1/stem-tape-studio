@@ -26,6 +26,7 @@ import { loadDemoProject } from "@/audio/loadDemo";
 import { session, type SessionState } from "@/audio/session";
 
 export const Route = createFileRoute("/")({
+  staticData: { sitemap: false },
   beforeLoad: () => {
     throw redirect({ to: "/firmware" });
   },

@@ -7,6 +7,7 @@ import { CARRIERS, type Carrier } from "@/orders/carriers";
 import { Unlock, input, label } from "@/orders/ui";
 
 export const Route = createFileRoute("/orders/$sessionId")({
+  staticData: { sitemap: false },
   validateSearch: (s: Record<string, unknown>) => ({ t: typeof s["t"] === "string" ? (s["t"] as string) : undefined }),
   component: OrderPage,
   head: () => ({ meta: [{ title: "Order — STEM TAPE" }, { name: "robots", content: "noindex, nofollow" }] }),

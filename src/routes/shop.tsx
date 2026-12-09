@@ -15,6 +15,7 @@ const GALLERY = [
 
 
 export const Route = createFileRoute("/shop")({
+  staticData: { sitemap: true },
   component: ShopPage,
   head: () => ({
     meta: [
