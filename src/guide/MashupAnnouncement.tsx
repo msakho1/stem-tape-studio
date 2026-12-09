@@ -126,7 +126,8 @@ export function MashupAnnouncement() {
       ctx.globalAlpha = 1;
       ctx.fillStyle = colB; ctx.fillText("SONG A", srcX0, yA0 - 6);
       ctx.fillStyle = colA; ctx.fillText("SONG B", srcX0, yB0 - 6);
-      ctx.fillStyle = faint; ctx.fillText("LIVE MASHUP", outX0 + 8, outTop - 10);
+      ctx.fillStyle = faint;
+      ctx.fillText(P >= 3.95 ? "SEAMLESS TRANSITION" : "LIVE MASHUP", outX0 + 8, outTop - 10);
 
       for (let i = 0; i < 4; i++) {
         const m = ease(P - SWAP_INDEX[i]!); // 0 = song A, 1 = song B
@@ -185,7 +186,7 @@ export function MashupAnnouncement() {
 
   return (
     <section className="st-section mb-8 w-full" aria-labelledby="mashup-title" data-testid="mashup-announcement">
-      <p className="st-section__title" style={{ color: "var(--signal)" }}>next firmware update · in hardware validation</p>
+      <p className="st-section__title" style={{ color: "var(--signal)" }}>next firmware update</p>
       <h2 id="mashup-title" className="font-mono text-[18px] uppercase leading-tight tracking-tight text-[var(--ink)] md:text-[22px]">
         Coming Soon — Live Song Transitions &amp; Mashups
       </h2>
