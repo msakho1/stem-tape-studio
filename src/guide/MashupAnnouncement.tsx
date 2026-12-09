@@ -79,82 +79,92 @@ export function MashupAnnouncement() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const drawWave = (kind: number, song: number, x0: number, x1: number, y: number, amp: number, t: number, color: string, alpha: number, lw: number) => {
+    /** Bar-style waveform envelope (0..1) for stem `kind` of `song` at bar index n. */
+    const level = (kind: number, song: number, n: number, t: number) => {
+      const v = Math.abs(wave(kind, song, n * 6 + t * 40, t * 0.6));
+      const grain = 0.55 + 0.45 * Math.abs(Math.sin(n * 2.37 + song * 5.1 + kind * 1.3));
+      return Math.min(1, 0.18 + v * 0.95 * grain);
+    };
+
+    const drawBars = (kind: number, song: number, x0: number, x1: number, y: number, half: number, t: number, color: string, alpha: number, bar: number, pitch: number) => {
       if (alpha <= 0.01) return;
       ctx.globalAlpha = alpha;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lw;
-      ctx.beginPath();
-      const step = 2;
-      for (let x = x0; x <= x1; x += step) {
-        // taper ends
-        const edge = Math.min(1, (x - x0) / 18, (x1 - x) / 18);
-        const v = wave(kind, song, x, t) * amp * Math.max(0, edge);
-        if (x === x0) ctx.moveTo(x, y + v); else ctx.lineTo(x, y + v);
+      ctx.fillStyle = color;
+      const n = Math.floor((x1 - x0) / pitch);
+      for (let k = 0; k <= n; k++) {
+        const hh = Math.max(1, level(kind, song, k, t) * half);
+        ctx.fillRect(x0 + k * pitch, y - hh, bar, hh * 2);
       }
-      ctx.stroke();
     };
 
     const frame = (now: number) => {
       const t = reduced ? 9.5 : (now - start) / 1000;
       const P = progressAt(t);
       ctx.clearRect(0, 0, w, h);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
 
       const narrow = w < 520;
-      const srcX1 = w * (narrow ? 0.3 : 0.3);
-      const outX0 = w * (narrow ? 0.6 : 0.58);
-      const padY = 14;
-      const srcGap = (h - padY * 2) / 8;
-      const outGap = (h - padY * 2) / 4;
-      const srcAmp = Math.min(srcGap * 0.36, 10);
-      const outAmp = Math.min(outGap * 0.34, 18);
+      const font = narrow ? 9 : 11;
+      const labelH = font + 12;
+      const srcX0 = 10;
+      const srcX1 = w * 0.34;
+      const outX0 = w * 0.6;
+      const outX1 = w - 10;
+      const pitch = narrow ? 3.5 : 5;
+      const bar = narrow ? 1.6 : 2.4;
+
+      // left: two groups (label + 4 lanes, gap between groups); right: label + 4 lanes, centered
+      const groupGap = labelH;
+      const laneH = (h - labelH * 2 - groupGap - 10) / 8;
+      const yA0 = labelH + 4;
+      const yB0 = yA0 + laneH * 4 + groupGap + labelH;
+      const outLane = laneH * 1.55;
+      const outTop = (h - outLane * 4) / 2 + labelH / 2;
+
+      ctx.font = `${font}px ui-monospace, Menlo, monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colB; ctx.fillText("SONG A", srcX0, yA0 - 6);
+      ctx.fillStyle = colA; ctx.fillText("SONG B", srcX0, yB0 - 6);
+      ctx.fillStyle = faint; ctx.fillText("LIVE MASHUP", outX0 + 8, outTop - 10);
 
       for (let i = 0; i < 4; i++) {
         const m = ease(P - SWAP_INDEX[i]!); // 0 = song A, 1 = song B
-        const yA = padY + srcGap * (i + 0.5);
-        const yB = padY + srcGap * (i + 4.5);
-        const yO = padY + outGap * (i + 0.5);
+        const yA = yA0 + laneH * (i + 0.5);
+        const yB = yB0 + laneH * (i + 0.5);
+        const yO = outTop + outLane * (i + 0.5);
+        const srcHalf = laneH * 0.36;
 
-        // source lanes
-        drawWave(i, 0, 6, srcX1, yA, srcAmp, t, colA, 0.22 + 0.68 * (1 - m), 1.2);
-        drawWave(i, 1, 6, srcX1, yB, srcAmp, t, colB, 0.22 + 0.68 * m, 1.2);
+        drawBars(i, 0, srcX0, srcX1 - 8, yA, srcHalf, t, colB, 0.35 + 0.6 * (1 - m), bar, pitch);
+        drawBars(i, 1, srcX0, srcX1 - 8, yB, srcHalf, t, colA, 0.35 + 0.6 * m, bar, pitch);
 
-        // convergence paths: curved ribbons, weight follows contribution
-        const routes: [number, string, number][] = [[yA, colA, 1 - m], [yB, colB, m]];
+        // routing curves: always drawn faintly, active route emphasised
+        const mid = (srcX1 + outX0) / 2;
+        const routes: [number, string, number][] = [[yA, colB, 1 - m], [yB, colA, m]];
         for (const [ys, col, c] of routes) {
-          ctx.globalAlpha = 0.08 + 0.55 * c;
+          ctx.globalAlpha = 0.14 + 0.6 * c;
           ctx.strokeStyle = col;
-          ctx.lineWidth = 0.6 + 2.2 * c;
+          ctx.lineWidth = 0.8 + 0.9 * c;
           ctx.beginPath();
-          ctx.moveTo(srcX1 + 4, ys);
-          const mid = (srcX1 + outX0) / 2;
-          ctx.bezierCurveTo(mid, ys, mid, yO, outX0 - 4, yO);
+          ctx.moveTo(srcX1 - 4, ys);
+          ctx.bezierCurveTo(mid, ys, mid, yO, outX0, yO);
           ctx.stroke();
-          // signal particle travelling along the active path
-          if (c > 0.05) {
-            const u = ((t * 0.35 + i * 0.21 + (col === colA ? 0 : 0.5)) % 1);
-            const a = 1 - u;
-            const px = a * a * a * (srcX1 + 4) + 3 * a * a * u * mid + 3 * a * u * u * mid + u * u * u * (outX0 - 4);
-            const py = a * a * a * ys + 3 * a * a * u * ys + 3 * a * u * u * yO + u * u * u * yO;
-            ctx.globalAlpha = 0.85 * c;
-            ctx.fillStyle = col;
-            ctx.beginPath();
-            ctx.arc(px, py, 1.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
         }
 
-        // output lane: crossfade of the two sources (one active stem per lane)
-        drawWave(i, 0, outX0, w - 6, yO, outAmp * (1 - m * 0.6), t, colA, 1 - m, 1.8);
-        drawWave(i, 1, outX0, w - 6, yO, outAmp * (0.4 + m * 0.6), t, colB, m, 1.8);
+        // output: one active stem per lane, crossfading between sources
+        const outHalf = outLane * 0.36;
+        drawBars(i, 0, outX0 + 8, outX1, yO, outHalf, t, colB, 1 - m, bar, pitch);
+        drawBars(i, 1, outX0 + 8, outX1, yO, outHalf, t, colA, m, bar, pitch);
 
-        ctx.globalAlpha = 0.9;
-        ctx.fillStyle = faint;
-        ctx.font = `9px ui-monospace, Menlo, monospace`;
-        ctx.textAlign = "right";
-        ctx.fillText(OUT_ORDER[i]!.toUpperCase(), w - 6, yO - outAmp - 4);
+        if (!narrow) {
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = faint;
+          ctx.font = `9px ui-monospace, Menlo, monospace`;
+          ctx.textAlign = "right";
+          ctx.fillText(OUT_ORDER[i]!.toUpperCase(), outX1, yO - outHalf - 4);
+          ctx.font = `${font}px ui-monospace, Menlo, monospace`;
+          ctx.textAlign = "left";
+        }
       }
       ctx.globalAlpha = 1;
       if (!reduced && visible) raf = requestAnimationFrame(frame);
@@ -182,13 +192,9 @@ export function MashupAnnouncement() {
       <p className="mt-2 font-mono text-[13px] text-[var(--ink)]">Two songs. Four stems. Endless combinations.</p>
 
       <div className="mt-4 border border-[var(--bench-line)] bg-[var(--bench)]">
-        <div className="flex justify-between px-2 pt-2 font-mono text-[9px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
-          <span><span style={{ color: "var(--signal)" }}>■ song a</span>{"  "}<span className="text-[var(--ink)]">■ song b</span></span>
-          <span>4 active stems</span>
-        </div>
         <canvas
           ref={canvasRef}
-          className="block h-[220px] w-full md:h-[260px]"
+          className="block h-[300px] w-full md:h-[380px]"
           role="img"
           aria-label="Animation: two songs of four stems each converge into four output lanes, swapping drums, bass, instruments and vocals one at a time, holding a mashup in between, then reversing."
         />
