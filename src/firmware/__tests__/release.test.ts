@@ -16,15 +16,15 @@ const ok: FirmwareRelease = {
 };
 
 describe("firmware release config", () => {
-  it("ST81 is the current public release with the approved binary's size and hash", () => {
+  it("ST82 is the current public release with the approved binary's size and hash", () => {
     const r = currentRelease();
-    expect(r?.version).toBe("ST81");
-    expect(r?.releaseDate).toBe("2026-12-07");
-    expect(r?.sizeBytes).toBe(162092);
-    expect(r?.sha256).toBe("cd2c50e54f85af635e80e8a7054ec27123c9e3ac010f2a223279c7e82318ed4f");
-    expect(r?.archive.fileName).toBe("STEM_TAPE_ST81.zip");
-    expect(r?.archive.sizeBytes).toBe(121937);
-    expect(r?.archive.sha256).toBe("d19b55da95f4bdbf11620ba2757e3acfd27f8a2838dbcca233d57b1fd3a05a11");
+    expect(r?.version).toBe("ST82");
+    expect(r?.releaseDate).toBe("2026-12-09");
+    expect(r?.sizeBytes).toBe(162632);
+    expect(r?.sha256).toBe("7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50");
+    expect(r?.archive.fileName).toBe("STEM_TAPE_ST82.zip");
+    expect(r?.archive.sizeBytes).toBe(122334);
+    expect(r?.archive.sha256).toBe("9cfc408ec775e2bce7eda333ac1b5276371fcb15bc4192218e3e362c97bf6d51");
     expect(FIRMWARE_RELEASES.every((r) => r.status !== "approved" || isDownloadable(r))).toBe(true);
   });
   it("a fully specified approved release is downloadable", () => {

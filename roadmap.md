@@ -1,8 +1,7 @@
 # Roadmap
 
-- [x] Expose every prepared pending song in Upload Stems with selection, removal, totals and estimates.
-- [x] Reuse the existing batch runner and preserve single-song, persistence and recovery behavior.
-- [x] Verify committed songs leave pending, interrupted songs remain, and combined capacity is checked before upload.
-- [x] Add focused regression tests and run uploader/full suites.
-- [x] Verify single-song and batch flows in the simulated device UI.
-- [ ] Publish — waiting on the owner (publish was declined this turn).
+- [x] Package the supplied ST82 binary with the existing LICENSES.txt and verify byte identity.
+- [x] Update current firmware release metadata, installation filenames and release tests to ST82.
+- [x] Verify the preview download and packaged contents.
+- [x] Run firmware regression tests and confirm the build.
+- [ ] Publish the ST82 update.

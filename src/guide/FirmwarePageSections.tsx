@@ -181,10 +181,10 @@ function Acknowledgments() {
 
 /* ---------------- 5: install ---------------- */
 const STEPS = [
-  "Download STEM_TAPE_ST81.zip using the button above, then extract the ZIP to get STEM_TAPE_ST81.bin and LICENSES.txt.",
+  "Download STEM_TAPE_ST82.zip using the button above, then extract the ZIP to get STEM_TAPE_ST82.bin and LICENSES.txt.",
   "On your computer, open https://solderless.engineering using Chrome or Edge.",
   "Follow the instructions on solderless.engineering to connect your SP-1.",
-  "Open the Firmware Utility and follow the instructions to flash the extracted STEM_TAPE_ST81.bin file, not the ZIP.",
+  "Open the Firmware Utility and follow the instructions to flash the extracted STEM_TAPE_ST82.bin file, not the ZIP.",
   "Once installation is complete, use the STEM TAPE companion application to prepare and upload your music.",
 ];
 
