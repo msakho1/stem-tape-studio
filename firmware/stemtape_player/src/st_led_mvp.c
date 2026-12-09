@@ -721,6 +721,17 @@ static void layer_nav(const st_led_inputs_t *in, st_led_frame_t *out)
 			return;
 		}
 		break;
+	case ST_LED_NAV_MASH_ARM:
+	case ST_LED_NAV_MASH_CANCEL:
+		if (t < ST_LED_NAV_MASH_MS) {
+			const bool first = t < ST_LED_NAV_MASH_MS / 2u;
+			const bool outer = (in->nav_kind == ST_LED_NAV_MASH_ARM) ? first : !first;
+
+			nav_track_row(out, outer ? on : 0u, outer ? 0u : on, outer ? 0u : on,
+				      outer ? on : 0u);
+			return;
+		}
+		break;
 	case ST_LED_NAV_FAILED:
 		if (t < ST_LED_NAV_FAILED_MS) {
 			const uint8_t lv = ((t / ST_LED_NAV_FAIL_MS) % 2u == 0u) ? on : 0u;
@@ -736,6 +747,33 @@ static void layer_nav(const st_led_inputs_t *in, st_led_frame_t *out)
 	 * on its way. */
 	if (in->nav_loading) {
 		nav_track_row(out, 0u, ST_LED_NAV_LOADING, ST_LED_NAV_LOADING, 0u);
+	}
+}
+
+/*
+ * A STEM-BASED TRANSITION IN PROGRESS (st83). See st_led_mvp.h: a brief
+ * inversion of the Track LED of each stem that is on the incoming song or
+ * part way to it. Under the FX acknowledgement and the navigation
+ * confirmations, which are answers to gestures; over everything else, which
+ * it leaves alone outside its 60 ms.
+ */
+static void layer_mash(const st_led_inputs_t *in, st_led_frame_t *out)
+{
+	uint8_t i;
+
+	if (!in->mash_on || !in->playing || !in->song_selected) {
+		return;
+	}
+	for (i = 0; i < ST_LED_TRACK_COUNT; i++) {
+		const bool moving = ((in->mash_moving_mask >> i) & 1u) != 0u;
+		const bool incoming = ((in->mash_in_mask >> i) & 1u) != 0u;
+		const uint32_t period = moving ? ST_LED_MASH_FAST_MS : ST_LED_MASH_SLOW_MS;
+		uint8_t *const lv = &out->level[ST_LED_TRACK_FIRST + i];
+
+		if ((!moving && !incoming) || in->mash_ms % period >= ST_LED_MASH_BLIP_MS) {
+			continue;
+		}
+		*lv = (*lv > ST_LED_MASH_DARK_OVER) ? 0u : ST_LED_MASH_BLIP;
 	}
 }
 
@@ -916,6 +954,10 @@ void st_led_mvp_decide(const st_led_inputs_t *in, st_led_frame_t *out)
 	if (!in->fx_open && (in->solo_mask & ST_LED_TRACK_MASK_ALL) != 0u) {
 		decide_solo_tracks(in, out);
 	}
+
+	/* 4b. A STEM-BASED TRANSITION IN PROGRESS (st83): a blip on the Track
+	 *     LED of each stem that is on, or on its way to, the incoming song. */
+	layer_mash(in, out);
 
 	/* 5. THE FX ACKNOWLEDGEMENT (st73/st74): all eight LEDs or one Track
 	 *    LED, 280 ms. */

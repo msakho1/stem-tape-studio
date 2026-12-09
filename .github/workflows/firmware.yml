@@ -3130,6 +3130,70 @@ jobs:
             cat audit/loop-resize-mutations.md
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stem Tape STEM-BASED TRANSITIONS -- two songs on four lanes, one clock, every sample the right song's (st83)
+        # WHAT THIS GATE IS. st83 lets the performer move from the playing
+        # song to the next one stem at a time, and stay anywhere on the way.
+        # The four lanes then play TWO songs: the lanes of the clock's song
+        # under st_transport.h, as always, and the lanes of the other song
+        # slaved to it through a fixed tempo ratio and a bar-on-bar map
+        # (st_mash.h). tests/test_mash_gate.c runs the production st_mash.h,
+        # st_mash_gest.h, st_transport.h, st_rs_cursor.h, st_stem_stream.c and
+        # st_stem_bufmbox.c under a transcription of main.c's audio block,
+        # against synthetic tape whose every sample names its song, its stem
+        # and its frame -- so "the right song, the right stem, the right
+        # place" is checked on every rendered frame of every lane.
+        #
+        # WHAT IT IS NOT. Storage is a model (zero latency unless a case says
+        # otherwise; no loop pins), and the audio block is a transcription
+        # that the wiring check pins against main.c. Nothing here measures
+        # CPU, the card, or what a transition sounds like: those are the
+        # hardware checklist's (docs/stem-tape-transitions-st83.md).
+        working-directory: ${{ github.workspace }}/project
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/stemtape_player/src \
+            firmware/stemtape_player/src/st_stem_stream.c \
+            firmware/stemtape_player/src/st_stem_bufmbox.c \
+            firmware/stemtape_player/src/st_planar.c \
+            firmware/stemtape_player/src/st_sector_v11.c \
+            firmware/stemtape_player/src/st_crc32.c \
+            firmware/stemtape_player/src/st_checksum32.c \
+            firmware/stemtape_player/tests/test_mash_gate.c \
+            -o audit/test_mash_gate -lm
+          ./audit/test_mash_gate | tee audit/mash-gate.txt
+          grep -q 'MASH GATE PASSED' audit/mash-gate.txt
+          # Every case must still be there: a gate that stops running a case
+          # stops proving it, and passes all the same.
+          for Q in 'the tempo match: the ratio, the octaves, the envelope, and what is refused' \
+                   'the map: bar on bar, monotonic, and its own inverse to a frame' \
+                   "the ring's generation: nothing read for one song is ever a sector of another" \
+                   'with no transition armed the st83 machine IS the st82 machine' \
+                   'forward: one stem at a time onto the incoming song' \
+                   'backward: a stem that goes back, goes back to where its song has got to' \
+                   'cancel: all the way home' \
+                   'a sustained mashup: two stems of each song for minutes' \
+                   'a loop in a mashup: every lane inside its own window' \
+                   'a reversed stem in a mashup' \
+                   'a hand on the tape in a mashup' \
+                   'the envelope: the performer'"'"'s rate is held' \
+                   'storage that is late: a switched stem waits in silence' \
+                   'the ends of the songs' \
+                   'one transition after another' \
+                   'what a mashup asks of storage'; do
+            grep -qF "$Q" audit/mash-gate.txt || {
+              echo "::error::the mash gate no longer runs: $Q"; exit 1; }
+          done
+          python3 .github/scripts/stemtape_player_mash_mutations.py \
+            audit/mash-mutations.md | tee audit/mash-mut.txt
+          grep -q 'All 32 mutations compile and turn the gate red' audit/mash-mutations.md
+          {
+            echo '### Stem Tape stem-based transitions (st83)'
+            echo '```text'
+            grep -E '^case|PASSED|FAILED|groups read' audit/mash-gate.txt
+            echo '```'
+            cat audit/mash-mutations.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stem Tape MASTER SCRATCH -- one tape, moved by one hand, on the production transport (st72)
         # st55 shipped a master scratch that reversed four heads and gave
         # each the same rate. It lost power-off, soloed a stem nobody

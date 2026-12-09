@@ -17,6 +17,7 @@
 
 #include "st_fx.h"
 #include "st_fx_ctl.h"
+#include "st_mash_gest.h"
 #include "st_pwr_hold.h"
 #include "st_songnav.h"
 
@@ -55,6 +56,11 @@ static struct {
 	bool        off;
 	int64_t     off_ms;
 	bool        nav_disabled;   /* control run: the gesture exists but does nothing */
+	/* st83: FUNCTION + VOL+ is a tap or a hold (st_mash.h) */
+	st_mash_gest_t mg;
+	bool        mash_armed;     /* a transition is armed (main.c: s_mash_armed == 1u) */
+	unsigned    n_arms, n_cancels;
+	int64_t     arm_ms;
 } R;
 
 static void rig(uint32_t count, uint32_t pos)
@@ -63,9 +69,27 @@ static void rig(uint32_t count, uint32_t pos)
 	st_nav_reset(&R.nav);
 	st_pwr_init_on(&R.pw);
 	st_fx_ctl_reset(&R.fx);
+	st_mash_gest_reset(&R.mg);
 	R.count = count;
 	R.pos = pos;
 	R.now = 100000;
+}
+
+/* main.c: song_nav_press(). */
+static void nav_act(int dir)
+{
+	uint32_t np;
+	const st_nav_action_t a =
+		st_nav_press(&R.nav, dir, (uint32_t)R.now, R.pos, R.count, &np);
+
+	R.pos = np;
+	R.last = a;
+	R.last_ms = R.now;
+	R.n_actions++;
+	R.n_next += (a == ST_NAV_NEXT);
+	R.n_prev += (a == ST_NAV_PREV);
+	R.n_restart += (a == ST_NAV_RESTART);
+	R.n_empty += (a == ST_NAV_EMPTY);
 }
 
 /* One control pass. vol: +1 VOL+, -1 VOL-, VOL_BOTH_DOWN both, 0 none. */
@@ -112,23 +136,32 @@ static void pass(bool fn, int vol, bool loop_active)
 	if (st_fnvol_owner(loop_active, R.fxo.fx_open) != ST_FNVOL_NAV) {
 		st_nav_cancel(&R.nav);
 	}
-	/* ... and the FUNCTION branch's navigation block. */
+	/* ... and the FUNCTION branch's navigation block. st83: VOL+ is a tap
+	 * or a hold -- st_mash_gest_fnvol(), in the same call main.c makes. */
 	if (fn && !R.nav_disabled) {
-		const int dir = R.fxo.vol_plus_fire ? 1 : R.fxo.vol_minus_fire ? -1 : 0;
+		st_mash_gest_out_t mg;
 
-		if (dir != 0 && st_fnvol_owner(loop_active, R.fxo.fx_open) == ST_FNVOL_NAV) {
-			uint32_t np;
-			const st_nav_action_t a =
-				st_nav_press(&R.nav, dir, (uint32_t)R.now, R.pos, R.count, &np);
+		st_mash_gest_fnvol(&R.mg,
+			st_fnvol_owner(loop_active, R.fxo.fx_open) == ST_FNVOL_NAV,
+			vol == 1, vol == -1,
+			R.fxo.vol_minus_fire,
+			R.mash_armed, (uint32_t)R.now, &mg);
+		if (mg.arm) {
+			R.n_arms++;
+			R.arm_ms = R.now;
+		}
+		if (mg.cancel) {
+			R.n_cancels++;
+		}
+		if (mg.nav_dir != 0) {
+			nav_act(mg.nav_dir);
+		}
+	} else if (!fn && !R.nav_disabled) {
+		/* main.c: the pass with FUNCTION up */
+		const int fn_nav = st_mash_gest_fn_up(&R.mg);
 
-			R.pos = np;
-			R.last = a;
-			R.last_ms = R.now;
-			R.n_actions++;
-			R.n_next += (a == ST_NAV_NEXT);
-			R.n_prev += (a == ST_NAV_PREV);
-			R.n_restart += (a == ST_NAV_RESTART);
-			R.n_empty += (a == ST_NAV_EMPTY);
+		if (fn_nav != 0) {
+			nav_act(fn_nav);
 		}
 	}
 	R.now += PASS_MS;
@@ -289,30 +322,102 @@ static void test_one_action_per_press(void)
 {
 	int64_t t0;
 
+	/* st83: VOL+ HELD IS NOT "NEXT SONG" ANY MORE -- it arms the next song
+	 * for a stem-by-stem transition, once, ST_MASH_HOLD_MS into the hold,
+	 * and its release does nothing. */
 	rig_on(5u, 0u);
 	t0 = R.now;
 	run(400u, true, +1);             /* held for 10 seconds */
-	CHECK(R.n_actions == 1u && R.pos == 1u, "VOL+ held 10 s: one song, not %u", R.n_actions);
+	CHECK(R.n_actions == 0u && R.pos == 0u, "VOL+ held 10 s: no song change (%u)", R.n_actions);
+	CHECK(R.n_arms == 1u, "it armed a transition, once (%u)", R.n_arms);
+	CHECK(R.arm_ms - t0 >= (int64_t)ST_MASH_HOLD_MS &&
+	      R.arm_ms - t0 < (int64_t)ST_MASH_HOLD_MS + 2 * PASS_MS,
+	      "%d ms into the hold", (int)(R.arm_ms - t0));
+	run(4u, true, 0);
+	CHECK(R.n_actions == 0u && R.n_arms == 1u, "and the release of a hold is not a tap");
+	/* VOL- with nothing armed is exactly what it was: the overlay's fire
+	 * edge, 120 ms into a hold, once. */
+	t0 = R.now;
+	run(400u, true, -1);
+	CHECK(R.n_actions == 1u && R.last == ST_NAV_RESTART, "VOL- held 10 s: one restart");
 	CHECK(R.last_ms - t0 > 100 && R.last_ms - t0 <= 150,
 	      "and it went %d ms into the hold (the 120 ms chord window, then at once)",
 	      (int)(R.last_ms - t0));
 	run(2u, true, 0);
 	run(400u, true, -1);
-	CHECK(R.n_actions == 2u && R.last == ST_NAV_RESTART, "VOL- held 10 s: one restart");
-	run(2u, true, 0);
-	run(400u, true, -1);
-	CHECK(R.n_actions == 3u, "released and held again: one more, %u in all", R.n_actions);
+	CHECK(R.n_actions == 2u, "released and held again: one more, %u in all", R.n_actions);
+	CHECK(R.n_cancels == 0u, "and with nothing armed a held VOL- cancels nothing");
 
-	/* a tap shorter than the chord window acts when it is released */
+	/* a tap acts when it is released */
 	rig_on(5u, 0u);
 	run(2u, true, +1);               /* 50 ms */
 	CHECK(R.n_actions == 0u, "a 50 ms tap has not acted while it is still down");
 	run(1u, true, 0);
 	CHECK(R.n_actions == 1u && R.last == ST_NAV_NEXT, "it acts on release -- once");
 	run(40u, true, 0);
-	CHECK(R.n_actions == 1u, "and never again");
-	CHECK(R.n_fires == R.n_actions, "every fire edge was one action: %u fires, %u actions",
-	      R.n_fires, R.n_actions);
+	CHECK(R.n_actions == 1u && R.n_arms == 0u, "and never again");
+
+	/* ...and so does a press of any length short of the hold */
+	rig_on(5u, 0u);
+	run(ST_MASH_HOLD_MS / PASS_MS - 2u, true, +1);   /* 450 ms */
+	CHECK(R.n_actions == 0u && R.n_arms == 0u, "450 ms down: nothing yet");
+	run(2u, true, 0);
+	CHECK(R.n_actions == 1u && R.last == ST_NAV_NEXT && R.n_arms == 0u,
+	      "let go inside the hold: next song, and nothing armed");
+}
+
+/* st83: the gestures a transition adds to this pair of buttons. */
+static void test_hold_arms_and_hold_cancels(void)
+{
+	/* one reading out of band in the middle of a hold is not a release */
+	rig_on(5u, 2u);
+	run(10u, true, +1);              /* 250 ms */
+	run(1u, true, 0);                /* the ladder reads wrong for one pass */
+	run(20u, true, +1);
+	CHECK(R.n_actions == 0u, "a hold with one bad reading in it changed no song (%u)", R.n_actions);
+	CHECK(R.n_arms == 1u, "and still armed, once (%u)", R.n_arms);
+	run(4u, true, 0);
+
+	/* armed: VOL- held cancels, VOL- tapped is still previous / restart */
+	R.mash_armed = true;
+	press(-1);
+	CHECK(R.n_actions == 1u && R.last == ST_NAV_RESTART && R.n_cancels == 0u,
+	      "armed, VOL- tapped: restart, as ever");
+	run(40u, true, -1);              /* 1 s */
+	CHECK(R.n_cancels == 1u, "armed, VOL- held: cancel, once (%u)", R.n_cancels);
+	CHECK(R.n_actions == 1u, "and the hold changed no song");
+	run(4u, true, 0);
+	CHECK(R.n_actions == 1u && R.n_cancels == 1u, "nor did its release");
+
+	/* a loop or the FX overlay owns the pair: neither gesture exists */
+	rig_on(5u, 2u);
+	R.mash_armed = true;
+	{
+		unsigned i;
+
+		for (i = 0u; i < 40u; i++) {
+			pass(true, +1, true);    /* a loop is running */
+		}
+		for (i = 0u; i < 4u; i++) {
+			pass(true, 0, true);
+		}
+		for (i = 0u; i < 40u; i++) {
+			pass(true, -1, true);
+		}
+	}
+	CHECK(R.n_arms == 0u && R.n_cancels == 0u && R.n_actions == 0u,
+	      "with a loop running FUNCTION + Volume is the loop's: no arm, no cancel, no song change");
+
+	/* FUNCTION let go a moment before VOL+: still a tap */
+	rig_on(5u, 2u);
+	run(3u, true, +1);
+	run(1u, false, +1);
+	CHECK(R.n_actions == 1u && R.last == ST_NAV_NEXT,
+	      "FUNCTION up just before VOL+: next song all the same (%u)", R.n_actions);
+	run(20u, false, 0);
+	run(1u, true, +1);
+	CHECK(R.n_arms == 0u, "and the next FUNCTION + VOL+ starts from nothing: it does not arm at once");
+	run(2u, true, 0);
 }
 
 static void test_the_chord_is_not_two_presses(void)
@@ -680,6 +785,7 @@ int main(void)
 	RUN(test_function_may_be_released_inside_the_window);
 	RUN(test_next_closes_the_window);
 	RUN(test_one_action_per_press);
+	RUN(test_hold_arms_and_hold_cancels);
 	RUN(test_the_chord_is_not_two_presses);
 	RUN(test_rapid_navigation_lands_on_the_right_song);
 	RUN(test_empty_and_single_song);

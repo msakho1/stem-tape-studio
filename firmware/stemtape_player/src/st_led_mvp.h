@@ -150,6 +150,28 @@
 #define ST_LED_NAV_RESTART     3u
 #define ST_LED_NAV_EMPTY       4u
 #define ST_LED_NAV_FAILED      5u
+/* st83, a stem-based transition (st_mash.h). The same row, the same layer:
+ *   ARM      T1 + T4, then T2 + T3 -- two songs closing on each other.
+ *   CANCEL   T2 + T3, then T1 + T4 -- and parting again.
+ * A transition that completes shows NEXT, because that is what happened; one
+ * that is refused shows FAILED. */
+#define ST_LED_NAV_MASH_ARM    6u
+#define ST_LED_NAV_MASH_CANCEL 7u
+#define ST_LED_NAV_MASH_MS     240u   /* both halves */
+
+/* ---- a transition in progress (st83) ------------------------------------
+ * While a transition is armed, a stem that is playing the INCOMING song
+ * says so on its own Track LED with a brief blip once a second, and a stem
+ * that is part way across -- its filter moving, or silent at the middle --
+ * with the same blip four times as often. The blip INVERTS the LED for 60 ms
+ * (a lit LED goes dark, a dark one lights), so it reads on a stem that is
+ * sounding and on one that is not, and for the other 94% of the time the LED
+ * is whatever every other layer made it. */
+#define ST_LED_MASH_SLOW_MS    960u
+#define ST_LED_MASH_FAST_MS    240u
+#define ST_LED_MASH_BLIP_MS    60u
+#define ST_LED_MASH_BLIP       170u   /* what a dark LED blips to */
+#define ST_LED_MASH_DARK_OVER  96u    /* an LED above this blips dark instead */
 
 /* ---- the scratch layer (st72) -------------------------------------------- */
 /* The tape moving under the hand: the side LED(s) on the side it is going. */
@@ -415,6 +437,16 @@ typedef struct {
 	uint8_t  nav_kind;
 	uint32_t nav_ms;
 	bool     nav_loading;
+
+	/* ---- A STEM-BASED TRANSITION (st83) --------------------------------
+	 * `mash_on` while one is armed. `mash_in_mask` bit k: stem k is playing
+	 * the incoming song. `mash_moving_mask` bit k: stem k is not fully open
+	 * (crossing, or waiting at the middle). `mash_ms` is any free-running
+	 * millisecond clock; only its phase is used. Track row only. */
+	bool     mash_on;
+	uint8_t  mash_in_mask;
+	uint8_t  mash_moving_mask;
+	uint32_t mash_ms;
 
 	st_led_batt_state_t batt_state;
 	uint8_t             batt_level;     /* 1..4; 0 == never seeded */

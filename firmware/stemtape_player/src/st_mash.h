@@ -73,9 +73,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "st_mash_gest.h"
 #include "st_transport.h"
 
 #define ST_MASH_STEMS ST_XPORT_STEMS
+_Static_assert(ST_MASH_STEMS == ST_MASH_GEST_STEMS, "one unit of the transition per stem");
 
 #if defined(__GNUC__)
 #define ST_MASH_INLINE static inline __attribute__((always_inline))
@@ -328,8 +330,7 @@ ST_MASH_INLINE void st_mash_unspell(int64_t x_q16, int dir, int64_t *pos, uint32
 /* THE TRANSITION FILTER                                               */
 /* ------------------------------------------------------------------ */
 
-#define ST_MASH_POS_ONE   256u                           /* one stem */
-#define ST_MASH_POS_MAX   (ST_MASH_STEMS * ST_MASH_POS_ONE)
+/* ST_MASH_POS_ONE (one stem) and ST_MASH_POS_MAX are st_mash_gest.h's. */
 #define ST_MASH_OPEN_FULL 256u
 /* The filter does the first of the closing; the gain does the last. */
 #define ST_MASH_GAIN_KNEE 96u
@@ -714,6 +715,7 @@ static inline void st_mash_lane_converge(st_mash_t *m, st_stream_t s[], uint32_t
 					  uint32_t frac[], bool prev_valid[], int xdir)
 {
 	const int64_t xm = st_mash_spell(s[tr].song_frame, frac[tr], xdir);
+	uint32_t lead = ST_MASH_STEMS;
 	uint32_t k;
 
 	if (!m->active) {
@@ -726,6 +728,36 @@ static inline void st_mash_lane_converge(st_mash_t *m, st_stream_t s[], uint32_t
 		if (!s[k].foreign || s[k].reverse) {
 			continue;
 		}
+		if (lead != ST_MASH_STEMS) {
+			/*
+			 * THE SLAVED LANES STAND TOGETHER, as the clock's own lanes
+			 * do. They are all the other song (two decks: a foreign
+			 * lane is never on the clock's), so the first of them is
+			 * placed against the map and the rest take ITS place and
+			 * ITS steering, to the bit -- which is also what lets the
+			 * renderer walk them as one cursor (st_rs_cursor_part()).
+			 */
+			if (m->lane_off[lead] != 0u) {
+				if (m->lane_off[k] == 0u) {
+					m->lane_off[k] = 1u;
+					m->d.parks++;
+					st_stream_drop_sector(&s[k]);
+				}
+				m->lane_err[k] = 0;
+				continue;
+			}
+			if (m->lane_off[k] != 0u || m->lane_dir[k] != m->lane_dir[lead] ||
+			    s[k].song_frame != s[lead].song_frame || frac[k] != frac[lead]) {
+				st_mash_place(&s[k], s[lead].song_frame);
+				frac[k]        = frac[lead];
+				prev_valid[k]  = false;
+				m->lane_off[k] = 0u;
+				m->lane_dir[k] = m->lane_dir[lead];
+			}
+			m->lane_err[k] = m->lane_err[lead];
+			continue;
+		}
+		lead = k;
 		want = st_mash_map_q16(&m->map, m->lane_deck[k], xm);
 		st_mash_unspell(want, xdir, &p, &f);
 		if (p < 0 || p >= (int64_t)s[k].frames) {
@@ -845,10 +877,15 @@ static inline uint32_t st_mash_lane_bounds(st_mash_t *m, const st_stream_t s[],
 			}
 		} else {
 			if (m->lane_off[k] != 0u) {
+				/* Parked: it WALKS the silence it is given, at its own
+				 * rate, so the frame it was carrying is gone after one
+				 * step. Held at rate 0 it would go on blending that
+				 * frame into the silence for as long as it stood there.
+				 * Nothing it consumes moves it (st_mash_lane_commit()). */
 				fis[k]   = 0u;
 				dirs[k]  = 1;
 				run_k[k] = ST11_FRAMES_PER_SECTOR;
-				rate[k]  = 0u;
+				rate[k]  = r;
 				continue;
 			}
 			if (xdir < 0) {
@@ -1260,207 +1297,6 @@ static inline bool st_mash_mul_reset(st_mash_t *m)
 	}
 	m->mul_q16[m->home] = ST_RS_ONE;
 	return true;
-}
-
-/* ------------------------------------------------------------------ */
-/* THE GESTURES (control thread)                                       */
-/* ------------------------------------------------------------------ */
-
-/* FUNCTION + VOL+ held this long arms the next song; let go sooner and it is
- * the ordinary "next song". FUNCTION + VOL- held this long, with a transition
- * armed, cancels it. */
-#define ST_MASH_HOLD_MS 500u
-/* The bare rocker held this long, with a transition armed, moves it. It is
- * inside the pitch click's own double-click window (st_pitch.h), so the click
- * the press began has not been committed yet and is withdrawn. */
-#define ST_MASH_ROCKER_HOLD_MS 300u
-/* One stem takes this long to cross with the rocker held. */
-#define ST_MASH_STEM_MS 2000u
-
-typedef struct {
-	uint8_t  plus_down;       /* FUNCTION + VOL+ is being timed */
-	uint8_t  plus_fired;      /* ...and has already armed */
-	uint8_t  minus_down;
-	uint8_t  minus_fired;
-	uint32_t plus_t0;
-	uint32_t minus_t0;
-	int8_t   rk_dir;          /* the rocker direction being timed */
-	uint8_t  rk_moving;       /* ...and it is past the hold: moving */
-	uint32_t rk_t0;
-	uint32_t rk_last;         /* when the position was last advanced */
-	uint32_t pos_q16;         /* the position, with the integrator's fraction */
-	uint8_t  cancelling;      /* walking back to zero on its own */
-} st_mash_gest_t;
-
-typedef struct {
-	int8_t nav_dir;           /* an ordinary song change: +1 next, -1 previous */
-	bool   arm;
-	bool   cancel;
-} st_mash_gest_out_t;
-
-static inline void st_mash_gest_reset(st_mash_gest_t *g)
-{
-	g->plus_down = g->plus_fired = 0u;
-	g->minus_down = g->minus_fired = 0u;
-	g->plus_t0 = g->minus_t0 = 0u;
-	g->rk_dir = 0;
-	g->rk_moving = 0u;
-	g->rk_t0 = g->rk_last = 0u;
-	g->pos_q16 = 0u;
-	g->cancelling = 0u;
-}
-
-/*
- * FUNCTION + VOLUME, while that pair belongs to song navigation
- * (st_fnvol_owner() == ST_FNVOL_NAV; `owner_nav`). Call every control pass
- * with FUNCTION held.
- *
- *   VOL+   let go inside ST_MASH_HOLD_MS    next song, on the release
- *          still down at ST_MASH_HOLD_MS    ARM, once; the release does nothing
- *   VOL-   no transition armed              `minus_fire` passes straight
- *                                           through: exactly what it was
- *          armed, let go inside the hold    previous / restart, on the release
- *          armed, still down at the hold    CANCEL, once
- *
- * If the pair stops belonging to navigation while a button is down, the
- * press is forgotten: it is somebody else's press now.
- */
-static inline void st_mash_gest_fnvol(st_mash_gest_t *g, bool owner_nav, bool plus, bool minus,
-				       bool minus_fire, bool armed, uint32_t now_ms,
-				       st_mash_gest_out_t *out)
-{
-	out->nav_dir = 0;
-	out->arm     = false;
-	out->cancel  = false;
-
-	if (!owner_nav) {
-		g->plus_down = g->plus_fired = 0u;
-		g->minus_down = g->minus_fired = 0u;
-		return;
-	}
-	if (plus) {
-		if (g->plus_down == 0u) {
-			g->plus_down  = 1u;
-			g->plus_fired = 0u;
-			g->plus_t0    = now_ms;
-		} else if (g->plus_fired == 0u &&
-			   (uint32_t)(now_ms - g->plus_t0) >= ST_MASH_HOLD_MS) {
-			g->plus_fired = 1u;
-			out->arm = true;
-		}
-	} else if (g->plus_down != 0u) {
-		if (g->plus_fired == 0u) {
-			out->nav_dir = 1;
-		}
-		g->plus_down = 0u;
-	}
-	if (!armed) {
-		g->minus_down = g->minus_fired = 0u;
-		if (minus_fire && out->nav_dir == 0) {
-			out->nav_dir = -1;
-		}
-		return;
-	}
-	if (minus) {
-		if (g->minus_down == 0u) {
-			g->minus_down  = 1u;
-			g->minus_fired = 0u;
-			g->minus_t0    = now_ms;
-		} else if (g->minus_fired == 0u &&
-			   (uint32_t)(now_ms - g->minus_t0) >= ST_MASH_HOLD_MS) {
-			g->minus_fired = 1u;
-			out->cancel = true;
-		}
-	} else if (g->minus_down != 0u) {
-		if (g->minus_fired == 0u && out->nav_dir == 0) {
-			out->nav_dir = -1;
-		}
-		g->minus_down = 0u;
-	}
-}
-
-/* FUNCTION was let go: a press in progress is not a tap and not a hold. */
-static inline void st_mash_gest_fn_up(st_mash_gest_t *g)
-{
-	g->plus_down = g->plus_fired = 0u;
-	g->minus_down = g->minus_fired = 0u;
-}
-
-/*
- * THE BARE ROCKER, with a transition armed. `dir` is +1 up, -1 down, 0 at
- * rest, debounced, FUNCTION not held. Returns true on the pass the press
- * turns into a HOLD -- the caller withdraws the pitch click that press began
- * (it is still pending: ST_MASH_ROCKER_HOLD_MS is inside the click's own
- * window) -- and from then on advances the position while the rocker stays
- * down. A press let go sooner is the pitch click it always was, and this does
- * nothing at all.
- *
- * With no transition armed this is never called; the rocker is the pitch.
- */
-static inline bool st_mash_gest_rocker(st_mash_gest_t *g, int dir, uint32_t now_ms)
-{
-	bool became_hold = false;
-
-	if (dir == 0 || (g->rk_dir != 0 && dir != (int)g->rk_dir)) {
-		g->rk_dir    = 0;
-		g->rk_moving = 0u;
-		if (dir == 0) {
-			return false;
-		}
-	}
-	if (g->rk_dir == 0) {
-		g->rk_dir = (int8_t)dir;
-		g->rk_t0  = now_ms;
-		return false;
-	}
-	if (g->rk_moving == 0u && (uint32_t)(now_ms - g->rk_t0) >= ST_MASH_ROCKER_HOLD_MS) {
-		g->rk_moving  = 1u;
-		g->rk_last    = now_ms;
-		g->cancelling = 0u;     /* the performer has taken it back */
-		became_hold   = true;
-	}
-	return became_hold;
-}
-
-/*
- * WHERE THE TRANSITION IS, advanced by the time that has passed: towards the
- * incoming song while the rocker is held up, back while it is held down, and
- * back on its own while a cancel is walking it home. Returns the position in
- * Q8 for the audio thread.
- */
-static inline uint32_t st_mash_gest_pos(st_mash_gest_t *g, uint32_t now_ms)
-{
-	const uint32_t max_q16 = ST_MASH_POS_MAX << 8;
-	int dir = 0;
-	uint32_t dt, step;
-
-	if (g->cancelling != 0u) {
-		dir = -1;
-	} else if (g->rk_moving != 0u) {
-		dir = (int)g->rk_dir;
-	}
-	dt = (uint32_t)(now_ms - g->rk_last);
-	g->rk_last = now_ms;
-	if (dir == 0) {
-		return g->pos_q16 >> 8;
-	}
-	if (dt > 100u) {
-		dt = 100u;              /* a stalled pass is not a leap */
-	}
-	step = (dt * (ST_MASH_POS_ONE << 8)) / ST_MASH_STEM_MS;
-	if (dir > 0) {
-		g->pos_q16 = (max_q16 - g->pos_q16 < step) ? max_q16 : (g->pos_q16 + step);
-	} else {
-		g->pos_q16 = (g->pos_q16 < step) ? 0u : (g->pos_q16 - step);
-	}
-	return g->pos_q16 >> 8;
-}
-
-static inline void st_mash_gest_cancel(st_mash_gest_t *g, uint32_t now_ms)
-{
-	g->cancelling = 1u;
-	g->rk_moving  = 0u;
-	g->rk_last    = now_ms;
 }
 
 #endif /* STEMTAPE_PLAYER_ST_MASH_H_ */

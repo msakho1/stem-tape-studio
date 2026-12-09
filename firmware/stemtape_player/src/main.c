@@ -358,6 +358,7 @@ static volatile uint32_t g_diag_window_ms = 500u;
 #include "st_resample.h"
 #include "st_rs_cursor.h"
 #include "st_transport.h"
+#include "st_mash.h"
 #include "st_scratch.h"
 #include "st_stem_scr.h"
 #include "st_vol_route.h"
@@ -1802,6 +1803,37 @@ static atomic_t g_stem_loop_pin_want[ST_LOOP_PIN_REGIONS] = {
  * release or resize from costing a stall. */
 static atomic_t g_stem_loop_pin_busy[ST_LOOP_PIN_REGIONS];
 
+/*
+ * st83: WHOSE ROWS THESE ARE. The pin pool is one row set per stem, and until
+ * st83 a region was either valid for all four stems or for none. A stem-based
+ * transition lends a stem's rows to ANOTHER SONG, so "sectors base.. are
+ * pinned" has to be true or false per stem:
+ *
+ *   g_stem_loop_pin_ok[r]        bit k: stem k's rows of region r hold what
+ *                                g_stem_loop_pin_base/_count[r] say. All four
+ *                                bits set, always, when no transition has
+ *                                touched the pool -- and then the lookup
+ *                                below answers exactly as it did.
+ *   g_stem_loop_pin_want_fr[r]   the same two wants the control publishes as
+ *                                sectors, as FRAMES, so they can be carried
+ *                                into another song before they are rounded.
+ *   g_stem_mash_pin_*[r][k]      stem k's own region r while it plays the
+ *                                other song: where it starts, how deep, and
+ *                                the ring generation it was read under. A
+ *                                generation that is not the stem's current
+ *                                one makes the entry invalid without anyone
+ *                                having to clear it.
+ *
+ * Same writer as the tables above (the streamer), same invalidate-first rule.
+ */
+static atomic_t g_stem_loop_pin_ok[ST_LOOP_PIN_REGIONS] = {
+	ATOMIC_INIT(0xF), ATOMIC_INIT(0xF)
+};
+static atomic_t g_stem_loop_pin_want_fr[ST_LOOP_PIN_REGIONS];
+static atomic_t g_stem_mash_pin_base[ST_LOOP_PIN_REGIONS][ST_PL_STEMS];
+static atomic_t g_stem_mash_pin_count[ST_LOOP_PIN_REGIONS][ST_PL_STEMS];
+static atomic_t g_stem_mash_pin_gen[ST_LOOP_PIN_REGIONS][ST_PL_STEMS];
+
 /* True, and *idx set to the FLAT buffer index, when `sector` is pinned in
  * either region. Consumer-side and wait-free: at most four acquire loads and
  * no branching into the ring. */
@@ -1857,8 +1889,15 @@ static void stem_loop_pins_drop(void)
 	uint32_t r;
 
 	for (r = 0u; r < ST_LOOP_PIN_REGIONS; r++) {
+		uint32_t k;
+
 		atomic_set(&g_stem_loop_pin_count[r], 0);   /* invalidate first */
 		atomic_set(&g_stem_loop_pin_base[r], -1);
+		/* st83: and no stem's rows are anybody's. */
+		for (k = 0u; k < ST_PL_STEMS; k++) {
+			atomic_set(&g_stem_mash_pin_count[r][k], 0);
+		}
+		atomic_set(&g_stem_loop_pin_ok[r], 0xF);
 	}
 }
 
@@ -2052,7 +2091,7 @@ static st_ctl_out_t g_stem_ctl_out;
 static st_stream_t g_stem_stream[ST_PL_STEMS];
 
 /* THE GEOMETRY, which every head shares. Never use this to read a position. */
-#define ST_STEM_GEOM (g_stem_stream[0])
+#define ST_STEM_GEOM (g_stem_stream[s_stem_transport])
 
 /*
  * THE TRANSPORT CLOCK IS A HEAD, BUT NOT NECESSARILY STEM 0.
@@ -2067,6 +2106,65 @@ static st_stream_t g_stem_stream[ST_PL_STEMS];
  * Audio-thread-owned, like the streams themselves.
  */
 static uint8_t s_stem_transport;
+
+/*
+ * ======================================================================
+ * st83: STEM-BASED SONG TRANSITIONS (st_mash.h)
+ * ======================================================================
+ * ST_STEM_GEOM above used to be stem 0's head. It is now THE TRANSPORT's --
+ * the master lane's -- because during a transition the four heads do not all
+ * play one song, and "the song's geometry" has to mean the song the clock
+ * belongs to. With no transition every head carries the same geometry and
+ * the two spellings are the same four numbers.
+ *
+ * WHO OWNS WHAT
+ *   s_mash, s_mash_xf, s_mash_rate[], s_mash_multi, s_mash_ctl
+ *       the audio thread, and nobody else reads them.
+ *   g_stem_mash_stage_*  + g_stem_mash_arm_seq
+ *       the control thread stages the incoming song, the match and the map,
+ *       THEN moves the sequence; the audio thread reads the stage only after
+ *       it has seen the sequence move, so it never sees half of one.
+ *   g_stem_mash_pos_req, g_stem_mash_finish_req, g_stem_mash_ctl_deck,
+ *   g_stem_mash_mul_reset_req
+ *       control -> audio, one word each.
+ *   g_stem_mash_pub, g_stem_mash_pos_pub[]
+ *       audio -> control and streamer, one word each.
+ */
+static st_mash_t          s_mash;
+static st_mash_xf_prep_t  s_mash_xf;
+static uint32_t           s_mash_rate[ST_PL_STEMS];
+static bool               s_mash_multi;
+static uint8_t            s_mash_ctl;
+static uint32_t           s_mash_arm_seen;
+
+static st_mash_song_t     g_stem_mash_stage_song;
+static st_mash_map_t      g_stem_mash_stage_map;
+static uint32_t           g_stem_mash_stage_mul;
+static atomic_t           g_stem_mash_arm_seq;
+static atomic_t           g_stem_mash_pos_req;          /* 0..ST_MASH_POS_MAX */
+static atomic_t           g_stem_mash_finish_req;       /* ST_MASH_FIN_* */
+static atomic_t           g_stem_mash_ctl_deck;         /* the deck the control's frames are in */
+static atomic_t           g_stem_mash_mul_reset_req;
+static atomic_t           g_stem_mash_pub;              /* ST_MASH_PUB_* */
+static atomic_t           g_stem_mash_pos_pub[2];       /* the clock, in each song's frames */
+static atomic_t           g_stem_mash_mul_pub = ATOMIC_INIT(ST_RS_ONE);  /* the song's own speed */
+static uint32_t           s_mash_multi_runs;            /* diagnostic */
+static uint8_t            s_mash_refusal;               /* control: the last st_mash_refusal_t */
+static uint32_t           s_mash_refusals;
+
+#define ST_MASH_FIN_COMPLETE 1          /* every stem is on the incoming song: it is the song */
+#define ST_MASH_FIN_CANCEL   2          /* every stem is back on the outgoing song */
+
+#define ST_MASH_PUB_ACTIVE      0x0001u
+#define ST_MASH_PUB_CLOCK       0x0002u /* the deck the clock is on */
+#define ST_MASH_PUB_HOME        0x0004u /* the deck of the outgoing song */
+#define ST_MASH_PUB_ON_HOME     0x0008u /* settled: every lane on the outgoing song, open */
+#define ST_MASH_PUB_ON_IN       0x0010u /* settled: every lane on the incoming song, open */
+#define ST_MASH_PUB_LANE_SHIFT  8       /* bits 8..11: lane k is on deck 1 */
+#define ST_MASH_PUB_OPEN_SHIFT  12      /* bits 12..15: lane k is fully open */
+
+_Static_assert(BLK_FRAMES == (1 << ST_MASH_BLOCK_SHIFT),
+	       "st_mash_xf_frame()'s gain ramp is exact only for this block length");
 
 /*
  * ======================================================================
@@ -2170,6 +2268,27 @@ static bool stem_streams_init(uint32_t song_start_block, uint32_t song_block_cou
 		g_stem_stream[k].reverse = false;
 	}
 	s_stem_transport = 0u;
+	{
+		/* st83: a song that has just been loaded is simply the song --
+		 * no transition, every head on it, at its own tempo. */
+		const st_mash_song_t home = {
+			.song_start_block = song_start_block,
+			.song_block_count = song_block_count,
+			.frames           = frames,
+			.sector_count     = sector_count,
+		};
+
+		st_mash_set_home(&s_mash, &home);
+		s_mash_xf.mask = 0u;
+		s_mash_multi   = false;
+		s_mash_ctl     = 0u;
+		atomic_set(&g_stem_mash_ctl_deck, 0);
+		atomic_set(&g_stem_mash_pos_req, 0);
+		atomic_set(&g_stem_mash_finish_req, 0);
+		atomic_set(&g_stem_mash_pub, 0);
+		atomic_set(&g_stem_mash_mul_pub, (atomic_val_t)ST_RS_ONE);
+		s_mash_arm_seen = (uint32_t)atomic_get(&g_stem_mash_arm_seq);
+	}
 	atomic_set(&g_stem_reverse_req, 0);
 	atomic_set(&g_stem_reverse_pub, 0);
 	/* A NEW SONG HAS NOT ENDED. A latch left over from the previous song
@@ -2316,6 +2435,18 @@ static uint8_t g_stem_reload_keep;
  * RAM: sizeof(st_lib_t) is bounded by ST_LIB_MAX_SONGS, not by how many
  * songs are stored, and no audio is ever held here. */
 static st_lib_t            g_lib;
+
+/* st83: see mash_lib_service(). The streamer writes g_stem_mash_next and then
+ * raises g_stem_mash_next_ok; it lowers it BEFORE it writes again, and the
+ * control thread copies the record only between two reads of the flag that
+ * are both set (mash_arm()). */
+static st_mash_song_t      g_stem_mash_next;
+static atomic_t            g_stem_mash_next_ok;
+static uint32_t            g_stem_mash_next_for = UINT32_MAX;  /* the selection it was read for */
+static atomic_t            g_stem_mash_sel_req;                /* control -> streamer: pos + 1 */
+static volatile uint8_t    g_stem_mash_persist_pending;
+static uint32_t            g_stem_mash_persists;
+static uint32_t            g_stem_mash_bpm_q8;                 /* the playing song's tempo */
 static st_lib_upload_t     g_lib_up;
 static st_lib_verify_t     g_lib_verify;
 static st_lib_xfer_stats_t g_lib_stats;
@@ -2917,6 +3048,9 @@ static void stem_snap_home(void)
 	atomic_set(&g_stem_slow_req, 0);
 	g_play_speed_q16 = 65536u;
 	g_play_bpm       = 80;
+	/* st83: ...and the song's own tempo, if a transition left it matched to
+	 * another's. The audio thread refuses while a transition is in progress. */
+	atomic_set(&g_stem_mash_mul_reset_req, 1);
 	printk("STEMTAPE snap home: 0.0 st, slow OFF (FUNCTION+PLAY x2)\n");
 }
 
@@ -3563,6 +3697,245 @@ static void stem_streams_rewind_to_start(void)
 /* noclone for the same reason as stem_audio_block()'s own attribute: the
  * symbol gate requires this name exactly, and an anchored nm grep does not
  * match a .constprop/.isra clone suffix. */
+/*
+ * ======================================================================
+ * st83: THE AUDIO THREAD'S SIDE OF A TRANSITION
+ * ======================================================================
+ */
+
+/* The control's loop window, carried into the CLOCK song's frames. Nothing at
+ * all unless a transition has put the clock on the song the control is not
+ * counting in. */
+static inline void mash_window_to_clock(bool *on, uint32_t *lo, uint32_t *hi)
+{
+	if (s_mash.active && s_mash.clock != s_mash_ctl && *on) {
+		uint32_t l = 0u, h = 0u;
+
+		*on = st_mash_window(&s_mash, s_mash.clock, s_mash_ctl, true, *lo, *hi, &l, &h);
+		*lo = l;
+		*hi = h;
+	}
+}
+
+/* The top of lane k's own loop window, for the request that reads round a
+ * backward wrap: the clock's for a lane of the clock's song. */
+static inline uint32_t mash_lane_hi(uint32_t k, bool on, uint32_t lo, uint32_t hi,
+				     uint32_t clock_hi)
+{
+	uint32_t l = 0u, h = 0u;
+
+	if (!g_stem_stream[k].foreign) {
+		return clock_hi;
+	}
+	return st_mash_window(&s_mash, s_mash.lane_deck[k], s_mash_ctl, on, lo, hi, &l, &h)
+	       ? h : 0u;
+}
+
+/*
+ * A LANE'S PINS. The loop kit holds, per stem, the sectors a wrap or an exit
+ * lands on. For a lane of the song the control is counting in they are the
+ * shared pins of every release before this one -- valid for THIS stem only
+ * while its bit is set in g_stem_loop_pin_ok[], which the streamer clears
+ * when it overwrites the stem's rows for the other song. For a lane of the
+ * other song they are that stem's own (g_stem_mash_pin_*), and valid only
+ * under the generation they were read for.
+ */
+static bool mash_pin_lookup(uint32_t k, uint32_t sector, uint32_t *idx)
+{
+	const int32_t gen = (int32_t)st_stem_mbox_generation(&g_stem_mbox[k]);
+	uint32_t r;
+
+	for (r = 0u; r < ST_LOOP_PIN_REGIONS; r++) {
+		const int32_t base = (int32_t)atomic_get(&g_stem_mash_pin_base[r][k]);
+		const int32_t cnt  = (int32_t)atomic_get(&g_stem_mash_pin_count[r][k]);
+
+		if (cnt <= 0 || base < 0 ||
+		    (int32_t)atomic_get(&g_stem_mash_pin_gen[r][k]) != gen) {
+			continue;
+		}
+		if (sector < (uint32_t)base || sector >= (uint32_t)base + (uint32_t)cnt) {
+			continue;
+		}
+		*idx = (uint32_t)st_loop_pin_off[r] + (sector - (uint32_t)base);
+		return true;
+	}
+	return false;
+}
+
+static bool stem_pin_lookup_lane(uint32_t k, uint32_t sector, uint32_t *idx)
+{
+	uint32_t r;
+
+	if (s_mash.active && s_mash.lane_deck[k] != s_mash_ctl) {
+		return mash_pin_lookup(k, sector, idx);
+	}
+	if (!stem_loop_pin_lookup(sector, idx)) {
+		return false;
+	}
+	r = (*idx >= ST_LOOP_PIN_ENTRY_SECTORS) ? ST_LOOP_PIN_EXIT : ST_LOOP_PIN_ENTRY;
+	return (((uint32_t)atomic_get(&g_stem_loop_pin_ok[r]) >> k) & 1u) != 0u;
+}
+
+static uint32_t stem_pin_end_lane(uint32_t k, uint32_t pin_idx)
+{
+	if (s_mash.active && s_mash.lane_deck[k] != s_mash_ctl) {
+		const uint32_t r = (pin_idx >= ST_LOOP_PIN_ENTRY_SECTORS)
+				   ? ST_LOOP_PIN_EXIT : ST_LOOP_PIN_ENTRY;
+		const int32_t base = (int32_t)atomic_get(&g_stem_mash_pin_base[r][k]);
+		const int32_t cnt  = (int32_t)atomic_get(&g_stem_mash_pin_count[r][k]);
+
+		return (base < 0 || cnt <= 0) ? 0u : ((uint32_t)base + (uint32_t)cnt);
+	}
+	return stem_loop_pin_end(pin_idx);
+}
+
+/* For the scratch governor: is this sector of a FOREIGN lane in its pins? */
+static bool mash_pin_has(uint32_t k, uint32_t sector)
+{
+	uint32_t idx;
+
+	return mash_pin_lookup(k, sector, &idx);
+}
+
+/*
+ * The performer's rate, held to what the tape may be read at once it has been
+ * multiplied for the song that needs the most. Under a hand that is the
+ * resampler's own limit -- the hand's speeds are st_scratch.h's and the
+ * governor's, as they always were; in ordinary playback it is the pitch
+ * ceiling, which is a storage-throughput number (st_pitch.h).
+ */
+static inline uint32_t mash_base_rate(uint32_t rate_q16, bool hand)
+{
+	return st_mash_rate_limit(&s_mash, rate_q16,
+				  hand ? ST_RS_RATE_MAX : st_pitch_ceiling_q16());
+}
+
+/* The clock has moved to the other song: everything the transport keeps in
+ * frames of the song it was on starts again. */
+static void mash_after_flip(void)
+{
+	st_xport_lap_reset(&s_stem_lap);
+	st_xport_gov_reset(&s_scr_gov);
+}
+
+/*
+ * ONE BLOCK OF THE TRANSITION, before anything is rendered: take a staged
+ * arm, a finish or a tempo reset from the control thread; move each stem's
+ * filter and gain; and point at the other song any lane that has been
+ * standing silent on the wrong one. Called with the cursors already spelled
+ * for `xdir` (after st_xport_turn()).
+ *
+ * Returns nothing and renders nothing. With no transition armed it reads two
+ * words and leaves.
+ */
+static void mash_block_begin(int xdir, bool pin_adopted[])
+{
+	const uint32_t seq = (uint32_t)atomic_get(&g_stem_mash_arm_seq);
+	const atomic_val_t fin = atomic_get(&g_stem_mash_finish_req);
+	uint32_t due, k, pub;
+
+	s_mash_ctl = (uint8_t)(atomic_get(&g_stem_mash_ctl_deck) & 1);
+	if (atomic_cas(&g_stem_mash_mul_reset_req, 1, 0)) {
+		(void)st_mash_mul_reset(&s_mash);
+	}
+	if (seq != s_mash_arm_seen) {
+		s_mash_arm_seen = seq;
+		if (!s_mash.active && s_mash.home == s_mash_ctl &&
+		    (g_stem_stream[s_stem_transport].state == ST_STREAM_PLAYING ||
+		     g_stem_stream[s_stem_transport].state == ST_STREAM_UNDERRUN)) {
+			st_mash_arm(&s_mash, &g_stem_mash_stage_song, g_stem_mash_stage_mul,
+				    &g_stem_mash_stage_map);
+		}
+	}
+	if (fin != 0) {
+		if (!s_mash.active ||
+		    st_mash_finish(&s_mash, g_stem_stream,
+				   (fin == ST_MASH_FIN_COMPLETE) ? st_mash_incoming(&s_mash)
+								 : s_mash.home)) {
+			atomic_set(&g_stem_mash_finish_req, 0);
+		}
+	}
+	if ((uint32_t)atomic_get(&g_stem_mash_mul_pub) != s_mash.mul_q16[s_mash.home]) {
+		atomic_set(&g_stem_mash_mul_pub, (atomic_val_t)s_mash.mul_q16[s_mash.home]);
+	}
+	if (!s_mash.active) {
+		s_mash_xf.mask = 0u;
+		if (atomic_get(&g_stem_mash_pub) != (atomic_val_t)(s_mash.home ? ST_MASH_PUB_HOME : 0u)) {
+			atomic_set(&g_stem_mash_pub,
+				   (atomic_val_t)(s_mash.home ? ST_MASH_PUB_HOME : 0u));
+		}
+		return;
+	}
+
+	due = st_mash_env_step(&s_mash, (uint32_t)atomic_get(&g_stem_mash_pos_req), &s_mash_xf);
+	for (k = 0u; due != 0u && k < ST_PL_STEMS; k++) {
+		uint32_t tr = s_stem_transport;
+		bool flipped = false;
+
+		if ((due & (1u << k)) == 0u) {
+			continue;
+		}
+		if (st_sscr_lane_active(&s_sscr, k)) {
+			/* A hand is on this stem. It is silent here, so nothing
+			 * is cut off; the voice lets go of the old song's tape
+			 * and takes the stem up again where the new one is. */
+			st_sscr_voice_let_go(&s_sscr, g_stem_mbox);
+			s_sscr.tail_gain = 0;
+		}
+		if (st_mash_switch_lane(&s_mash, g_stem_stream, g_stem_mbox, k, &tr,
+					s_stem_rate_frac, s_rs_prev_valid, xdir,
+					&s_stem_jump_pend, &s_stem_seam, &flipped)) {
+			pin_adopted[k] = false;
+		}
+		s_stem_transport = (uint8_t)tr;
+		if (flipped) {
+			mash_after_flip();
+		}
+	}
+
+	pub = ST_MASH_PUB_ACTIVE | (s_mash.clock ? ST_MASH_PUB_CLOCK : 0u) |
+	      (s_mash.home ? ST_MASH_PUB_HOME : 0u) |
+	      (st_mash_settled_on(&s_mash, s_mash.home) ? ST_MASH_PUB_ON_HOME : 0u) |
+	      (st_mash_settled_on(&s_mash, st_mash_incoming(&s_mash)) ? ST_MASH_PUB_ON_IN : 0u);
+	for (k = 0u; k < ST_PL_STEMS; k++) {
+		if (s_mash.lane_deck[k] != 0u) {
+			pub |= 1u << (ST_MASH_PUB_LANE_SHIFT + k);
+		}
+		if (s_mash.open[k] == ST_MASH_OPEN_FULL) {
+			pub |= 1u << (ST_MASH_PUB_OPEN_SHIFT + k);
+		}
+	}
+	if ((uint32_t)atomic_get(&g_stem_mash_pub) != pub) {
+		atomic_set(&g_stem_mash_pub, (atomic_val_t)pub);
+	}
+}
+
+/*
+ * WHERE THE SONG IS, for the control thread. It counts in ONE song's frames
+ * (g_stem_mash_ctl_deck); during a transition the clock may be on the other,
+ * so its position is published in both and g_stem_song_frame_pub carries the
+ * one the control is counting in. With no transition this writes nothing:
+ * the two lines above it already said everything.
+ */
+static inline void mash_pos_publish(void)
+{
+	if (s_mash.active) {
+		const uint32_t c = s_mash.clock;
+		const uint32_t o = c ^ 1u;
+		const uint32_t here = g_stem_stream[s_stem_transport].song_frame;
+		uint32_t there = st_mash_map_frame(&s_mash.map, o, here, s_mash.song[o].frames);
+
+		if (there >= s_mash.song[o].frames && there > 0u) {
+			there = s_mash.song[o].frames - 1u;
+		}
+		atomic_set(&g_stem_mash_pos_pub[c], (atomic_val_t)here);
+		atomic_set(&g_stem_mash_pos_pub[o], (atomic_val_t)there);
+		if (s_mash_ctl != c) {
+			atomic_set(&g_stem_song_frame_pub, (atomic_val_t)there);
+		}
+	}
+}
+
 __attribute__((optimize("O2"), noinline, noclone))
 static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			     const uint32_t frame_in_group[ST_PL_STEMS],
@@ -3596,6 +3969,13 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	 * One test a run; with no fader gesture it is false and the frame loop
 	 * below is st76's. */
 	const bool sscr_on = st_sscr_busy(&s_sscr);
+	/* st83: another song is on the mixer -- its lanes walk at their own
+	 * rate (st_rs_cursor.h, "MANY RATES") -- and/or a stem is part way
+	 * through its transition filter. Both false, and nothing below is
+	 * different, whenever no transition is in progress. */
+	const bool multi = s_mash_multi;
+	const uint32_t xf_mask = s_mash_xf.mask;
+	uint8_t members[ST_PL_STEMS] = { 0u, 0u, 0u, 0u };
 	/*
 	 * THE TRANSPORT IS AT NOMINAL SPEED almost always -- inertia bends it
 	 * only for the few hundred milliseconds of a spin-up or spin-down. That
@@ -3653,6 +4033,14 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		}
 	}
 
+	if (multi) {
+		/* Lanes of two songs are never "together", whatever their
+		 * offsets happen to be. */
+		together = false;
+		st_rs_cursor_part(frame_in_group, dirs, src_avail, frac, s_rs_prev_valid,
+				  s_mash_rate, members);
+	}
+
 	const bool unity = (rate_q16 == ST_RS_ONE) && stem_rs_all_aligned() && together;
 	/*
 	 * AND THE VARIABLE-RATE EQUIVALENT: four cursors that are provably one
@@ -3667,7 +4055,7 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	 * Computed once per run, and only when it can be used: the unity fast
 	 * path never consults it, so ordinary 1x playback pays nothing for it.
 	 */
-	const bool locked = !unity &&
+	const bool locked = !unity && !multi &&
 			     st_rs_cursor_locked(frame_in_group, dirs, src_avail,
 						  frac, s_rs_prev_valid);
 
@@ -3681,7 +4069,7 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	 * lane separately. Off whenever all four are already locked.
 	 */
 	uint32_t g_lead = 0u;
-	const uint32_t group = (!unity && !locked)
+	const uint32_t group = (!unity && !locked && !multi)
 			       ? st_rs_cursor_group(frame_in_group, dirs, src_avail,
 						    frac, s_rs_prev_valid, &g_lead)
 			       : 0u;
@@ -3694,6 +4082,9 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		s_xp_diag.group_runs++;
 	} else {
 		s_xp_diag.indep_runs++;
+	}
+	if (multi) {
+		s_mash_multi_runs++;
 	}
 
 	for (uint32_t k = 0; k < n; k++) {
@@ -3732,14 +4123,17 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			 * it; see that file's own comment for why bit-identity
 			 * needed a testable boundary. Four independent cursors,
 			 * exactly as before. */
-			if (group != 0u) {
+			if (multi) {
+				st_rs_cursor_index_m(frame_in_group, dirs, src_avail, cur,
+						     idx, members);
+			} else if (group != 0u) {
 				st_rs_cursor_index_g(frame_in_group, dirs, src_avail, cur,
 						     idx, group, g_lead);
 			} else {
 				st_rs_cursor_index(frame_in_group, dirs, src_avail, cur,
 						   idx, locked);
 			}
-			if (group != 0u) {
+			if (multi || group != 0u) {
 				st_rs_cursor_fetch_g(grp, idx, &nxt);
 			} else {
 				st_rs_cursor_fetch(grp, idx, &nxt, locked);
@@ -3760,7 +4154,11 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			 * output frame's worth of source per lane, each in its own
 			 * direction, carrying `prev` to the frame behind its own new
 			 * cursor. Moved unchanged; still four independent walks. */
-			if (group != 0u) {
+			if (multi) {
+				st_rs_cursor_advance_m(grp, frame_in_group, dirs, src_avail,
+						       idx, &nxt, s_mash_rate, frac, cur,
+						       &s_rs_prev, members);
+			} else if (group != 0u) {
 				st_rs_cursor_advance_g(grp, frame_in_group, dirs, src_avail,
 						       idx, &nxt, rate_q16, frac, cur,
 						       &s_rs_prev, group, g_lead);
@@ -3788,6 +4186,30 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 				      (const uint8_t *)g_stem_group_bufs,
 				      sizeof(g_stem_group_bufs[0]),
 				      frame.stem_l, frame.stem_r);
+		}
+		if (xf_mask != 0u) {
+			/* st83: THE TRANSITION FILTER, on the stems that are part
+			 * way across and on no others. After the stem scratch's
+			 * voice, so a stem under a hand crosses like any other;
+			 * before the mix and the FX rack, neither of which it
+			 * touches. */
+			uint32_t xm;
+
+			for (xm = xf_mask; xm != 0u; xm &= xm - 1u) {
+				const uint32_t xs = (uint32_t)__builtin_ctz(xm);
+
+				if ((s_mash_xf.prime >> xs) & 1u) {
+					/* Coming from open: the filter starts ON
+					 * the signal, not from silence. */
+					s_mash.xf[xs].z[0][0] = s_mash.xf[xs].z[0][1] =
+						frame.stem_l[xs];
+					s_mash.xf[xs].z[1][0] = s_mash.xf[xs].z[1][1] =
+						frame.stem_r[xs];
+					s_mash_xf.prime &= (uint8_t)~(1u << xs);
+				}
+				st_mash_xf_frame(&s_mash.xf[xs], &s_mash_xf, xs, f,
+						 &frame.stem_l[xs], &frame.stem_r[xs]);
+			}
 		}
 		st_stem_mix_frame_prepared_inline(&frame, prep, &stem_l, &stem_r);
 
@@ -4042,6 +4464,7 @@ if (g_loop_active) {
  * made of. A reversed head must never drag the beat phase backwards. */
 atomic_set(&g_stem_song_frame_pub,
 	   (atomic_val_t)g_stem_stream[s_stem_transport].song_frame);
+mash_pos_publish();
 #endif
 }
 
@@ -4257,9 +4680,11 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	if (gov_dir != 0) {
 		uint32_t scr_edge = 0u;
 		/* The loop window, as the run loop below will read it. */
-		const uint32_t g_lo = (uint32_t)atomic_get(&g_stem_loop_start_fr);
-		const uint32_t g_hi = (uint32_t)atomic_get(&g_stem_loop_end_fr);
-		const bool g_on = atomic_get(&g_stem_loop_active) != 0 && g_hi > g_lo;
+		uint32_t g_lo = (uint32_t)atomic_get(&g_stem_loop_start_fr);
+		uint32_t g_hi = (uint32_t)atomic_get(&g_stem_loop_end_fr);
+		bool g_on = atomic_get(&g_stem_loop_active) != 0 && g_hi > g_lo;
+
+		mash_window_to_clock(&g_on, &g_lo, &g_hi);     /* st83 */
 
 		scr_runway = st_xport_runway(g_stem_stream, g_stem_mbox, gov_dir,
 					     ST_STEM_GEOM.sector_count,
@@ -4268,6 +4693,17 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 						     &g_stem_stream[s_stem_transport],
 						     g_lo, g_hi),
 					     &scr_edge);
+		if (s_mash.active) {
+			/* st83: the lanes of the other song have tape in memory
+			 * too, and a hand on the tape runs them out as well. */
+			const uint32_t fr = st_mash_lane_runway(&s_mash, g_stem_stream,
+								g_stem_mbox, gov_dir,
+								mash_pin_has);
+
+			if (fr < scr_runway) {
+				scr_runway = fr;
+			}
+		}
 		scr_cap = st_xport_gov_cap(&s_scr_gov, scr_runway, scr_edge, gov_dir,
 					   ST_PL_REFILL_GROUPS);
 		scr_song_edge = st_xport_edge_is_song(scr_runway, scr_edge,
@@ -4292,6 +4728,25 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		cmd_dir = (s_scr.target_q16 < 0) ? -1 : (s_scr.target_q16 > 0) ? 1 : 0;
 	}
 
+	/*
+	 * st83: EACH SONG'S OWN SPEED. `rate_q16` up to here is the PERFORMER'S
+	 * rate -- the pitch, the reel, the hand. A song that was matched to
+	 * another's tempo is played at that rate times its own multiplier
+	 * (st_mash_match()), and stays so after the transition until the
+	 * performer resets it. The performer's rate is first held to what the
+	 * tape may be read at once multiplied for the song that needs the most:
+	 * the envelope is the same one, it is just reached sooner.
+	 *
+	 * With every multiplier at one -- no transition, none completed -- this
+	 * changes nothing: the two functions return what they were given.
+	 */
+	uint32_t base_q16 = rate_q16;
+
+	if (s_mash.active || st_mash_mul_max(&s_mash) != ST_RS_ONE) {
+		base_q16 = mash_base_rate(base_q16, scr_on);
+		rate_q16 = st_mash_rate_of(base_q16, st_mash_mul_clock(&s_mash));
+	}
+
 	/* THE FX RACK, ONCE PER BLOCK. The tempo is the SAME st_beat_timing the
 	 * LEDs and the loop already use, so nothing here is a second clock. It
 	 * is in song frames; the pitch turns it into the tempo that is heard,
@@ -4302,7 +4757,10 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 *
 	 * Nothing about the transport goes in: no head, no position, no
 	 * residency (the wiring check holds that). */
-	st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat, pitch_q16,
+	st_fx_prepare(&g_stem_fx, g_stem_beat_timing.frames_per_beat,
+		       /* st83: the beat the rack keeps time to is the song's
+		        * beat at the speed the song is actually played */
+		       st_mash_rate_of(pitch_q16, s_mash.mul_q16[s_mash_ctl]),
 		       s_fx_active_mask, s_fx_macro);
 	/* The seam's duck length converted from output frames into the tape
 	 * the playhead covers while it runs. See the arm clamp below. */
@@ -4439,6 +4897,17 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 						continue;
 					}
 					st_stream_set_reverse(&g_stem_stream[j], false);
+					if (g_stem_stream[j].foreign) {
+						/* st83: this head plays the OTHER
+						 * song. "Back on master" for it is
+						 * back on the map, which
+						 * st_mash_lane_converge() does on
+						 * the next run -- `master` is not a
+						 * frame of its song. */
+						s_mash.lane_dir[j]  = 0;
+						s_rs_prev_valid[j]  = false;
+						continue;
+					}
 					/* Also lifts START_OF_SONG, so a head that
 					 * had backed up to frame 0 and parked is
 					 * moving again before it is seeked. */
@@ -4532,6 +5001,22 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 						break;
 					}
 				}
+				if (s_mash.active) {
+					/* st83: ...of the CLOCK's song. If the
+					 * head just reversed was that song's last
+					 * forward one, the clock goes to the other
+					 * song with the master (st_mash_master()). */
+					bool flipped = false;
+
+					s_stem_transport = (uint8_t)st_mash_master(
+						&s_mash, g_stem_stream, s_stem_transport,
+						ST_MASH_STEMS, s_stem_rate_frac,
+						s_rs_prev_valid, &s_stem_jump_pend,
+						&s_stem_seam, &flipped);
+					if (flipped) {
+						mash_after_flip();
+					}
+				}
 			}
 		}
 	}
@@ -4566,20 +5051,43 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		const uint32_t sscr_cmd = (uint32_t)atomic_get(&g_stem_sscr_cmd);
 		const st_stream_t *const v_tr = &g_stem_stream[s_stem_transport];
 		bool v_on = atomic_get(&g_stem_loop_active) != 0;
-		const uint32_t v_lo = v_on ? (uint32_t)atomic_get(&g_stem_loop_start_fr) : 0u;
-		const uint32_t v_hi = v_on ? (uint32_t)atomic_get(&g_stem_loop_end_fr) : 0u;
+		uint32_t v_lo = v_on ? (uint32_t)atomic_get(&g_stem_loop_start_fr) : 0u;
+		uint32_t v_hi = v_on ? (uint32_t)atomic_get(&g_stem_loop_end_fr) : 0u;
 		const bool v_was = s_sscr.lane != ST_SSCR_NONE;
+		uint32_t v_pos = v_tr->song_frame;
+		uint32_t v_frames = ST_STEM_GEOM.frames;
+		uint32_t v_secs = ST_STEM_GEOM.sector_count;
 
 		if (v_on && v_hi <= v_lo) {
 			v_on = false;
+		}
+		if (s_mash.active) {
+			/* st83: a hand on a stem of the OTHER song has that
+			 * song's tape under it -- its place, its length and the
+			 * loop window carried into its frames. */
+			const uint32_t vk = (sscr_cmd & ST_SSCR_CMD_STEM_MASK) >> ST_SSCR_CMD_STEM_SHIFT;
+
+			if (vk < ST_PL_STEMS && g_stem_stream[vk].foreign) {
+				uint32_t fl = 0u, fh = 0u;
+
+				v_on = st_mash_window(&s_mash, s_mash.lane_deck[vk], s_mash_ctl,
+						      v_on, v_lo, v_hi, &fl, &fh);
+				v_lo = fl;
+				v_hi = fh;
+				v_pos = g_stem_stream[vk].song_frame;
+				v_frames = g_stem_stream[vk].frames;
+				v_secs = g_stem_stream[vk].sector_count;
+			} else {
+				mash_window_to_clock(&v_on, &v_lo, &v_hi);
+			}
 		}
 		st_sscr_voice_block(&s_sscr, sscr_cmd,
 				    !scr_on && (scr_cmd & ST_SCR_CMD_ON) == 0u &&
 				    (v_tr->state == ST_STREAM_PLAYING ||
 				     v_tr->state == ST_STREAM_UNDERRUN),
 				    (uint32_t)atomic_get(&g_stem_reverse_pub),
-				    v_tr->song_frame, ST_STEM_GEOM.frames, v_on, v_lo, v_hi,
-				    g_stem_mbox, ST_STEM_GEOM.sector_count);
+				    v_pos, v_frames, v_on, v_lo, v_hi,
+				    g_stem_mbox, v_secs);
 		if (s_sscr.lane != ST_SSCR_NONE) {
 			const uint32_t v_abs = (uint32_t)((s_sscr.step_q16 < 0)
 							  ? -s_sscr.step_q16 : s_sscr.step_q16) >> 8;
@@ -4617,6 +5125,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		if (t_on && t_hi <= t_lo) {
 			t_on = false;
 		}
+		mash_window_to_clock(&t_on, &t_lo, &t_hi);     /* st83 */
 		st_xport_turn(g_stem_stream, s_stem_transport, s_stem_rate_frac,
 			      s_rs_prev_valid, xdir, t_on, t_lo,
 			      st_xport_loop_end(t_on, &g_stem_stream[s_stem_transport],
@@ -4624,6 +5133,9 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			      &s_xp_diag);
 		s_stem_xdir = (int8_t)xdir;
 	}
+	/* st83: THE TRANSITION'S BLOCK -- after the turn, so every cursor is
+	 * spelled for the direction this block runs in. */
+	mash_block_begin(xdir, s_stem_pin_adopted);
 	if (scr_on) {
 		/* A wrap armed for a boundary the tape is no longer heading
 		 * for must not fire under a stationary or retreating hand. */
@@ -4801,6 +5313,14 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		if (lp_on && lp_hi <= lp_lo) {
 			lp_on = false;   /* degenerate window: ignore it entirely */
 		}
+		/* st83: the control's window in ITS song's frames, kept for the
+		 * lanes of the other song; and the same window carried into the
+		 * clock's song, which is what everything below means by lp_*. */
+		const bool     lpc_on = lp_on;
+		const uint32_t lpc_lo = lp_lo;
+		const uint32_t lpc_hi = lp_hi;
+
+		mash_window_to_clock(&lp_on, &lp_lo, &lp_hi);
 		/* st82: THE LOOP ANCHOR (st_transport.h). Is this a new loop,
 		 * the same one, or the same one RESIZED -- and if its end has
 		 * just come down, a reversed lane left at or above it goes to
@@ -4809,6 +5329,8 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		if (st_xport_lap_note(&s_stem_lap, lp_on, lp_lo, lp_hi)) {
 			st_xport_resize_rev(g_stem_stream, lp_lo, lp_hi, s_stem_rate_frac,
 					    s_rs_prev_valid, &s_xp_diag);
+			st_mash_lane_resize_rev(&s_mash, g_stem_stream, s_mash_ctl, lpc_lo, lpc_hi,
+						s_stem_rate_frac, s_rs_prev_valid);
 		}
 
 		/* ---- LOOP ENTRY: THE TRANSPORT IS NOT TOUCHED -------------
@@ -4985,6 +5507,12 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 		}
 
+		/* st83: the clock has done whatever jumping it is going to do in
+		 * this run; the lanes of the other song go where the map now
+		 * says, on the same run. */
+		st_mash_lane_converge(&s_mash, g_stem_stream, s_stem_transport,
+				      s_stem_rate_frac, s_rs_prev_valid, xdir);
+
 		for (sk = 0; sk < ST_PL_STEMS; sk++) {
 			needed[sk] = st_stream_required_sector(&g_stem_stream[sk]);
 			from_pin[sk] = false;
@@ -5025,14 +5553,22 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				 * way: nothing adopted, nothing counted as a miss,
 				 * silent this run, and still moved with the master
 				 * by the commit below. */
-				if (st_sscr_lane_active(&s_sscr, sk) ||
-				    (!g_stem_stream[sk].reverse &&
-				     st_sscr_lane_waiting(&s_sscr, &g_stem_mbox[sk], sk, needed[sk],
-							  ST_STEM_GEOM.sector_count))) {
+				if (g_stem_stream[sk].foreign && !g_stem_stream[sk].reverse &&
+				    s_mash.lane_off[sk] != 0u) {
+					/* st83: where the map puts this lane is
+					 * outside its own song. Silence, nothing
+					 * held, nothing counted as a miss. */
 					resident[sk] = false;
 					continue;
 				}
-				from_pin[sk] = stem_loop_pin_lookup(needed[sk], &pin_idx[sk]);
+				if (st_sscr_lane_active(&s_sscr, sk) ||
+				    (!g_stem_stream[sk].reverse &&
+				     st_sscr_lane_waiting(&s_sscr, &g_stem_mbox[sk], sk, needed[sk],
+							  g_stem_stream[sk].sector_count))) {
+					resident[sk] = false;
+					continue;
+				}
+				from_pin[sk] = stem_pin_lookup_lane(sk, needed[sk], &pin_idx[sk]);
 				if (from_pin[sk]) {
 					pin_used |= (pin_idx[sk] >= ST_LOOP_PIN_ENTRY_SECTORS)
 						    ? (1u << ST_LOOP_PIN_EXIT)
@@ -5159,15 +5695,24 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				st_sscr_lane_active(&s_sscr, sk) ? s_sscr.request :
 				st_xport_want(&g_stem_stream[sk], needed[sk], resident[sk],
 					      from_pin[sk],
-					      from_pin[sk] ? stem_loop_pin_end(pin_idx[sk]) : 0u,
-					      ST_STEM_GEOM.sector_count,
-					      ST_PL_REFILL_GROUPS, want_dir,
+					      from_pin[sk] ? stem_pin_end_lane(sk, pin_idx[sk]) : 0u,
+					      g_stem_stream[sk].sector_count,
+					      ST_PL_REFILL_GROUPS,
+					      /* st83: a lane of the other song is
+					       * somewhere else in ITS batch, and
+					       * turns its reading round there */
+					      g_stem_stream[sk].foreign
+					      ? st_xport_want_dir(&g_stem_stream[sk], xdir,
+								  cmd_dir, ST_PL_REFILL_GROUPS)
+					      : want_dir,
 					      /* st72: backward through the loop's
 					       * ENTRY pin, the ring's next job is
 					       * the far side of the wrap */
 					      (lp_on && from_pin[sk] &&
 					       pin_idx[sk] < ST_LOOP_PIN_ENTRY_SECTORS)
-					      ? st_xport_back_req(lp_hi, ST_PL_REFILL_GROUPS)
+					      ? st_xport_back_req(mash_lane_hi(sk, lpc_on, lpc_lo,
+									       lpc_hi, lp_hi),
+								  ST_PL_REFILL_GROUPS)
 					      : ST_XPORT_NO_REQ));
 		}
 		/* st81: and if any of the four now asks for something it was not
@@ -5342,6 +5887,23 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		if (out_n > BLK_FRAMES - f) {
 			out_n = BLK_FRAMES - f;
 		}
+		/* st83: THE LANES OF THE OTHER SONG -- where each reads, which
+		 * way, how much it has and how fast it goes; and the run is no
+		 * longer than the shortest of them can supply. st_xport_bounds()
+		 * left them alone. */
+		s_mash_multi = false;
+		if (s_mash.active) {
+			out_n = st_mash_lane_bounds(&s_mash, g_stem_stream, resident, needed,
+						    s_mash_ctl, lpc_on, lpc_lo, lpc_hi, xdir,
+						    at_edge ? 0u : base_q16, run_rate,
+						    s_stem_rate_frac, fis, dirs, run_k,
+						    s_mash_rate, out_n);
+			for (sk = 0; sk < ST_PL_STEMS; sk++) {
+				if (g_stem_stream[sk].foreign) {
+					s_mash_multi = true;
+				}
+			}
+		}
 		/* ---- A SIXTH BOUND: land ON the frame the jump is due ----
 		 * Same argument as the arm clamp, for the entry and the
 		 * release: the seek must happen on the frame whose gain is
@@ -5423,6 +5985,17 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 			st_xport_commit(g_stem_stream, s_stem_transport, stem_used,
 					res_pol, s_stem_rate_frac, s_rs_prev_valid,
 					&s_xp_diag, xdir);
+		if (s_mash.active) {
+			/* st83: ...and the lanes of the other song by what THEIR
+			 * cursors consumed. */
+			bool quiet[ST_PL_STEMS];
+
+			for (sk = 0; sk < ST_PL_STEMS; sk++) {
+				quiet[sk] = ((st_sscr_absent(&s_sscr) >> sk) & 1u) != 0u;
+			}
+			st_mash_lane_commit(&s_mash, g_stem_stream, stem_used, resident, quiet,
+					    s_stem_rate_frac, s_rs_prev_valid, xdir);
+		}
 		st_sscr_commit_end(&s_sscr, g_stem_stream);
 
 		/* st73: THE RENDER HALF OF THE CHAIN -- the tape the master lane
@@ -5454,6 +6027,8 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 				atomic_inc(&g_stem_loop_wraps);
 			}
 		}
+		st_mash_lane_backstop(&s_mash, g_stem_stream, s_mash_ctl, lpc_on, lpc_lo, lpc_hi,
+				      s_stem_rate_frac, s_rs_prev_valid);       /* st83 */
 
 		/* ---- THE END OF THE SONG, DECIDED ONCE, FOR ALL FOUR ------
 		 *
@@ -5658,6 +6233,7 @@ static void looper_audio_block(int16_t *s)
 			 * sector header used to provide is what the group header
 			 * does better, and earlier. */
 			{
+				g_stem_mash_bpm_q8 = g_stem_reload_pending.bpm_q8;      /* st83 */
 				(void)st_beat_timing_init(&g_stem_beat_timing, g_stem_reload_pending.bpm_q8,
 							   g_stem_reload_pending.downbeat_frame,
 							   g_stem_reload_pending.sample_rate);
@@ -7129,6 +7705,7 @@ static const st_lib_io_t g_lib_io = {
 
 static void lib_publish(void)
 {
+	g_stem_mash_next_for = UINT32_MAX;      /* st83: read the next song's record again */
 	atomic_set(&g_lib_count_pub, (atomic_val_t)g_lib.song_count);
 	atomic_set(&g_lib_pos_pub, (atomic_val_t)g_lib.sel_pos);
 }
@@ -7316,6 +7893,7 @@ static void lib_nav_service(void)
 		 * this writes cannot hold up a refill. LEGACY storage is never
 		 * written. */
 		(void)st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), pos, true);
+		g_stem_mash_persist_pending = 0u;   /* st83: that wrote it */
 	} else {
 		(void)atomic_add(&g_nav_fail, 1);
 		if (had_song && old_pos < g_lib.song_count && lib_stage_song(old_pos, true) &&
@@ -8814,6 +9392,212 @@ _Static_assert((ST_PL_STEMS & (ST_PL_STEMS - 1u)) == 0u,
  *        at 3750 us a read that is one sleep per ~3.8 s against a 4 s
  *        watchdog. Well under 1%.
  */
+/*
+ * ======================================================================
+ * st83: THE STREAMER'S SIDE OF A TRANSITION
+ * ======================================================================
+ */
+
+/*
+ * PINS FOR ONE STEM. Two cases, one read per pass:
+ *
+ *   a stem of the song the control is counting in whose rows are not its own
+ *   (g_stem_loop_pin_ok[] bit clear: they were lent to the other song, or to
+ *   mash_lib_service()'s record read) -- put back what the shared tables say
+ *   is there;
+ *
+ *   a stem of the OTHER song -- its own region, starting at the sector the
+ *   control's want maps to in that song.
+ *
+ * A region the audio thread is reading out of is left alone, as always.
+ * Returns true if it read anything.
+ */
+static bool mash_pin_service(uint32_t m_pub, bool m_on, uint32_t m_ctl)
+{
+	uint32_t region, k;
+
+	for (region = 0u; region < ST_LOOP_PIN_REGIONS; region++) {
+		const int32_t want_base = (int32_t)atomic_get(&g_stem_loop_pin_want[region]);
+		const int32_t base = (int32_t)atomic_get(&g_stem_loop_pin_base[region]);
+		const int32_t cnt = (int32_t)atomic_get(&g_stem_loop_pin_count[region]);
+
+		if (atomic_get(&g_stem_loop_pin_busy[region]) != 0) {
+			continue;
+		}
+		for (k = 0u; k < ST_PL_STEMS; k++) {
+			const uint32_t gen = st_stem_mbox_generation(&g_stem_mbox[k]);
+			const uint32_t start = g_stem_stream[k].song_start_block;
+			const uint32_t secs = g_stem_stream[k].sector_count;
+			const uint32_t frames = g_stem_stream[k].frames;
+			const bool own = !m_on ||
+				(((m_pub >> (ST_MASH_PUB_LANE_SHIFT + k)) & 1u) == m_ctl);
+			uint8_t *const rows = &g_stem_loop_pin_bufs[k][st_loop_pin_off[region]][0];
+			uint32_t want, depth, i;
+
+			if (own) {
+				if (want_base < 0 || base != want_base || cnt <= 0 ||
+				    (((uint32_t)atomic_get(&g_stem_loop_pin_ok[region]) >> k) & 1u) != 0u) {
+					continue;
+				}
+				want = (uint32_t)base;
+				depth = (uint32_t)cnt;
+			} else {
+				if (want_base < 0) {
+					if (atomic_get(&g_stem_mash_pin_count[region][k]) != 0) {
+						atomic_set(&g_stem_mash_pin_count[region][k], 0);
+					}
+					continue;
+				}
+				want = st_mash_map_frame(&g_stem_mash_stage_map,
+							 (m_pub >> (ST_MASH_PUB_LANE_SHIFT + k)) & 1u,
+							 (uint32_t)atomic_get(&g_stem_loop_pin_want_fr[region]),
+							 frames) / ST11_FRAMES_PER_SECTOR;
+				if (atomic_get(&g_stem_mash_pin_count[region][k]) > 0 &&
+				    (uint32_t)atomic_get(&g_stem_mash_pin_base[region][k]) == want &&
+				    (uint32_t)atomic_get(&g_stem_mash_pin_gen[region][k]) == gen) {
+					continue;
+				}
+				depth = st_loop_pin_depth[region];
+				if (want >= secs) {
+					if (atomic_get(&g_stem_mash_pin_count[region][k]) != 0) {
+						atomic_set(&g_stem_mash_pin_count[region][k], 0);
+					}
+					continue;
+				}
+				if (depth > secs - want) {
+					depth = secs - want;
+				}
+				/* Invalidate first: both accounts of these rows. */
+				atomic_set(&g_stem_mash_pin_count[region][k], 0);
+				(void)atomic_and(&g_stem_loop_pin_ok[region], ~(atomic_val_t)(1u << k));
+			}
+			if (st_stem_mbox_generation(&g_stem_mbox[k]) != gen) {
+				continue;       /* re-pointed while we looked: not this pass */
+			}
+			if (!emmc_read_blocks(st_pl_group_block(start, secs, k, want), rows,
+					       depth * ST_PL_GROUP_BLOCKS)) {
+				return true;
+			}
+			for (i = 0u; i < depth; i++) {
+				if (!st_pl_validate(g_stem_loop_pin_bufs[k][st_loop_pin_off[region] + i],
+						    k, want + i)) {
+					return true;    /* never pin unvalidated bytes */
+				}
+			}
+			if (st_stem_mbox_generation(&g_stem_mbox[k]) != gen) {
+				return true;    /* read for a song the stem has left */
+			}
+			if (own) {
+				(void)atomic_or(&g_stem_loop_pin_ok[region], (atomic_val_t)(1u << k));
+			} else {
+				atomic_set(&g_stem_mash_pin_gen[region][k], (atomic_val_t)gen);
+				atomic_set(&g_stem_mash_pin_base[region][k], (atomic_val_t)want);
+				atomic_set(&g_stem_mash_pin_count[region][k], (atomic_val_t)depth);
+			}
+			return true;            /* one read per pass */
+		}
+	}
+	return false;
+}
+
+/*
+ * THE NEXT SONG'S RECORD, AND THE SELECTION.
+ *
+ * A transition is armed from the control thread in the middle of a song, and
+ * the control thread cannot read storage. So the streamer keeps the record of
+ * the song AFTER the selected one ready (g_stem_mash_next), and re-reads it
+ * whenever the selection or the library has moved.
+ *
+ * The read needs the library's work buffer, which is the transfer scratch --
+ * rows of the LAST stem's EXIT pin (xfer_scratch()). Those rows are taken
+ * from the loop kit the way a re-base takes them: never while the region is
+ * being read out of, and that stem's bit in g_stem_loop_pin_ok[] is cleared
+ * FIRST, so the audio thread stops believing them before a byte is written.
+ * mash_pin_service() puts them back on a later pass.
+ *
+ * NOTHING IS WRITTEN TO STORAGE HERE. A completed transition changes the
+ * selection in RAM only (st_lib_select(.., persist = false)); it is written
+ * by mash_persist_service(), and only when nothing is playing.
+ */
+static void mash_lib_service(void)
+{
+	const atomic_val_t sel = atomic_set(&g_stem_mash_sel_req, 0);
+	st_lib_song_t sg;
+	uint32_t pos;
+	bool ok;
+
+	if (g_xfer_mode) {
+		return;
+	}
+	if (sel != 0 && (uint32_t)(sel - 1) < g_lib.song_count) {
+		(void)st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), (uint32_t)(sel - 1), false);
+		lib_publish();
+		g_stem_mash_persist_pending = 1u;
+	}
+	if (g_lib.song_count < 2u) {
+		if (atomic_get(&g_stem_mash_next_ok) != 0) {
+			atomic_set(&g_stem_mash_next_ok, 0);
+		}
+		g_stem_mash_next_for = UINT32_MAX;
+		return;
+	}
+	if (g_stem_mash_next_for == g_lib.sel_pos) {
+		return;
+	}
+	if (atomic_get(&g_stem_loop_pin_busy[ST_LOOP_PIN_EXIT]) != 0) {
+		return;                 /* the scratch rows are being played: next pass */
+	}
+	(void)atomic_and(&g_stem_loop_pin_ok[ST_LOOP_PIN_EXIT],
+			 ~(atomic_val_t)(1u << ST_XFER_SCRATCH_STEM));
+	atomic_set(&g_stem_mash_pin_count[ST_LOOP_PIN_EXIT][ST_XFER_SCRATCH_STEM], 0);
+
+	pos = (g_lib.sel_pos + 1u) % g_lib.song_count;
+	atomic_set(&g_stem_mash_next_ok, 0);
+	ok = st_lib_get_song(&g_lib, &g_lib_io, xfer_scratch(), pos, &sg) == ST_LIB_OK;
+	if (ok) {
+		g_stem_mash_next.song_start_block = sg.start_block;
+		g_stem_mash_next.song_block_count = sg.block_count;
+		g_stem_mash_next.frames           = sg.frames;
+		g_stem_mash_next.sector_count     = sg.sector_count;
+		g_stem_mash_next.bpm_q8           = sg.bpm_q8;
+		g_stem_mash_next.downbeat_frame   = sg.downbeat_frame;
+		g_stem_mash_next.pos              = pos;
+		atomic_set(&g_stem_mash_next_ok, 1);
+	}
+	g_stem_mash_next_for = g_lib.sel_pos;
+}
+
+/*
+ * WRITE THE SELECTION A TRANSITION LEFT IN RAM -- when, and only when,
+ * nothing is playing. The same stand-down a song change uses: the audio
+ * thread is asked to let go of the stem engine and says when it has
+ * (g_nav_hold / g_nav_quiet); then the pins are dropped, because the write's
+ * work buffer is theirs, and the state block is written. A power cut before
+ * this runs costs the selection, not the audio: the device comes back on the
+ * song the transition started from.
+ */
+static void mash_persist_service(void)
+{
+	int i;
+
+	if (g_stem_mash_persist_pending == 0u || g_playing || g_xfer_mode ||
+	    (atomic_get(&g_stem_mash_pub) & ST_MASH_PUB_ACTIVE) != 0) {
+		return;
+	}
+	atomic_set(&g_nav_hold, 1);
+	for (i = 0; i < 200 && atomic_get(&g_nav_quiet) == 0; i++) {
+		k_msleep(1);
+	}
+	if (atomic_get(&g_nav_quiet) != 0 && !g_playing) {
+		stem_loop_pins_drop();
+		(void)st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), g_lib.sel_pos, true);
+		g_stem_mash_persist_pending = 0u;
+		g_stem_mash_persists++;
+	}
+	atomic_set(&g_nav_quiet, 0);
+	atomic_set(&g_nav_hold, 0);
+}
+
 static void streamer_breathe(void)
 {
 	static uint32_t units;
@@ -9074,6 +9858,7 @@ static void streamer_thread(void *a, void *b, void *c)
 								 * the working case unprovable, which is
 								 * what made st15's dead loop hard to
 								 * diagnose from the device. */
+								g_stem_mash_bpm_q8 = lib.active.bpm_q8;  /* st83 */
 								if (!st_beat_timing_init(&g_stem_beat_timing, lib.active.bpm_q8,
 											  lib.active.downbeat_frame,
 											  lib.active.sample_rate)) {
@@ -9258,6 +10043,37 @@ static void streamer_thread(void *a, void *b, void *c)
 		 * all -- see the pin's own declaration comment. */
 		if (atomic_get(&g_stem_song_selected)) {
 			uint32_t region;
+			/*
+			 * st83: WHICH STEMS THE SHARED PINS ARE FOR, and which
+			 * head to take the song's geometry from. With no
+			 * transition: all four, and the transport's -- which is
+			 * what ST_STEM_GEOM always meant here. During one: the
+			 * stems still on the song the control is counting in, and
+			 * one of THEIR heads. The geometry is read between two
+			 * reads of that head's ring generation; if the generation
+			 * moved, the head was re-pointed in between and nothing
+			 * read with it is published.
+			 */
+			const uint32_t m_pub = (uint32_t)atomic_get(&g_stem_mash_pub);
+			const bool m_on = (m_pub & ST_MASH_PUB_ACTIVE) != 0u;
+			const uint32_t m_ctl = (uint32_t)atomic_get(&g_stem_mash_ctl_deck) & 1u;
+			uint32_t pin_set = (1u << ST_PL_STEMS) - 1u;
+			uint32_t pin_lane = s_stem_transport;
+
+			if (m_on) {
+				uint32_t mk;
+
+				pin_set = 0u;
+				for (mk = ST_PL_STEMS; mk-- > 0u; ) {
+					if (((m_pub >> (ST_MASH_PUB_LANE_SHIFT + mk)) & 1u) == m_ctl) {
+						pin_set |= 1u << mk;
+						pin_lane = mk;
+					}
+				}
+			}
+			const uint32_t pin_gen = st_stem_mbox_generation(&g_stem_mbox[pin_lane]);
+			const uint32_t pin_start = g_stem_stream[pin_lane].song_start_block;
+			const uint32_t pin_secs = g_stem_stream[pin_lane].sector_count;
 
 			for (region = 0u; region < ST_LOOP_PIN_REGIONS; region++) {
 			int32_t want_base =
@@ -9295,18 +10111,22 @@ static void streamer_thread(void *a, void *b, void *c)
 				/* Clamp to the song before reading, not during:
 				 * a short region is fine, a read past the song is
 				 * not. */
-				if ((uint32_t)want_base >= ST_STEM_GEOM.sector_count) {
+				if ((uint32_t)want_base >= pin_secs) {
 					filled = 0u;
-				} else if (filled > ST_STEM_GEOM.sector_count - (uint32_t)want_base) {
-					filled = ST_STEM_GEOM.sector_count - (uint32_t)want_base;
+				} else if (filled > pin_secs - (uint32_t)want_base) {
+					filled = pin_secs - (uint32_t)want_base;
 				}
 
 				for (k = 0; k < ST_PL_STEMS && filled > 0u; k++) {
 					const uint32_t blk = st_pl_group_block(
-						ST_STEM_GEOM.song_start_block,
-						ST_STEM_GEOM.sector_count,
+						pin_start,
+						pin_secs,
 						k, (uint32_t)want_base);
 					uint32_t i;
+
+					if (((pin_set >> k) & 1u) == 0u) {
+						continue;       /* st83: on the other song */
+					}
 
 					if (!emmc_read_blocks(blk,
 							       &g_stem_loop_pin_bufs[k][st_loop_pin_off[region]][0],
@@ -9323,7 +10143,12 @@ static void streamer_thread(void *a, void *b, void *c)
 						}
 					}
 				}
+				if (st_stem_mbox_generation(&g_stem_mbox[pin_lane]) != pin_gen) {
+					filled = 0u;    /* st83: the geometry was not this song's */
+				}
 				if (filled > 0u) {
+					atomic_set(&g_stem_loop_pin_ok[region],
+						   (atomic_val_t)pin_set);
 					atomic_set(&g_stem_loop_pin_count[region],
 						   (atomic_val_t)filled);
 					atomic_set(&g_stem_loop_pin_base[region],
@@ -9346,6 +10171,13 @@ static void streamer_thread(void *a, void *b, void *c)
 				atomic_set(&g_stem_loop_pin_base[region], -1);
 			}
 			}
+			/* st83: a stem on the other song, or one that has come
+			 * back; then the next song's record and the selection. */
+			if (mash_pin_service(m_pub, m_on, m_ctl)) {
+				work = true;
+			}
+			mash_lib_service();
+			mash_persist_service();
 		}
 
 		if (atomic_get(&g_stem_song_selected)) {
@@ -9452,9 +10284,28 @@ static void streamer_thread(void *a, void *b, void *c)
 				uint32_t read_t0, read_us;
 				bool read_ok;
 
+				/*
+				 * st83: THIS STEM'S SONG. Each head carries its own
+				 * song's geometry, and during a transition they are
+				 * not all the same song. The ring's generation is
+				 * read BEFORE the geometry and again after: if it
+				 * moved, the head was re-pointed in between and this
+				 * round does nothing. What is read is published under
+				 * the generation it was read FOR
+				 * (st_stem_bufmbox.h, "WHICH SONG IS THIS SECTOR
+				 * FROM"), so a read that loses the race to a switch
+				 * is stale on arrival and never played.
+				 */
+				const uint32_t src_gen = st_stem_mbox_generation(&g_stem_mbox[stem]);
+				const uint32_t src_start = g_stem_stream[stem].song_start_block;
+				const uint32_t src_secs = g_stem_stream[stem].sector_count;
+
+				if (st_stem_mbox_generation(&g_stem_mbox[stem]) != src_gen) {
+					continue;
+				}
 				if (!st_stem_mbox_producer_next_run(
 					    &g_stem_mbox[stem],
-					    ST_STEM_GEOM.sector_count,
+					    src_secs,
 					    ST_PL_REFILL_GROUPS,
 					    &first, &target_slot, &n)) {
 					continue;
@@ -9473,8 +10324,8 @@ static void streamer_thread(void *a, void *b, void *c)
 				}
 
 				read_t0 = DWT->CYCCNT;
-				read_ok = stem_read_groups(ST_STEM_GEOM.song_start_block,
-							    ST_STEM_GEOM.sector_count,
+				read_ok = stem_read_groups(src_start,
+							    src_secs,
 							    stem, first, target_slot, n);
 				read_us = (DWT->CYCCNT - read_t0) / 64u; /* 64 MHz -> us, same convention
 									  * as g_audio_us_max below */
@@ -9545,9 +10396,9 @@ static void streamer_thread(void *a, void *b, void *c)
 							  (atomic_val_t)(n * ST_PL_GROUP_BYTES));
 					(void)atomic_add(&g_stem_diag_read_us_total, (atomic_val_t)read_us);
 					for (i = 0; i < n; i++) {
-						st_stem_mbox_publish_ready(
+						st_stem_mbox_publish_ready_gen(
 							&g_stem_mbox[stem], first + i,
-							st_stem_mbox_slot_of(first + i));
+							st_stem_mbox_slot_of(first + i), src_gen);
 					}
 					work = true;
 					round_work = true;
@@ -10450,6 +11301,47 @@ static void controls_diag(void)
 	 *   over ausmx      audio blocks over the 5333 us budget, worst block us
 	 *   sil silmx       per stem: runs rendered silent, longest silent streak
 	 */
+	/*
+	 * st83, STEM-BASED TRANSITIONS. Read from the audio thread's own state
+	 * without a lock, like the XPORT lines: a number may be one block old.
+	 *
+	 *   act= home= clk=   a transition is in progress; the deck of the
+	 *                     outgoing song; the deck the clock is on
+	 *   pos=              0..1024, 256 per stem (drums, bass, inst, vocals)
+	 *   dk=               one hex digit: bit k set = lane k on deck 1
+	 *   op=               each lane's opening, 0 silent .. 256 open
+	 *   mul=              each deck's speed against its own tempo, x1000
+	 *   arm/done/canc=    transitions armed, completed, cancelled
+	 *   ref=n,r           arms refused, and the last reason (st_mash_refusal_t)
+	 *   sw=               lanes pointed at the other song
+	 *   lat=last/max      blocks (5.33 ms) from a switch to that lane's first
+	 *                     audio -- THE TRANSITION LATENCY
+	 *   rs= turn= park=   foreign lanes put back on the map by a seek; of
+	 *                     which for a turn; lanes whose place left their song
+	 *   flip=n,c          the clock changed song; ...cancelling a loop wrap
+	 *   err=              worst distance of a slaved lane from the map, in
+	 *                     1/65536 frame -- under 65536 is under one frame
+	 *   sil=              runs a foreign lane that should sound was silent
+	 *   mr=               runs rendered with two songs on the mixer
+	 *   per=              selections written after the fact
+	 */
+	printk("MASH act=%u home=%u clk=%u pos=%u dk=%x op=%u,%u,%u,%u mul=%u,%u arm=%u done=%u canc=%u "
+	       "ref=%u,%u sw=%u lat=%u/%u rs=%u turn=%u park=%u flip=%u,%u err=%u sil=%u mr=%u per=%u\n",
+	       (unsigned)s_mash.active, (unsigned)s_mash.home, (unsigned)s_mash.clock,
+	       (unsigned)s_mash.pos_q8,
+	       (unsigned)(s_mash.lane_deck[0] | (s_mash.lane_deck[1] << 1) |
+			  (s_mash.lane_deck[2] << 2) | (s_mash.lane_deck[3] << 3)),
+	       (unsigned)s_mash.open[0], (unsigned)s_mash.open[1], (unsigned)s_mash.open[2],
+	       (unsigned)s_mash.open[3],
+	       (unsigned)(((uint64_t)s_mash.mul_q16[0] * 1000u) >> 16),
+	       (unsigned)(((uint64_t)s_mash.mul_q16[1] * 1000u) >> 16),
+	       (unsigned)s_mash.d.arms, (unsigned)s_mash.d.completes, (unsigned)s_mash.d.cancels,
+	       (unsigned)s_mash_refusals, (unsigned)s_mash_refusal,
+	       (unsigned)s_mash.d.switches, (unsigned)s_mash.d.lat_last, (unsigned)s_mash.d.lat_max,
+	       (unsigned)s_mash.d.resyncs, (unsigned)s_mash.d.turns, (unsigned)s_mash.d.parks,
+	       (unsigned)s_mash.d.flips, (unsigned)s_mash.d.flip_cancels,
+	       (unsigned)s_mash.d.err_max_q16, (unsigned)s_mash.d.silent_runs,
+	       (unsigned)s_mash_multi_runs, (unsigned)g_stem_mash_persists);
 	printk("XPORT blk=%u run=%u runmx=%u u=%u l=%u g=%u i=%u stall=%u all=%u stallmx=%u degr=%u\n",
 	       (unsigned)s_xp_diag.blocks, (unsigned)s_xp_diag.runs,
 	       (unsigned)s_xp_diag.runs_max, (unsigned)s_xp_diag.unity_runs,
@@ -11282,10 +12174,183 @@ static uint32_t s_nav_fail_seen;
 static uint8_t  s_nav_led_kind;      /* ST_LED_NAV_* */
 static uint32_t s_nav_led_t0;        /* k_uptime_get_32() when it was raised */
 
+/*
+ * ======================================================================
+ * st83: THE CONTROL THREAD'S SIDE OF A TRANSITION
+ * ======================================================================
+ */
+static st_mash_gest_t s_mash_gest;
+static uint8_t  s_mash_armed;       /* 0 no; 2 asked, waiting for the audio thread; 1 armed */
+static uint8_t  s_mash_fin;         /* ST_MASH_FIN_* asked for, waiting for it to be done */
+static uint32_t s_mash_t0;
+
+static void song_nav_show(uint8_t kind);
 static void song_nav_show(uint8_t kind)
 {
 	s_nav_led_kind = kind;
 	s_nav_led_t0 = k_uptime_get_32();
+}
+
+/*
+ * ARM THE NEXT SONG. Everything that can refuse does so here, before the
+ * audio thread hears of it: nothing to go to, no usable tempo or downbeat on
+ * either song, no ratio inside the envelope, a record whose geometry does not
+ * check out. On a refusal nothing has changed.
+ *
+ * The incoming song, its speed and the map are STAGED, and only then is the
+ * sequence moved -- the audio thread reads the stage after it sees that, so
+ * it never reads half of one.
+ */
+static st_mash_refusal_t mash_arm(void)
+{
+	const uint32_t pub = (uint32_t)atomic_get(&g_stem_mash_pub);
+	const uint32_t home_deck = (pub & ST_MASH_PUB_HOME) ? 1u : 0u;
+	st_mash_song_t home, next;
+	st_mash_match_t match;
+	st_stream_t chk;
+
+	if (s_mash_armed != 0u || (pub & ST_MASH_PUB_ACTIVE) != 0u ||
+	    atomic_get(&g_stem_song_selected) == 0 || !g_playing || g_xfer_mode ||
+	    (uint32_t)atomic_get(&g_nav_seq) != (uint32_t)atomic_get(&g_nav_done)) {
+		return ST_MASH_BUSY;
+	}
+	if (atomic_get(&g_stem_mash_next_ok) == 0) {
+		return ST_MASH_NO_NEXT;
+	}
+	next = g_stem_mash_next;
+	if (atomic_get(&g_stem_mash_next_ok) == 0) {
+		return ST_MASH_NO_NEXT;         /* it was being re-read under us */
+	}
+	memset(&home, 0, sizeof(home));
+	home.song_start_block = ST_STEM_GEOM.song_start_block;
+	home.song_block_count = ST_STEM_GEOM.song_block_count;
+	home.frames           = ST_STEM_GEOM.frames;
+	home.sector_count     = ST_STEM_GEOM.sector_count;
+	home.bpm_q8           = g_stem_mash_bpm_q8;
+	home.downbeat_frame   = g_stem_beat_timing.downbeat_frame;
+	home.pos              = (uint32_t)atomic_get(&g_lib_pos_pub);
+	if (next.pos == home.pos) {
+		return ST_MASH_NO_NEXT;
+	}
+	if (next.sector_count >= ST_STEM_MBOX_GEN_SPAN ||
+	    !st_stream_init(&chk, next.song_start_block, next.song_block_count, next.frames,
+			    next.sector_count, false)) {
+		return ST_MASH_BAD_SONG;
+	}
+	{
+		const st_mash_refusal_t r =
+			st_mash_match(&home, &next, (uint32_t)atomic_get(&g_stem_mash_mul_pub),
+				      st_pitch_ceiling_q16(), &match);
+
+		if (r != ST_MASH_OK) {
+			return r;
+		}
+	}
+	st_mash_map_begin(&g_stem_mash_stage_map, home_deck, &home, &next,
+			  (uint32_t)atomic_get(&g_stem_song_frame_pub), ST11_SAMPLE_RATE_HZ, &match);
+	g_stem_mash_stage_song = next;
+	g_stem_mash_stage_mul  = match.mul_q16;
+	st_mash_gest_reset(&s_mash_gest);
+	atomic_set(&g_stem_mash_pos_req, 0);
+	atomic_set(&g_stem_mash_finish_req, 0);
+	(void)atomic_add(&g_stem_mash_arm_seq, 1);
+	s_mash_armed = 2u;
+	s_mash_fin   = 0u;
+	s_mash_t0    = k_uptime_get_32();
+	printk("MASH arm: -> song %u, bpm %u.%02u -> %u.%02u, speed x%u.%03u (octave %d)\n",
+	       (unsigned)next.pos, (unsigned)(home.bpm_q8 >> 8),
+	       (unsigned)(((home.bpm_q8 & 0xFFu) * 100u) >> 8), (unsigned)(next.bpm_q8 >> 8),
+	       (unsigned)(((next.bpm_q8 & 0xFFu) * 100u) >> 8), (unsigned)(match.mul_q16 >> 16),
+	       (unsigned)(((match.mul_q16 & 0xFFFFu) * 1000u) >> 16), (int)match.octave);
+	return ST_MASH_OK;
+}
+
+static void mash_arm_press(void)
+{
+	const st_mash_refusal_t r = mash_arm();
+
+	if (r != ST_MASH_OK) {
+		s_mash_refusal = (uint8_t)r;
+		s_mash_refusals++;
+		song_nav_show(ST_LED_NAV_FAILED);
+		printk("MASH arm refused: %u\n", (unsigned)r);
+	}
+}
+
+/*
+ * Every control pass. Follows what the audio thread has done, moves the
+ * position, and ends the transition when it has reached either end:
+ *
+ *   AT THE INCOMING SONG, every stem open on it: that song becomes THE song
+ *   for everything that counts in frames -- the beat, the loop, the
+ *   selection. This is done only while no loop exists or is being captured,
+ *   so there is no loop window to carry from one song's frames into the
+ *   other's; a loop held through the end of a transition simply keeps the
+ *   hand-over waiting, and the audio is unaffected either way.
+ *
+ *   BACK AT THE OUTGOING SONG after a cancel: nothing changes hands.
+ */
+static void mash_housekeeping(void)
+{
+	const uint32_t now = k_uptime_get_32();
+	const uint32_t pub = (uint32_t)atomic_get(&g_stem_mash_pub);
+	uint32_t pos;
+
+	if (s_mash_armed == 2u) {
+		if ((pub & ST_MASH_PUB_ACTIVE) != 0u) {
+			s_mash_armed = 1u;
+			song_nav_show(ST_LED_NAV_MASH_ARM);
+		} else if ((uint32_t)(now - s_mash_t0) > 250u) {
+			s_mash_armed = 0u;      /* the transport was not running after all */
+			s_mash_refusal = (uint8_t)ST_MASH_BUSY;
+			s_mash_refusals++;
+			song_nav_show(ST_LED_NAV_FAILED);
+		}
+		return;
+	}
+	if (s_mash_armed == 0u) {
+		return;
+	}
+	if ((pub & ST_MASH_PUB_ACTIVE) == 0u) {
+		/* Over: finished as asked, or the song was changed under it. */
+		if (s_mash_fin == ST_MASH_FIN_COMPLETE) {
+			song_nav_show(ST_LED_NAV_NEXT);
+		} else if (s_mash_fin == ST_MASH_FIN_CANCEL) {
+			song_nav_show(ST_LED_NAV_MASH_CANCEL);
+		}
+		s_mash_armed = 0u;
+		s_mash_fin   = 0u;
+		st_mash_gest_reset(&s_mash_gest);
+		return;
+	}
+	pos = st_mash_gest_pos(&s_mash_gest, now);
+	if ((uint32_t)atomic_get(&g_stem_mash_pos_req) != pos) {
+		atomic_set(&g_stem_mash_pos_req, (atomic_val_t)pos);
+	}
+	if (s_mash_fin != 0u) {
+		return;
+	}
+	if (pos >= ST_MASH_POS_MAX && (pub & ST_MASH_PUB_ON_IN) != 0u &&
+	    !g_stem_ctl_out.loop_active && !g_stem_ctl_out.pin_valid) {
+		const uint32_t in_deck = (pub & ST_MASH_PUB_HOME) ? 0u : 1u;
+
+		g_stem_mash_bpm_q8 = g_stem_mash_stage_song.bpm_q8;
+		(void)st_beat_timing_init(&g_stem_beat_timing, g_stem_mash_stage_song.bpm_q8,
+					   g_stem_mash_stage_song.downbeat_frame,
+					   ST11_SAMPLE_RATE_HZ);
+		atomic_set(&g_stem_mash_ctl_deck, (atomic_val_t)in_deck);
+		atomic_set(&g_stem_song_frame_pub, atomic_get(&g_stem_mash_pos_pub[in_deck]));
+		atomic_set(&g_stem_mash_sel_req, (atomic_val_t)(g_stem_mash_stage_song.pos + 1u));
+		atomic_set(&g_stem_mash_finish_req, ST_MASH_FIN_COMPLETE);
+		s_mash_fin = ST_MASH_FIN_COMPLETE;
+		printk("MASH complete: song %u is the song\n",
+		       (unsigned)g_stem_mash_stage_song.pos);
+	} else if (s_mash_gest.cancelling != 0u && pos == 0u &&
+		   (pub & ST_MASH_PUB_ON_HOME) != 0u) {
+		atomic_set(&g_stem_mash_finish_req, ST_MASH_FIN_CANCEL);
+		s_mash_fin = ST_MASH_FIN_CANCEL;
+		printk("MASH cancelled\n");
+	}
 }
 
 /* Every control pass, FUNCTION down or not. */
@@ -11516,6 +12581,20 @@ static void led_service(void)
 		in.nav_ms = nav_el;
 		in.nav_loading = (uint32_t)atomic_get(&g_nav_seq) != (uint32_t)atomic_get(&g_nav_done);
 	}
+	/* st83: A TRANSITION IN PROGRESS -- which stems are on the incoming
+	 * song, and which are part way across. */
+	{
+		const uint32_t mp = (uint32_t)atomic_get(&g_stem_mash_pub);
+
+		if ((mp & ST_MASH_PUB_ACTIVE) != 0u) {
+			const uint32_t decks = (mp >> ST_MASH_PUB_LANE_SHIFT) & 0xFu;
+
+			in.mash_on = true;
+			in.mash_in_mask = (uint8_t)((mp & ST_MASH_PUB_HOME) ? (~decks & 0xFu) : decks);
+			in.mash_moving_mask = (uint8_t)(~(mp >> ST_MASH_PUB_OPEN_SHIFT) & 0xFu);
+			in.mash_ms = k_uptime_get_32();
+		}
+	}
 #endif
 	/* A PARAMETER BEING MOVED shows as a bar on the side row for as long as
 	 * the Volume press is the overlay's, and for ST_LED_PARAM_LINGER_MS
@@ -11678,6 +12757,11 @@ static void stem_ctl_apply(void)
 			   (atomic_val_t)(o->pin_entry_frame / ST11_FRAMES_PER_SECTOR));
 		atomic_set(&g_stem_loop_pin_want[ST_LOOP_PIN_EXIT],
 			   (atomic_val_t)(o->pin_exit_frame / ST11_FRAMES_PER_SECTOR));
+		/* st83: the same two, unrounded, for a stem on another song. */
+		atomic_set(&g_stem_loop_pin_want_fr[ST_LOOP_PIN_ENTRY],
+			   (atomic_val_t)o->pin_entry_frame);
+		atomic_set(&g_stem_loop_pin_want_fr[ST_LOOP_PIN_EXIT],
+			   (atomic_val_t)o->pin_exit_frame);
 	} else {
 		atomic_set(&g_stem_loop_pin_want[ST_LOOP_PIN_ENTRY], -1);
 		atomic_set(&g_stem_loop_pin_want[ST_LOOP_PIN_EXIT], -1);
@@ -13114,6 +14198,7 @@ int main(void)
 		 * who owns FUNCTION + Volume this pass, and whether a pending
 		 * "previous" has just been made stale. */
 		song_nav_housekeeping();
+		mash_housekeeping();    /* st83 */
 #endif
 
 		/* FUNCTION button: a SHORT tap changes song; a long HOLD powers off
@@ -13450,14 +14535,38 @@ int main(void)
 				 * control down, and stops that clock by itself.
 				 */
 				{
-					const int nav_dir = g_stem_fx_out.vol_plus_fire ? 1
-							  : g_stem_fx_out.vol_minus_fire ? -1 : 0;
+					/*
+					 * st83: VOL+ IS NOW A TAP OR A HOLD
+					 * (st_mash_gest_fnvol()). Let go inside
+					 * ST_MASH_HOLD_MS it is "next song", as it
+					 * was, on the release; held, it arms the
+					 * next song for a stem-by-stem transition.
+					 * VOL- is exactly what it was unless a
+					 * transition is armed, where held it
+					 * cancels. The pair still has to belong to
+					 * navigation: a loop or the FX overlay
+					 * keeps it, and neither gesture exists
+					 * there.
+					 */
+					st_mash_gest_out_t mg;
 
-					if (nav_dir != 0 &&
-					    st_fnvol_owner(g_stem_ctl_out.loop_active,
-							   g_stem_fx_out.fx_open) == ST_FNVOL_NAV) {
+					st_mash_gest_fnvol(&s_mash_gest,
+						st_fnvol_owner(g_stem_ctl_out.loop_active,
+							       g_stem_fx_out.fx_open) == ST_FNVOL_NAV,
+						vb == VOL_UP, vb == VOL_DOWN,
+						g_stem_fx_out.vol_minus_fire,
+						s_mash_armed == 1u, k_uptime_get_32(), &mg);
+					if (mg.arm) {
 						combo_seen = 1;
-						song_nav_press(nav_dir);
+						mash_arm_press();
+					}
+					if (mg.cancel && s_mash_fin == 0u) {
+						combo_seen = 1;
+						st_mash_gest_cancel(&s_mash_gest, k_uptime_get_32());
+					}
+					if (mg.nav_dir != 0) {
+						combo_seen = 1;
+						song_nav_press(mg.nav_dir);
 					}
 				}
 				/* A held VOL+ / VOL- is navigation's button for as
@@ -14322,12 +15431,37 @@ int main(void)
 				const bool pitch_owns_rocker =
 					atomic_get(&g_stem_song_selected) != 0;
 
+				{
+					/* st83: FUNCTION is up, so a VOL+ that was
+					 * being timed with it is over -- a tap, if
+					 * it had not yet armed. */
+					const int fn_nav = st_mash_gest_fn_up(&s_mash_gest);
+
+					if (fn_nav != 0) {
+						song_nav_press(fn_nav);
+					}
+				}
+
 				if (pitch_owns_rocker) {
 					const uint32_t pnow = k_uptime_get_32();
 
 					if (dir != 0 && vcommit != vbefore) {
 						(void)st_pitch_click(&s_stem_pitch,
 								      dir, pnow);
+					}
+					if (s_mash_armed == 1u &&
+					    st_mash_gest_rocker(&s_mash_gest, dir, pnow) &&
+					    s_stem_pitch.pend_dir == (int8_t)dir) {
+						/* st83: WITH A TRANSITION ARMED, THE
+						 * ROCKER HELD MOVES IT. A click is still
+						 * a pitch click: it is committed by
+						 * st_pitch_tick() once its double-click
+						 * window has passed, and
+						 * ST_MASH_ROCKER_HOLD_MS is inside that
+						 * window -- so a press that has turned
+						 * out to be a hold withdraws the click
+						 * it began, before it was ever applied. */
+						s_stem_pitch.pend_dir = 0;
 					}
 					(void)st_pitch_tick(&s_stem_pitch, pnow);
 					dir = 0;   /* the classic path sees no click */

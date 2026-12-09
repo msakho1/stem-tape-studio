@@ -265,7 +265,10 @@ REQUIRED_CALLS = {
         # four fills per span, and requiring the run form is what stops a
         # regression to one-group-per-read (5147 us against a 7083 us span).
         "st_stem_mbox_producer_next_run",
-        "st_stem_mbox_publish_ready",
+        # st83: published UNDER THE GENERATION IT WAS READ FOR. A stem can be
+        # pointed at another song while a read for the old one is in flight;
+        # the plain publish would file that read under the new song.
+        "st_stem_mbox_publish_ready_gen",
         "st_beat_timing_init",
     ],
     "audio_thread": [
@@ -583,6 +586,114 @@ def substrings_in_function(lines: list[str], func_of_line: dict[int, str | None]
             continue
         kept.append(line)
     return "\n".join(kept)
+
+
+def _st83_ok(sab, full_src, render_code, main_c_path):
+    """The st83 wiring, main.c against tests/test_mash_gate.c. See the item's own
+    text in main() for what each group of conditions says."""
+    src_dir = os.path.dirname(main_c_path)
+    mg = strip_c_comments(open(os.path.join(src_dir, "..", "tests", "test_mash_gate.c"),
+                               errors="ignore").read())
+    mash_h = strip_c_comments(open(os.path.join(src_dir, "st_mash.h"), errors="ignore").read())
+    fx_c = "".join(open(os.path.join(src_dir, f), errors="ignore").read()
+                   for f in ("st_fx.c", "st_fx.h", "st_fx_ctl.c", "st_fx_ctl.h"))
+
+    def order(text, *needles):
+        pos = [text.find(n) for n in needles]
+        return all(p >= 0 for p in pos) and pos == sorted(pos)
+
+    def once(text, needle):
+        return text.count(needle) == 1
+
+    main_calls = (
+        "mash_block_begin(xdir, s_stem_pin_adopted);",
+        "st_mash_lane_resize_rev(&s_mash, g_stem_stream, s_mash_ctl, lpc_lo, lpc_hi,",
+        "st_mash_lane_converge(&s_mash, g_stem_stream, s_stem_transport,",
+        "st_mash_lane_bounds(&s_mash, g_stem_stream, resident, needed,",
+        "st_mash_lane_commit(&s_mash, g_stem_stream, stem_used, resident, quiet,",
+        "st_mash_lane_backstop(&s_mash, g_stem_stream, s_mash_ctl, lpc_on, lpc_lo, lpc_hi,",
+    )
+    rig_calls = (
+        "block_begin(xdir);",
+        "st_mash_lane_resize_rev(&M, S, CTL, lpc_lo, lpc_hi, FRAC, PV);",
+        "st_mash_lane_converge(&M, S, TRANSPORT, FRAC, PV, xdir);",
+        "st_mash_lane_bounds(&M, S, resident, needed, CTL, lpc_on, lpc_lo,",
+        "st_mash_lane_commit(&M, S, stem_used, resident, quiet, FRAC, PV, xdir);",
+        "st_mash_lane_backstop(&M, S, CTL, lpc_on, lpc_lo, lpc_hi, FRAC, PV);",
+    )
+    begin = code_only_text(full_src, "static void mash_block_begin(")
+    rig_begin = mg[mg.find("static void block_begin(int xdir)"):mg.find("static void end_of_song(void)")]
+    engine = ("st_mash_mul_reset(", "st_mash_arm(", "st_mash_finish(", "st_mash_env_step(",
+              "st_mash_switch_lane(")
+    libsvc = code_only_text(full_src, "static void mash_lib_service(")
+    persist = code_only_text(full_src, "static void mash_persist_service(")
+    return bool(
+        # the speeds
+        once(sab, "if (s_mash.active || st_mash_mul_max(&s_mash) != ST_RS_ONE) {") and
+        once(sab, "base_q16 = mash_base_rate(base_q16, scr_on);") and
+        once(sab, "rate_q16 = st_mash_rate_of(base_q16, st_mash_mul_clock(&s_mash));") and
+        order(sab, "st_scr_xport_block(", "uint32_t base_q16 = rate_q16;",
+              "const uint32_t seam_src = st_rs_src_for_out(ST_SEAM_FRAMES, rate_q16);") and
+        # the hooks, once each, in order, between the transport's own steps
+        all(once(full_src, c) for c in main_calls) and
+        order(sab, "st_xport_turn(", main_calls[0], "st_xport_lap_note(",
+              "st_xport_resize_rev(", main_calls[1], "st_xport_wrap_jump(", main_calls[2],
+              "needed[sk] = st_stream_required_sector(", "st_xport_policy(", "st_xport_bounds(",
+              main_calls[3], "stem_render_run(grp", "st_xport_commit(", main_calls[4],
+              "st_xport_backstop(", main_calls[5], "if (eof_seen && !lp_on) {") and
+        # ...and the gate's audio block the same
+        all(once(mg, c) for c in rig_calls) and
+        order(mg, "st_xport_turn(S, TRANSPORT,", rig_calls[0], "st_xport_lap_note(&LAP",
+              "st_xport_resize_rev(S,", rig_calls[1], "st_xport_wrap_jump(S,", rig_calls[2],
+              "needed[sk] = st_stream_required_sector(", "st_xport_policy(&POL", "st_xport_bounds(S,",
+              rig_calls[3], "render_run(grp,", "st_xport_commit(S,", rig_calls[4],
+              "st_xport_backstop(S,", rig_calls[5], "if (eof_seen && !lp_on) {") and
+        order(begin, *engine) and order(rig_begin, *engine) and
+        "pin_adopted[k] = false;" in begin and "mash_after_flip();" in begin and
+        # the renderer
+        all(n in render_code for n in ("st_rs_cursor_part(", "st_rs_cursor_index_m(",
+                                        "st_rs_cursor_advance_m(")) and
+        "const bool locked = !unity && !multi &&" in render_code and
+        "const uint32_t group = (!unity && !locked && !multi)" in render_code and
+        order(render_code, "st_sscr_frame(&s_sscr,", "if (xf_mask != 0u) {",
+              "st_mash_xf_frame(&s_mash.xf[xs], &s_mash_xf, xs, f,",
+              "st_stem_mix_frame_prepared_inline(&frame, prep, &stem_l, &stem_r);") and
+        # the filter and the rack do not know each other
+        "st_fx" not in mash_h and "s_fx" not in mash_h and "mash" not in fx_c and
+        not re.search(r"\b(?:g_stem_fx|s_fx_[a-z_]+)\b", begin) and
+        # a loaded song is simply the song
+        "st_mash_set_home(&s_mash, &home);" in code_only_text(full_src, "static bool stem_streams_init(") and
+        # the streamer reads each stem's own song, and the selection is not written while playing
+        once(full_src, "st_stem_mbox_publish_ready_gen(") and
+        "st_stem_mbox_publish_ready_gen(&MB[k], in->first + i," in mg and
+        "const uint32_t src_gen = st_stem_mbox_generation(&MB[k]);" in mg and
+        "st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), (uint32_t)(sel - 1), false);" in libsvc and
+        ", true)" not in libsvc and "emmc_write" not in libsvc and
+        order(persist, "g_playing", "atomic_set(&g_nav_hold, 1);",
+              "if (atomic_get(&g_nav_quiet) != 0 && !g_playing) {", "stem_loop_pins_drop();",
+              "st_lib_select(&g_lib, &g_lib_io, xfer_scratch(), g_lib.sel_pos, true);",
+              "atomic_set(&g_nav_hold, 0);") and
+        len(re.findall(r"st_lib_select\([^;]*true\);", full_src)) == 2
+    )
+
+
+def code_only_text(full_src, signature):
+    """The comment-stripped body of the function whose definition starts with
+    `signature`, by brace matching."""
+    src = strip_c_comments(full_src)
+    i = src.find(signature)
+    if i < 0:
+        return ""
+    j = src.find("{", i)
+    depth = 0
+    for k in range(j, len(src)):
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[i:k + 1]
+    return ""
 
 
 def main() -> int:
@@ -1655,8 +1766,18 @@ def main() -> int:
     str_code = code_only(substrings_in_function(lines, func_of_line,
                                                 "streamer_thread"))
     p_claim = str_code.find("st_stem_mbox_producer_claim(")
-    p_read = str_code.find("stem_read_groups(ST_STEM_GEOM.song_start_block")
-    if 0 <= p_claim < p_read and "g_stem_loop_pin_busy[region]" in str_code:
+    # st83: THE STEM'S OWN SONG, snapshotted with the ring generation on
+    # either side of it -- not the transport's, which during a transition is
+    # a different song from the one this stem is reading.
+    p_read = str_code.find("stem_read_groups(src_start,")
+    p_gen = str_code.find("const uint32_t src_gen = st_stem_mbox_generation(&g_stem_mbox[stem]);")
+    if (0 <= p_gen < p_claim < p_read and "g_stem_loop_pin_busy[region]" in str_code and
+            "const uint32_t src_start = g_stem_stream[stem].song_start_block;" in str_code and
+            "const uint32_t src_secs = g_stem_stream[stem].sector_count;" in str_code and
+            re.search(r"if \(st_stem_mbox_generation\(&g_stem_mbox\[stem\]\) != src_gen\) \{\s*continue;",
+                      str_code) and
+            re.search(r"st_stem_mbox_publish_ready_gen\(\s*&g_stem_mbox\[stem\], first \+ i,\s*"
+                      r"st_stem_mbox_slot_of\(first \+ i\), src_gen\);", str_code)):
         report.append("- present: `streamer_thread()` claims the target slots "
                        "(`st_stem_mbox_producer_claim()`) BEFORE reading into "
                        "them, and does not drop or re-base a loop pin region the "
@@ -1857,8 +1978,16 @@ def main() -> int:
                       r"ST_PL_REFILL_GROUPS\);", blk_code) and
             re.search(r"cmd_dir\s*=\s*\(s_scr\.target_q16\s*<\s*0\)\s*\?\s*-1\s*:\s*"
                       r"\(s_scr\.target_q16\s*>\s*0\)\s*\?\s*1\s*:\s*0;", blk_code) and
-            re.search(r"ST_STEM_GEOM\.sector_count,\s*ST_PL_REFILL_GROUPS,\s*want_dir,", blk_code) and
-            re.search(r"st_xport_back_req\(lp_hi,\s*ST_PL_REFILL_GROUPS\)", blk_code) and
+            # st83: each stem's request is bounded by ITS OWN song's length,
+            # and the far side of a backward wrap is the top of ITS OWN window
+            # -- which for a stem of the clock's song is lp_hi, as before.
+            re.search(r"g_stem_stream\[sk\]\.sector_count,\s*ST_PL_REFILL_GROUPS,\s*"
+                      r"g_stem_stream\[sk\]\.foreign\s*"
+                      r"\? st_xport_want_dir\(&g_stem_stream\[sk\], xdir,\s*cmd_dir, ST_PL_REFILL_GROUPS\)\s*"
+                      r": want_dir,", blk_code) and
+            re.search(r"st_xport_back_req\(mash_lane_hi\(sk,\s*lpc_on,\s*lpc_lo,\s*lpc_hi,\s*lp_hi\),"
+                      r"\s*ST_PL_REFILL_GROUPS\)", blk_code) and
+            re.search(r"if \(!g_stem_stream\[k\]\.foreign\) \{\s*return clock_hi;", full_src) and
             re.search(r"st_stem_mbox_producer_next_run\([^;]*ST_PL_REFILL_GROUPS,", full_src) and
             all(t not in full_src for t in ("st_xport_want_scratch", "st_xport_scratch_keep",
                                             "g_stem_refill_run", "st_scr_fader_fold",
@@ -1956,8 +2085,9 @@ def main() -> int:
                       r"st_rs_out_frames\(run,\s*frac_max,\s*run_rate\)", blk_code),
         "the FX rack is still prepared from the PITCH, not from the hand's velocity "
         "-- it is told nothing about the scratch":
+            # st83: the pitch, at the speed the song itself is played at.
             re.search(r"st_fx_prepare\(&g_stem_fx,\s*g_stem_beat_timing\.frames_per_beat,\s*"
-                      r"pitch_q16,", blk_code) and
+                      r"st_mash_rate_of\(pitch_q16,\s*s_mash\.mul_q16\[s_mash_ctl\]\),", blk_code) and
             "scr" not in "".join(re.findall(r"st_fx_[a-z_]+\([^;]*;", blk_code)),
         "the hand is taken off the tape wherever the transport stops existing: the "
         "reel at rest (before the heads are stopped), a song reload, and the end of "
@@ -2091,8 +2221,13 @@ def main() -> int:
                       r"\(v_tr->state == ST_STREAM_PLAYING\s*\|\|\s*"
                       r"v_tr->state == ST_STREAM_UNDERRUN\),\s*"
                       r"\(uint32_t\)atomic_get\(&g_stem_reverse_pub\),\s*"
-                      r"v_tr->song_frame,\s*ST_STEM_GEOM\.frames,\s*v_on,\s*v_lo,\s*v_hi,\s*"
-                      r"g_stem_mbox,\s*ST_STEM_GEOM\.sector_count\);", blk_code) and
+                      r"v_pos,\s*v_frames,\s*v_on,\s*v_lo,\s*v_hi,\s*"
+                      r"g_stem_mbox,\s*v_secs\);", blk_code) and
+            # st83: ...which are the transport's own unless the stem under
+            # the hand is playing the other song of a transition.
+            re.search(r"uint32_t v_pos = v_tr->song_frame;\s*"
+                      r"uint32_t v_frames = ST_STEM_GEOM\.frames;\s*"
+                      r"uint32_t v_secs = ST_STEM_GEOM\.sector_count;", blk_code) and
             re.search(r"!scr_on\s*&&\s*\(C\.scr_cmd & ST_SCR_CMD_ON\) == 0u\s*&&\s*"
                       r"\(S\[TRANSPORT\]\.state == ST_STREAM_PLAYING\s*\|\|\s*"
                       r"S\[TRANSPORT\]\.state == ST_STREAM_UNDERRUN\),", _tg),
@@ -2112,7 +2247,7 @@ def main() -> int:
             re.search(r"if\s*\(st_sscr_lane_active\(&s_sscr, sk\)\s*\|\|\s*"
                       r"\(!g_stem_stream\[sk\]\.reverse\s*&&\s*"
                       r"st_sscr_lane_waiting\(&s_sscr, &g_stem_mbox\[sk\], sk, needed\[sk\],\s*"
-                      r"ST_STEM_GEOM\.sector_count\)\)\)\s*\{\s*resident\[sk\] = false;\s*"
+                      r"g_stem_stream\[sk\]\.sector_count\)\)\)\s*\{\s*resident\[sk\] = false;\s*"
                       r"continue;", blk_code) and
             0 <= p_resid < p_settle < p_policy < p_cb < p_commit < p_ce and
             re.search(r"st_xport_policy\(&s_xp_policy, g_stem_stream, s_stem_transport,\s*"
@@ -2191,7 +2326,7 @@ def main() -> int:
     refr = code_only(substrings_in_function(lines, func_of_line, "xfer_v11_refresh_session"))
     p_hk = main_code.find("song_nav_housekeeping();")
     p_fnb2 = main_code.find("if (pwr_pressed() && !g_stem_ctl_out.function_consumed) {")
-    p_site = main_code.find("song_nav_press(nav_dir);")
+    p_site = main_code.find("song_nav_press(mg.nav_dir);")
     p_chop = main_code.find("if (vb == cp_cand) { if (cp_cnt < 1000) cp_cnt++; }")
     p_step = lab.find("st_nav_audio_step(&s_nav_audio,")
     p_rld = lab.find("atomic_set(&g_stem_reload_req, 0);")
@@ -2215,9 +2350,10 @@ def main() -> int:
         "atomic_set(&g_nav_quiet, 0);",
         "atomic_set(&g_nav_hold, 0);")]
     N = {
-        "FUNCTION + VOL+/VOL- reaches navigation in main()'s FUNCTION branch, from "
-        "the overlay's two fire edges -- the one-per-press edge the loop resize and "
-        "the target walk use -- and only when st_fnvol_owner() says neither a loop "
+        "FUNCTION + VOL+/VOL- reaches navigation in main()'s FUNCTION branch through "
+        "st_mash_gest_fnvol() (st83: VOL+ is a tap -- next song, on the release -- or "
+        "a hold, which arms a transition; VOL- is the overlay's fire edge unless a "
+        "transition is armed) -- and only when st_fnvol_owner() says neither a loop "
         "nor the open FX overlay owns the gesture; it spends the FUNCTION press, "
         "sits BELOW the master-scratch and stem-scratch session blocks (a hand on "
         "the tape or on a stem leaves by `continue` before it), and above the "
@@ -2225,22 +2361,31 @@ def main() -> int:
             0 <= p_fnb2 < p_site < p_chop and
             m_scr is not None and m_sscr is not None and
             m_scr.start() < m_sscr.start() < p_site and
-            re.search(r"const int nav_dir = g_stem_fx_out\.vol_plus_fire \? 1\s*"
-                      r": g_stem_fx_out\.vol_minus_fire \? -1 : 0;\s*"
-                      r"if \(nav_dir != 0 &&\s*"
+            re.search(r"st_mash_gest_fnvol\(&s_mash_gest,\s*"
                       r"st_fnvol_owner\(g_stem_ctl_out\.loop_active,\s*"
-                      r"g_stem_fx_out\.fx_open\) == ST_FNVOL_NAV\) \{\s*"
-                      r"combo_seen = 1;\s*song_nav_press\(nav_dir\);", main_code) and
+                      r"g_stem_fx_out\.fx_open\) == ST_FNVOL_NAV,\s*"
+                      r"vb == VOL_UP, vb == VOL_DOWN,\s*"
+                      r"g_stem_fx_out\.vol_minus_fire,\s*"
+                      r"s_mash_armed == 1u, k_uptime_get_32\(\), &mg\);", main_code) and
+            re.search(r"if \(mg\.nav_dir != 0\) \{\s*combo_seen = 1;\s*"
+                      r"song_nav_press\(mg\.nav_dir\);", main_code) and
+            re.search(r"if \(mg\.arm\) \{\s*combo_seen = 1;\s*mash_arm_press\(\);", main_code) and
+            # A press whose FUNCTION came up first is still a tap, in the
+            # pass with FUNCTION up -- the third and last call site.
+            re.search(r"const int fn_nav = st_mash_gest_fn_up\(&s_mash_gest\);\s*"
+                      r"if \(fn_nav != 0\) \{\s*song_nav_press\(fn_nav\);", main_code) and
             re.search(r"if \(vb == VOL_UP \|\| vb == VOL_DOWN\) \{\s*"
                       r"cp_cand = VOL_NONE; cp_cnt = 0;\s*midi_service\(\);\s*"
                       r"led_service\(\);\s*k_msleep\(25\);\s*continue;", main_code) and
-            len(re.findall(r"\bsong_nav_press\(", full_src)) == 2,
-        "the same rule the gate's control pass applies: its navigation block is "
-        "gated on the same owner test and takes the same two edges":
-            re.search(r"const int dir = R\.fxo\.vol_plus_fire \? 1 : "
-                      r"R\.fxo\.vol_minus_fire \? -1 : 0;\s*"
-                      r"if \(dir != 0 && st_fnvol_owner\(loop_active, R\.fxo\.fx_open\) "
-                      r"== ST_FNVOL_NAV\)", _ng) and
+            len(re.findall(r"\bsong_nav_press\(", full_src)) == 3,
+        "the same rule the gate's control pass applies: its navigation block makes "
+        "the same call with the same owner test, the same two buttons and the same "
+        "fire edge":
+            re.search(r"st_mash_gest_fnvol\(&R\.mg,\s*"
+                      r"st_fnvol_owner\(loop_active, R\.fxo\.fx_open\) == ST_FNVOL_NAV,\s*"
+                      r"vol == 1, vol == -1,\s*R\.fxo\.vol_minus_fire,\s*"
+                      r"R\.mash_armed, \(uint32_t\)R\.now, &mg\);", _ng) and
+            re.search(r"const int fn_nav = st_mash_gest_fn_up\(&R\.mg\);", _ng) and
             re.search(r"if \(st_fnvol_owner\(loop_active, R\.fxo\.fx_open\) != "
                       r"ST_FNVOL_NAV\) \{\s*st_nav_cancel\(&R\.nav\);", _ng),
         "navigation's bookkeeping runs every control pass, FUNCTION down or not, "
@@ -2612,6 +2757,19 @@ def main() -> int:
             "st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, lp_hi," in _xg_test and
             0 <= _xg_test.find("st_xport_lap_note(&LAP") < _xg_test.find("st_xport_resize_arm(lp_on, LAP.entry_lap")
               < _xg_test.find("if (st_xport_wrap_arm(lp_on, &JUMP_PEND"),
+        "STEM-BASED TRANSITIONS (st83): the audio block gives each song its own speed "
+        "only when a transition is or has been in play; takes the transition's block "
+        "after the turn and before the run loop; in the run loop puts the lanes of "
+        "the other song on the map AFTER the clock has done its jumping, bounds them "
+        "after the transport's own bounds, commits them after its commit and wraps "
+        "them after its backstop -- each exactly once; the renderer walks them at "
+        "their own rates and runs the transition filter after the stem scratch's "
+        "voice and before the mixer; the filter knows nothing of the FX rack and the "
+        "rack nothing of it; a loaded song is simply the song; the selection a "
+        "transition leaves is changed in RAM and written only with the audio thread "
+        "stood down and nothing playing -- and tests/test_mash_gate.c's audio block "
+        "makes the same calls in the same order":
+            _st83_ok(sab, full_src, render_code, main_c_path),
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
         "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
         "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "
@@ -2693,7 +2851,11 @@ def main() -> int:
     #      PITCH (not the inertia-scaled rate), the mask and the parameters.
     prep_calls = re.findall(r"st_fx_prepare\(([^;]*?)\);", blk_code, flags=re.S)
     prep_args = " ".join(prep_calls[0].split()) if len(prep_calls) == 1 else ""
-    want_prep = ("&g_stem_fx, g_stem_beat_timing.frames_per_beat, pitch_q16, "
+    # st83: "the pitch" is the pitch times the song's own speed -- one unless
+    # a transition matched this song's tempo to another's, in which case the
+    # beat the rack keeps time to is that much faster or slower too.
+    want_prep = ("&g_stem_fx, g_stem_beat_timing.frames_per_beat, "
+                 "st_mash_rate_of(pitch_q16, s_mash.mul_q16[s_mash_ctl]), "
                  "s_fx_active_mask, s_fx_macro")
     p_pitch = blk_code.find("const uint32_t pitch_q16")
     p_prep = blk_code.find("st_fx_prepare(")
