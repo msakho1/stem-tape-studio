@@ -451,6 +451,8 @@ typedef struct {
 	uint32_t lat_last;        /* blocks from a switch to that lane's first audio */
 	uint32_t lat_max;
 	uint32_t silent_runs;     /* a foreign lane that should sound, rendered silent */
+	uint32_t overs;           /* st84: a song ran out and the other took the clock */
+	uint32_t ends;            /* st84: playback ended with a transition in progress */
 } st_mash_diag_t;
 
 /* How far a slaved lane may be from the map before it is moved rather than
@@ -464,6 +466,7 @@ typedef struct {
 	bool     active;
 	uint8_t  home;                        /* the deck of the song that is "the song" */
 	uint8_t  clock;                       /* the deck the master lane plays */
+	uint8_t  over;                        /* st84: the OUTGOING song has run out */
 	uint8_t  lane_deck[ST_MASH_STEMS];
 	uint8_t  lane_off[ST_MASH_STEMS];     /* mapped position is outside its song */
 	uint8_t  lane_wait[ST_MASH_STEMS];    /* switched; its audio has not arrived */
@@ -487,6 +490,7 @@ static inline void st_mash_reset(st_mash_t *m)
 	m->active = false;
 	m->home   = 0u;
 	m->clock  = 0u;
+	m->over   = 0u;
 	m->pos_q8 = 0u;
 	m->mul_q16[0] = ST_RS_ONE;
 	m->mul_q16[1] = ST_RS_ONE;
@@ -573,6 +577,7 @@ static inline void st_mash_arm(st_mash_t *m, const st_mash_song_t *to, uint32_t 
 	m->mul_q16[in] = mul_to_q16;
 	m->map         = *map;
 	m->clock       = m->home;
+	m->over        = 0u;
 	m->pos_q8      = 0u;
 	for (k = 0u; k < ST_MASH_STEMS; k++) {
 		m->lane_deck[k] = m->home;
@@ -1282,6 +1287,7 @@ static inline bool st_mash_finish(st_mash_t *m, st_stream_t s[], uint32_t deck)
 	}
 	m->home   = (uint8_t)deck;
 	m->active = false;
+	m->over   = 0u;
 	m->pos_q8 = 0u;
 	for (k = 0u; k < ST_MASH_STEMS; k++) {
 		s[k].foreign    = false;
@@ -1290,6 +1296,116 @@ static inline bool st_mash_finish(st_mash_t *m, st_stream_t s[], uint32_t deck)
 		m->lane_err[k]  = 0;
 	}
 	return true;
+}
+
+/*
+ * ======================================================================
+ * st84: A SONG RUNS OUT IN THE MIDDLE OF A MASHUP
+ * ======================================================================
+ * st83 ended playback when the CLOCK's song ended -- whatever else was on
+ * the mixer. But a transition is made near the end of the outgoing song,
+ * and the clock stays on the outgoing song for as long as one of its stems
+ * is still playing forward: so the ordinary way to use this -- bring the
+ * drums and bass of the next song in and let the old one play out -- ran
+ * into the old song's last frame and stopped the transport, with the next
+ * song's stems in full flight. And it stopped it with two songs still
+ * assigned to the lanes, so the PLAY that followed rewound both.
+ *
+ * THE RULE NOW. The end of a song is the end of THAT SONG:
+ *
+ *   - if a stem of the other song is playing forward, it takes the clock
+ *     (st_mash_flip(): no seek, nothing audible moves) and playback goes
+ *     on. The stems still assigned to the song that ended are parked on its
+ *     last frame, silent -- exactly what a stem of the incoming song does
+ *     when ITS song runs out -- and they come back if the tape is wound back
+ *     inside it. The performer's position is not touched: those stems cross
+ *     when they are sent across;
+ *
+ *   - if nothing else is playing, this IS the end of playback, and the
+ *     transition ends with it (st_mash_end()): every lane is pointed at the
+ *     song the clock was on, which becomes the song. One song, parked at its
+ *     end, as after any song -- so a PLAY restarts one song.
+ */
+
+/*
+ * The clock's song has just ended (st_xport_commit() said so, and no loop
+ * holds it). True if a lane of the other song took the clock: `*tr` is the
+ * new transport lane and the block goes on. False: there is nobody to take
+ * it.
+ */
+static inline bool st_mash_song_over(st_mash_t *m, st_stream_t s[], uint32_t *tr,
+				      uint32_t frac[], bool prev_valid[], uint8_t *pend,
+				      st_seam_t *seam)
+{
+	uint32_t k, nm = ST_MASH_STEMS;
+
+	if (!m->active) {
+		return false;
+	}
+	for (k = 0u; k < ST_MASH_STEMS; k++) {
+		if (s[k].foreign && !s[k].reverse && m->lane_off[k] == 0u && st_mash_live(&s[k])) {
+			nm = k;
+			break;
+		}
+	}
+	if (nm == ST_MASH_STEMS) {
+		return false;
+	}
+	/* The forward lanes of the song that ended: off the end of it. On its
+	 * LAST frame, not one past it -- a head at `frames` is what "the song
+	 * has ended" means to everything else, and this song is not the song. */
+	for (k = 0u; k < ST_MASH_STEMS; k++) {
+		if (s[k].foreign || s[k].reverse) {
+			continue;
+		}
+		(void)st_stream_seek(&s[k], s[k].frames - 1u);
+		m->lane_off[k] = 1u;
+		frac[k]        = 0u;
+		prev_valid[k]  = false;
+		m->d.parks++;
+	}
+	if (m->clock == m->home) {
+		m->over = 1u;
+	}
+	st_mash_flip(m, s, nm, frac, prev_valid, pend, seam);
+	*tr = nm;
+	m->d.overs++;
+	return true;
+}
+
+/*
+ * Playback has ended with a transition in progress: the song is the one the
+ * clock was on, and every lane is its lane. The caller parks all four heads
+ * at the end of it (stem_streams_end_of_song()), as for any song.
+ */
+static inline void st_mash_end(st_mash_t *m, st_stream_t s[], st_stem_mbox_t mb[])
+{
+	const uint32_t d = m->clock;
+	const st_mash_song_t *const g = &m->song[d];
+	uint32_t k;
+
+	if (!m->active) {
+		return;
+	}
+	for (k = 0u; k < ST_MASH_STEMS; k++) {
+		if (m->lane_deck[k] != d &&
+		    st_stream_resource(&s[k], g->song_start_block, g->song_block_count, g->frames,
+				       g->sector_count, 0u)) {
+			st_stem_mbox_switch_source(&mb[k], 0u);
+			m->lane_deck[k] = (uint8_t)d;
+		}
+		s[k].foreign    = false;
+		m->lane_off[k]  = 0u;
+		m->lane_wait[k] = 0u;
+		m->lane_dir[k]  = 0;
+		m->lane_err[k]  = 0;
+		m->open[k]      = (uint16_t)ST_MASH_OPEN_FULL;
+	}
+	m->home   = (uint8_t)d;
+	m->active = false;
+	m->over   = 0u;
+	m->pos_q8 = 0u;
+	m->d.ends++;
 }
 
 /* The performer's reset: the song goes back to its own tempo. Refused while

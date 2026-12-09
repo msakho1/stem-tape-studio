@@ -25,7 +25,9 @@ SRC = "firmware/stemtape_player/src"
 TESTS = "firmware/stemtape_player/tests"
 GATE = f"{TESTS}/test_mash_gate.c"
 DEPS = [f"{SRC}/st_stem_stream.c", f"{SRC}/st_stem_bufmbox.c", f"{SRC}/st_planar.c",
-        f"{SRC}/st_sector_v11.c", f"{SRC}/st_crc32.c", f"{SRC}/st_checksum32.c"]
+        f"{SRC}/st_sector_v11.c", f"{SRC}/st_crc32.c", f"{SRC}/st_checksum32.c",
+        f"{SRC}/st_pitch.c"]
+PITCH = f"{SRC}/st_pitch.c"
 MASH = f"{SRC}/st_mash.h"
 GEST = f"{SRC}/st_mash_gest.h"
 MBOX = f"{SRC}/st_stem_bufmbox.c"
@@ -193,6 +195,93 @@ MUTATIONS = [
      ["-DMG_SCR_KEEPS_OLD_TAPE"],
      "The voice goes on reading at the old song's position in a ring that is "
      "being refilled with the new one. (main.c's; pinned likewise.)"),
+    # ---- st84: the two-cursor walk ----------------------------------------
+    ("MA-37 the two cursors share one fraction", CURSOR,
+     "\treturn p->frac[p->set[sp]];\n",
+     "\treturn p->frac[p->set[sp] & 0u];\n", [],
+     "The incoming stems are blended with the outgoing song's fraction: a "
+     "buzz at the difference of the two rates."),
+    ("MA-38 the second cursor reads at the first one's index", CURSOR,
+     "\t\tst_pl_decode_stem_inline(grp[sp], p->ix[p->set[sp]],\n",
+     "\t\tst_pl_decode_stem_inline(grp[sp], p->ix[0],\n", [],
+     "The incoming song's stems are read at the outgoing song's place in the sector."),
+    ("MA-39 the second cursor is walked at the first one's rate", CURSOR,
+     "\t\tuint32_t f0 = p->frac[s] + p->rate[s];\n",
+     "\t\tuint32_t f0 = p->frac[s] + p->rate[0];\n", [],
+     "Both songs at one speed: the tempo match is gone."),
+    ("MA-40 a step of two frames keeps the frame at the cursor as the one behind", CURSOR,
+     "\t\t\t\tif (pidx == p->ix[s]) {\n\t\t\t\t\tfor (j = 0u; j < p->n[s]; j++) {",
+     "\t\t\t\tif (pidx == p->ix[s] || pidx != p->ix[s]) {\n\t\t\t\t\tfor (j = 0u; j < p->n[s]; j++) {", [],
+     "Above 1x the interpolator blends from the wrong frame on every double step."),
+    ("MA-41 the walk does not publish the second cursor's source count", CURSOR,
+     "\t\tused_out[sp] = (p->cur[s] > p->avail[s]) ? p->avail[s] : p->cur[s];\n",
+     "\t\tused_out[sp] = (p->cur[0] > p->avail[0]) ? p->avail[0] : p->cur[0];\n", [],
+     "The incoming song's heads are advanced by the outgoing song's count: drift, then a re-placement every block."),
+    ("MA-42 three cursors are taken for a pair", CURSOR,
+     "\t\tif (s == 2u) {\n\t\t\treturn false;\n\t\t}\n",
+     "\t\tif (s == 2u) {\n\t\t\ts = 1u;\n\t\t}\n", [],
+     "A reversed stem in a mashup is rendered from another lane's cursor."),
+    # ---- st84: a song runs out in a mashup --------------------------------
+    ("MA-43 the clock's song ending ends playback (st83)", None, "", "",
+     ["-DMG_CLOCK_END_IS_THE_END"],
+     "THE HARDWARE DEFECT: the outgoing song's last frame stops the transport "
+     "with the incoming song's stems in full flight. (The call is main.c's; "
+     "the wiring check pins it there and in the gate.)"),
+    ("MA-44 the end of playback leaves two songs on the lanes (st83)", None, "", "",
+     ["-DMG_END_LEAVES_TWO_SONGS"],
+     "After the end, PLAY rewinds four heads on two different songs with a "
+     "transition still in progress."),
+    ("MA-45 the stems of the song that ended are left one frame past its end", MASH,
+     "\t\t(void)st_stream_seek(&s[k], s[k].frames - 1u);\n\t\tm->lane_off[k] = 1u;\n",
+     "\t\tm->lane_off[k] = 1u;\n", [],
+     "A head at `frames` is what 'the song has ended' means to the transport: "
+     "every block after it rewinds all four heads to the start."),
+    ("MA-46 a parked stem of the other song may take the clock", MASH,
+     "\t\tif (s[k].foreign && !s[k].reverse && m->lane_off[k] == 0u && st_mash_live(&s[k])) {\n\t\t\tnm = k;",
+     "\t\tif (s[k].foreign && !s[k].reverse && st_mash_live(&s[k])) {\n\t\t\tnm = k;", [],
+     "The clock is handed to a song that has itself run out: playback 'goes "
+     "on' with nothing playing and no end."),
+    # ---- st84: the stem in flight finishes --------------------------------
+    ("MA-47 the rocker let go leaves the stem where it is (st83)", GEST,
+     "\t\tif (g->coast_dir == 0 || part == 0u) {\n",
+     "\t\tif (g->coast_dir == 0 || part == 0u || part != 0u) {\n", [],
+     "THE HARDWARE DEFECT: a stem let go part way across stays filtered -- "
+     "muffled, or silent -- for as long as the performer waits."),
+    ("MA-48 a stem only just started is sent across all the same", GEST,
+     "\t\t\tif (gone < (ST_MASH_COMMIT << 8)) {\n",
+     "\t\t\tif (gone == UINT32_MAX) {\n", [],
+     "Letting go a moment late at the end of one stem sends the next."),
+    ("MA-49 the finishing stem runs on past its own boundary", GEST,
+     "\t\t\tg->pos_q16 = (one - part <= step) ? (g->pos_q16 - part + one)\n",
+     "\t\t\tg->pos_q16 = (one - part <= 0u) ? (g->pos_q16 - part + one)\n", [],
+     "One press sends every remaining stem."),
+    # ---- st84: the pitch of a song that was matched -----------------------
+    ("MA-50 the pitch ceiling is on the performer's rate (st83)", PITCH,
+     "\tif (mul == ST_PITCH_ONE && mul_max == ST_PITCH_ONE && ovr_rate == 0u) {\n",
+     "\tif (ovr_rate == 0u || ovr_rate != 0u) {\n", [],
+     "THE HARDWARE DEFECT: a song matched 4 semitones down can be taken "
+     "further down and no higher than -1.5."),
+    ("MA-51 a step from an off-grid tempo is a whole half-semitone", PITCH,
+     "\tj = (halves > 0 || on) ? (lo + halves) : (lo + halves + 1);\n",
+     "\tj = (halves > 0) ? (lo + halves + (on ? 0 : 1)) : (lo + halves + (on ? 0 : 1));\n", [],
+     "The first step up skips the grid point next to the matched tempo."),
+    ("MA-52 with two songs the ceiling is on the one being pitched", PITCH,
+     "\t\t       (uint64_t)k_pitch_q16[j - ST_PITCH_MIN_HALF] * mul_max >\n",
+     "\t\t       (uint64_t)k_pitch_q16[j - ST_PITCH_MIN_HALF] * mul >\n", [],
+     "The faster song is asked for more than the tape can be read at, and "
+     "the transport slows both to hold it back."),
+    ("MA-53 a step that states the song's rate does not say so", PITCH,
+     "\t\tp->ovr = (((seq + 1u) & 0xFFu) << ST_PITCH_OVR_FOLD_SHIFT) | target;\n",
+     "\t\tp->ovr = (seq << ST_PITCH_OVR_FOLD_SHIFT) | target;\n", [],
+     "The rate is the table's and the matched multiplier is still applied "
+     "under it: every step lands 3.86 semitones flat."),
+    ("MA-54 the rate is stated outright and the multiplier stays", None, "", "",
+     ["-DMG_FOLD_KEEPS_MUL"],
+     "The same, from the audio thread's side. (main.c's; pinned.)"),
+    ("MA-55 a transition is matched as if the pitch were at zero (st83)", None, "", "",
+     ["-DMG_ARM_CEIL_IGNORES_PITCH"],
+     "Armed with the pitch up, the incoming song would be read past the "
+     "ceiling -- so the transport slows BOTH songs the moment it is armed."),
     # ---- the gestures ------------------------------------------------------
     ("MA-31 a rocker click moves the transition", GEST,
      "\tif (g->rk_moving == 0u && (uint32_t)(now_ms - g->rk_t0) >= ST_MASH_ROCKER_HOLD_MS) {\n",
@@ -245,7 +334,7 @@ def build_and_run_in_copy(root, path, old, new, cflags):
 
 def main():
     root = os.getcwd()
-    for path in (MASH, GEST, MBOX, CURSOR, XPORT, GATE):
+    for path in (MASH, GEST, MBOX, CURSOR, XPORT, PITCH, GATE):
         if not os.path.exists(os.path.join(root, path)):
             print(f"FATAL: {path} not found (run from the repository root)", file=sys.stderr)
             return 1

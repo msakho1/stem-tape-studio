@@ -588,6 +588,108 @@ def substrings_in_function(lines: list[str], func_of_line: dict[int, str | None]
     return "\n".join(kept)
 
 
+def _st84_ok(sab, full_src, render_code, main_c_path):
+    """The st84 wiring, main.c against tests/test_mash_gate.c."""
+    src_dir = os.path.dirname(main_c_path)
+    mg = strip_c_comments(open(os.path.join(src_dir, "..", "tests", "test_mash_gate.c"),
+                               errors="ignore").read())
+
+    def order(text, *needles):
+        pos, at = [], 0
+        for n in needles:
+            at = text.find(n, at)
+            if at < 0:
+                return False
+            pos.append(at)
+            at += len(n)
+        return True
+
+    def once(text, needle):
+        return text.count(needle) == 1
+
+    over = code_only_text(full_src, "static bool mash_song_over(")
+    rig_over = mg[mg.find("static bool song_over(void)"):mg.find("static void end_of_song(void)")]
+    ctx = code_only_text(full_src, "static void mash_pitch_ctx(")
+    rig_ctx = mg[mg.find("static void pitch_ctx(st_pitch_ctx_t *cx)"):mg.find("static uint32_t PIT_NOW")]
+    arm = code_only_text(full_src, "static st_mash_refusal_t mash_arm(")
+    house = code_only_text(full_src, "static void mash_housekeeping(")
+    return bool(
+        # the renderer: the pair, in its contract order, and the general walk behind it
+        order(render_code, "st_rs_cursor_part(frame_in_group, dirs, src_avail, frac, s_rs_prev_valid,",
+              "const bool pair = multi &&",
+              "st_rs_cursor_pair_begin(&pp, members, frame_in_group, dirs, src_avail,",
+              "} else if (pair) {",
+              "st_rs_cursor_pair_fetch(&pp, grp, &nxt);",
+              "st_rs_cursor_prime(&nxt, &s_rs_prev, s_rs_prev_valid, false);",
+              "(int32_t)st_rs_cursor_pair_frac(&pp, sp);",
+              "st_rs_cursor_pair_advance(&pp, grp, &nxt, &s_rs_prev);",
+              "st_rs_cursor_index_m(", "st_rs_cursor_advance_m(",
+              "if (pair) {", "st_rs_cursor_pair_finish(&pp, frac_io, used_out);",
+              "} else if (group != 0u) {") and
+        all(once(render_code, n) for n in ("st_rs_cursor_pair_begin(", "st_rs_cursor_pair_fetch(",
+                                           "st_rs_cursor_pair_advance(",
+                                           "st_rs_cursor_pair_finish(")) and
+        order(mg, "st_rs_cursor_part(fig, dirs, src_avail, frac, PV, MRATE, members);",
+              "const bool pair = multi && !NO_PAIR &&",
+              "st_rs_cursor_pair_begin(&pp, members, fig, dirs, src_avail, frac, MRATE);",
+              "} else if (pair) {",
+              "st_rs_cursor_pair_fetch(&pp, grp, &nxt);",
+              "st_rs_cursor_prime(&nxt, &PREV, PV, false);",
+              "(int32_t)st_rs_cursor_pair_frac(&pp, sp);",
+              "st_rs_cursor_pair_advance(&pp, grp, &nxt, &PREV);",
+              "} else if (pair) {", "st_rs_cursor_pair_finish(&pp, FRAC, used_out);") and
+        # a song runs out
+        order(sab, "st_xport_backstop(", "if (eof_seen && !lp_on && mash_song_over()) {",
+              "} else", "if (eof_seen && !lp_on) {", "stem_streams_end_of_song();") and
+        order(over, "st_mash_song_over(&s_mash, g_stem_stream, &tr, s_stem_rate_frac, s_rs_prev_valid,",
+              "s_stem_transport = (uint8_t)tr;", "mash_after_flip();", "return true;",
+              "if (s_mash.active) {", "st_mash_end(&s_mash, g_stem_stream, g_stem_mbox);",
+              "atomic_set(&g_stem_mash_pub,", "return false;") and
+        order(mg, "if (eof_seen && !lp_on && song_over()) {", "} else", "if (eof_seen && !lp_on) {",
+              "end_of_song();") and
+        order(rig_over, "uint32_t tr = TRANSPORT;",
+              "st_mash_song_over(&M, S, &tr, FRAC, PV, &JUMP_PEND, &SEAM)",
+              "TRANSPORT = (uint8_t)tr;", "after_flip();", "return true;", "if (M.active) {",
+              "st_mash_end(&M, S, MB);", "return false;") and
+        # the fold, before the rate
+        order(sab, "const uint32_t fold = st_pitch_fold_seq(&s_stem_pitch);",
+              "if (fold != s_pitch_fold_seen) {", "s_pitch_fold_seen = fold;",
+              "(void)st_mash_mul_reset(&s_mash);",
+              "st_pitch_effective_q16(&s_stem_pitch, s_stem_slow_q16);",
+              "base_q16 = mash_base_rate(base_q16, scr_on);") and
+        order(mg, "const uint32_t fold = st_pitch_fold_seq(&PIT);", "if (fold != FOLD_SEEN) {",
+              "FOLD_SEEN = fold;", "(void)st_mash_mul_reset(&M);",
+              "base_q16 = st_mash_rate_limit(&M, base_q16,") and
+        # what a pitch step is measured against
+        order(ctx, "cx->mul_q16     = mul_home;", "cx->mul_max_q16 = mul_home;", "cx->fold        = true;",
+              "cx->mul_q16     = (ctl_deck == home_deck) ? mul_home : mul_in;",
+              "cx->mul_max_q16 = (mul_in > mul_home) ? mul_in : mul_home;",
+              "cx->fold        = false;") and
+        order(rig_ctx, "cx->mul_q16 = mul_home;", "cx->mul_max_q16 = mul_home;", "cx->fold = true;",
+              "cx->mul_q16 = (CTL == M.home) ? mul_home : mul_in;",
+              "cx->mul_max_q16 = (mul_in > mul_home) ? mul_in : mul_home;", "cx->fold = false;") and
+        order(full_src, "mash_pitch_ctx(&pcx);", "st_pitch_click_x(&s_stem_pitch,",
+              "(void)st_pitch_tick_x(&s_stem_pitch, pnow, &pcx);", "mash_pitch_step_done(pfold);") and
+        not re.search(r"\bst_pitch_(click|tick)\(&s_stem_pitch", full_src) and
+        # the match, inside what the pitch leaves of the ceiling
+        order(arm, "const uint32_t rate = st_pitch_ratio_q16(&s_stem_pitch);",
+              "? (uint32_t)(((uint64_t)st_pitch_ceiling_q16() << 16) / rate)",
+              ": st_pitch_ceiling_q16();",
+              "st_mash_match(&home, &next, mash_ctl_mul_home(), ceil, &match);",
+              "s_mash_home_song = home;") and
+        order(mg, "const uint32_t rate = st_pitch_ratio_q16(&PIT);",
+              "? (uint32_t)(((uint64_t)CEIL_Q16 << 16) / rate) : CEIL_Q16;",
+              "r = st_mash_match(&home, &SONG[next_song].g, M.mul_q16[M.home], ceil, &match);") and
+        # the control follows the song that is playing
+        order(house, "mash_ctl_handover(home_now, home_now != s_mash_home_deck);",
+              "if ((pub & ST_MASH_PUB_OVER) != 0u &&",
+              "mash_ctl_handover((pub & ST_MASH_PUB_HOME) ? 0u : 1u, false);",
+              "mash_ctl_handover(in_deck, true);",
+              "atomic_set(&g_stem_mash_finish_req, ST_MASH_FIN_COMPLETE);") and
+        once(full_src, "(s_mash.over ? ST_MASH_PUB_OVER : 0u);")
+    )
+
+
 def _st83_ok(sab, full_src, render_code, main_c_path):
     """The st83 wiring, main.c against tests/test_mash_gate.c. See the item's own
     text in main() for what each group of conditions says."""
@@ -1524,6 +1626,12 @@ def main() -> int:
     order = ["st_rs_cursor_index", "st_rs_cursor_fetch", "st_rs_cursor_prime",
              "st_rs_cursor_advance", "st_rs_cursor_finish"]
     pos = [src.find(name + "(") for name in order]
+    # st84: the two-cursor walk (st_rs_cursor_pair_*) sits in a branch of its
+    # own AHEAD of this one and primes with the same helper, so the prime
+    # that belongs to THIS contract is the first one after its index call.
+    # The pair's own order is pinned by the st84 item of section O.
+    if pos[0] >= 0:
+        pos[2] = src.find(order[2] + "(", pos[0])
     if all(p >= 0 for p in pos) and pos == sorted(pos):
         report.append("- present: `stem_render_run()` calls all five cursor helpers "
                        "from `st_rs_cursor.h`, in the contract order "
@@ -2813,6 +2921,19 @@ def main() -> int:
         "stood down and nothing playing -- and tests/test_mash_gate.c's audio block "
         "makes the same calls in the same order":
             _st83_ok(sab, full_src, render_code, main_c_path),
+        "TRANSITION AUDIO, PITCH AND STABILITY (st84): two songs on the mixer are "
+        "rendered by the two-cursor walk -- resolved once per run from the general "
+        "partition, fetched, primed, blended with each lane's own cursor's fraction, "
+        "advanced and finished, in that order -- and anything that is not a pair "
+        "still takes the general walk; a song that runs out with the other still "
+        "playing hands the clock over INSTEAD of ending playback, and an end with a "
+        "transition in progress leaves one song; a pitch step that states the song's "
+        "rate outright sets the matched multiplier back to one on the block the rate "
+        "is first read, BEFORE the rate is formed; the pitch is stepped against the "
+        "song's multiplier and the faster song's; a transition is matched inside "
+        "what the pitch leaves of the ceiling; the control follows the song that is "
+        "playing -- and tests/test_mash_gate.c makes the same calls in the same order":
+            _st84_ok(sab, full_src, render_code, main_c_path),
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
         "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
         "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "

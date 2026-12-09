@@ -68,6 +68,12 @@
 #define ST_MASH_ROCKER_HOLD_MS 300u
 /* One stem takes this long to cross with the rocker held. */
 #define ST_MASH_STEM_MS 2000u
+/* st84: a stem that has been taken at least this far (of ST_MASH_POS_ONE) when
+ * the rocker is let go finishes its crossing; one that has only just been
+ * started goes back to where it was. 375 ms of travel: long enough that
+ * letting go a moment late at the end of one stem does not send the next,
+ * short enough that the stem's filter has only begun to move. */
+#define ST_MASH_COMMIT 48u
 
 typedef struct {
 	uint8_t  plus_down;       /* FUNCTION + VOL+ is being timed */
@@ -86,6 +92,8 @@ typedef struct {
 	uint32_t rk_seen;         /* when the rocker was last looked at */
 	uint32_t pos_q16;         /* the position, with the integrator's fraction */
 	uint8_t  cancelling;      /* walking back to zero on its own */
+	int8_t   coast_dir;       /* st84: the way the stem in flight is finishing */
+	uint8_t  coast_set;       /* ...decided, for this release */
 } st_mash_gest_t;
 
 typedef struct {
@@ -106,6 +114,8 @@ static inline void st_mash_gest_reset(st_mash_gest_t *g)
 	g->rk_t0 = g->rk_last = g->rk_seen = 0u;
 	g->pos_q16 = 0u;
 	g->cancelling = 0u;
+	g->coast_dir = 0;
+	g->coast_set = 0u;
 }
 
 /*
@@ -265,18 +275,56 @@ static inline uint32_t st_mash_gest_pos(st_mash_gest_t *g, uint32_t now_ms)
 	}
 	if (g->cancelling != 0u) {
 		dir = -1;
+		g->coast_dir = 0;
 	} else if (g->rk_moving != 0u) {
 		dir = (int)g->rk_dir;
+		g->coast_dir = g->rk_dir;
+		g->coast_set = 0u;
 	}
 	dt = (uint32_t)(now_ms - g->rk_last);
 	g->rk_last = now_ms;
-	if (dir == 0) {
-		return g->pos_q16 >> 8;
-	}
 	if (dt > 100u) {
 		dt = 100u;              /* a stalled pass is not a leap */
 	}
 	step = (dt * (ST_MASH_POS_ONE << 8)) / ST_MASH_STEM_MS;
+	if (dir == 0) {
+		/*
+		 * st84: THE STEM IN FLIGHT FINISHES. The rocker has been let go
+		 * (or something else has the rail) with a stem part way across.
+		 * A stem part way across is filtered, or silent: left there, it
+		 * stays muffled for as long as the performer waits -- which on
+		 * hardware is what "the incoming drums are not clear" was. So
+		 * the position carries on, at the pace it was moving and in the
+		 * direction it was moving, to the end of THAT stem's crossing,
+		 * and stops there -- or, if the stem had barely been started
+		 * (ST_MASH_COMMIT), goes back to where it was. Where the
+		 * transition rests is always a whole number of stems.
+		 */
+		const uint32_t one = ST_MASH_POS_ONE << 8;
+		const uint32_t part = g->pos_q16 % one;
+
+		if (g->coast_dir == 0 || part == 0u) {
+			g->coast_dir = 0;
+			return g->pos_q16 >> 8;
+		}
+		if (g->coast_set == 0u) {
+			/* Decided once, as the rocker is let go: how far into
+			 * THIS stem's crossing, the way it was going? */
+			const uint32_t gone = (g->coast_dir > 0) ? part : (one - part);
+
+			if (gone < (ST_MASH_COMMIT << 8)) {
+				g->coast_dir = (int8_t)-g->coast_dir;
+			}
+			g->coast_set = 1u;
+		}
+		if (g->coast_dir > 0) {
+			g->pos_q16 = (one - part <= step) ? (g->pos_q16 - part + one)
+							  : (g->pos_q16 + step);
+		} else {
+			g->pos_q16 = (part <= step) ? (g->pos_q16 - part) : (g->pos_q16 - step);
+		}
+		return g->pos_q16 >> 8;
+	}
 	if (dir > 0) {
 		g->pos_q16 = (max_q16 - g->pos_q16 < step) ? max_q16 : (g->pos_q16 + step);
 	} else {
@@ -289,6 +337,7 @@ static inline void st_mash_gest_cancel(st_mash_gest_t *g, uint32_t now_ms)
 {
 	g->cancelling = 1u;
 	g->rk_moving  = 0u;
+	g->coast_dir  = 0;
 	g->rk_last    = now_ms;
 }
 

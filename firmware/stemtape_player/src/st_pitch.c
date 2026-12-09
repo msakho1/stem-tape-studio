@@ -6,6 +6,8 @@
 
 #include "st_pitch.h"
 
+#include <stddef.h>
+
 /*
  * THE EQUAL-TEMPERED GRID, round(65536 * 2^(k/24)) for k = ST_PITCH_MIN_HALF
  * .. ST_PITCH_MAX_HALF -- half semitones, so index (k - MIN) is the rate for
@@ -33,6 +35,9 @@ void st_pitch_reset(st_pitch_t *p)
 	p->half     = 0;
 	p->pend_dir = 0;
 	p->pend_ms  = 0u;
+	/* st84: no rate stated outright. The fold count is kept: it is a count
+	 * of events the audio thread has already seen, not part of the pitch. */
+	p->ovr     &= ~ST_PITCH_OVR_RATE_MASK;
 }
 
 /* Apply a step, clamped to the range. Returns true if the value moved. */
@@ -52,7 +57,107 @@ static bool step_by(st_pitch_t *p, int halves)
 	return true;
 }
 
+/* The grid point at or below a rate, as a half-semitone index; MIN - 1 if the
+ * rate is below the whole table. `*on` if the rate IS that grid point. */
+static int grid_at_or_below(uint32_t rate_q16, bool *on)
+{
+	int j;
+
+	for (j = ST_PITCH_MAX_HALF; j >= ST_PITCH_MIN_HALF; j--) {
+		const uint32_t t = k_pitch_q16[j - ST_PITCH_MIN_HALF];
+
+		if (t <= rate_q16 + ST_PITCH_GRID_TOL) {
+			*on = (rate_q16 <= t + ST_PITCH_GRID_TOL);
+			return j;
+		}
+	}
+	*on = false;
+	return ST_PITCH_MIN_HALF - 1;
+}
+
+uint32_t st_pitch_song_q16(const st_pitch_t *p, uint32_t mul_q16)
+{
+	return (uint32_t)(((uint64_t)st_pitch_ratio_q16(p) * mul_q16) >> 16);
+}
+
+/*
+ * st84: A STEP, ON THE SONG'S EFFECTIVE RATE. See st_pitch.h, "A SONG ALREADY
+ * OFF ITS OWN TEMPO". With no context, or every multiplier at one and no
+ * rate stated outright, this is step_by() and nothing else.
+ */
+static bool step_by_x(st_pitch_t *p, int halves, const st_pitch_ctx_t *cx)
+{
+	const uint32_t ovr_rate = p->ovr & ST_PITCH_OVR_RATE_MASK;
+	const uint32_t seq = p->ovr >> ST_PITCH_OVR_FOLD_SHIFT;
+	const uint32_t mul = (cx != NULL && cx->mul_q16 != 0u) ? cx->mul_q16 : ST_PITCH_ONE;
+	const uint32_t mul_max = (cx != NULL && cx->mul_max_q16 > mul) ? cx->mul_max_q16 : mul;
+	const uint32_t ceil = k_pitch_q16[ST_PITCH_MAX_HALF - ST_PITCH_MIN_HALF];
+	uint32_t e, target, rate;
+	bool on = false;
+	int lo, j;
+
+	if (mul == ST_PITCH_ONE && mul_max == ST_PITCH_ONE && ovr_rate == 0u) {
+		return step_by(p, halves);      /* st82, exactly */
+	}
+	e = st_pitch_song_q16(p, mul);
+	lo = grid_at_or_below(e, &on);
+	/* Up: the grid points above. Down: the one it is standing on does not
+	 * count, the one below an off-grid rate does. */
+	j = (halves > 0 || on) ? (lo + halves) : (lo + halves + 1);
+	if (j < ST_PITCH_MIN_HALF) {
+		j = ST_PITCH_MIN_HALF;
+	} else if (j > ST_PITCH_MAX_HALF) {
+		j = ST_PITCH_MAX_HALF;
+	}
+	if (halves > 0) {
+		/* THE CEILING IS ON WHAT THE TAPE IS READ AT: this song's rate,
+		 * and the faster song's if there are two. */
+		while (j > ST_PITCH_MIN_HALF &&
+		       (uint64_t)k_pitch_q16[j - ST_PITCH_MIN_HALF] * mul_max >
+		       (uint64_t)(ceil + ST_PITCH_GRID_TOL) * mul) {
+			j--;
+		}
+	}
+	target = k_pitch_q16[j - ST_PITCH_MIN_HALF];
+	if ((halves > 0) ? (target <= e + ST_PITCH_GRID_TOL)
+			 : (target + ST_PITCH_GRID_TOL >= e)) {
+		return false;                   /* nothing that way to step to */
+	}
+	if (mul == ST_PITCH_ONE) {
+		/* Nothing to divide by: the index is the state again. The
+		 * index first, then the override away -- the audio thread
+		 * outranks this one, so it sees the old rate or the new one. */
+		p->half = (int16_t)j;
+		p->ovr  = seq << ST_PITCH_OVR_FOLD_SHIFT;
+		return true;
+	}
+	if (cx != NULL && cx->fold) {
+		/* The rate outright, and the fold counted, in one word. */
+		p->ovr = (((seq + 1u) & 0xFFu) << ST_PITCH_OVR_FOLD_SHIFT) | target;
+		p->half = (int16_t)j;
+		return true;
+	}
+	rate = (uint32_t)((((uint64_t)target << 16) + mul / 2u) / mul);
+	if (rate > ST_PITCH_OVR_RATE_MASK) {
+		rate = ST_PITCH_OVR_RATE_MASK;
+	}
+	p->ovr  = (seq << ST_PITCH_OVR_FOLD_SHIFT) | rate;
+	p->half = (int16_t)j;
+	return true;
+}
+
 st_pitch_action_t st_pitch_click(st_pitch_t *p, int dir, uint32_t now_ms)
+{
+	return st_pitch_click_x(p, dir, now_ms, NULL);
+}
+
+st_pitch_action_t st_pitch_tick(st_pitch_t *p, uint32_t now_ms)
+{
+	return st_pitch_tick_x(p, now_ms, NULL);
+}
+
+st_pitch_action_t st_pitch_click_x(st_pitch_t *p, int dir, uint32_t now_ms,
+				   const st_pitch_ctx_t *ctx)
 {
 	if (dir == 0) {
 		return ST_PITCH_ACT_NONE;
@@ -70,7 +175,7 @@ st_pitch_action_t st_pitch_click(st_pitch_t *p, int dir, uint32_t now_ms)
 	if (p->pend_dir == dir &&
 	    (uint32_t)(now_ms - p->pend_ms) <= ST_PITCH_DOUBLE_MS) {
 		p->pend_dir = 0;
-		(void)step_by(p, dir * ST_PITCH_DOUBLE_HALF);
+		(void)step_by_x(p, dir * ST_PITCH_DOUBLE_HALF, ctx);
 		return (dir > 0) ? ST_PITCH_ACT_DOUBLE_UP
 				 : ST_PITCH_ACT_DOUBLE_DOWN;
 	}
@@ -86,7 +191,7 @@ st_pitch_action_t st_pitch_click(st_pitch_t *p, int dir, uint32_t now_ms)
 
 		p->pend_dir = dir;
 		p->pend_ms  = now_ms;
-		(void)step_by(p, (int)old * ST_PITCH_SINGLE_HALF);
+		(void)step_by_x(p, (int)old * ST_PITCH_SINGLE_HALF, ctx);
 		return (old > 0) ? ST_PITCH_ACT_SINGLE_UP
 				 : ST_PITCH_ACT_SINGLE_DOWN;
 	}
@@ -97,7 +202,7 @@ st_pitch_action_t st_pitch_click(st_pitch_t *p, int dir, uint32_t now_ms)
 	return ST_PITCH_ACT_NONE;
 }
 
-st_pitch_action_t st_pitch_tick(st_pitch_t *p, uint32_t now_ms)
+st_pitch_action_t st_pitch_tick_x(st_pitch_t *p, uint32_t now_ms, const st_pitch_ctx_t *ctx)
 {
 	int dir;
 
@@ -110,13 +215,18 @@ st_pitch_action_t st_pitch_tick(st_pitch_t *p, uint32_t now_ms)
 	 * THE ONLY PLACE a single is ever applied. */
 	dir = p->pend_dir;
 	p->pend_dir = 0;
-	(void)step_by(p, dir * ST_PITCH_SINGLE_HALF);
+	(void)step_by_x(p, dir * ST_PITCH_SINGLE_HALF, ctx);
 	return (dir > 0) ? ST_PITCH_ACT_SINGLE_UP : ST_PITCH_ACT_SINGLE_DOWN;
 }
 
 uint32_t st_pitch_ratio_q16(const st_pitch_t *p)
 {
+	const uint32_t ovr_rate = p->ovr & ST_PITCH_OVR_RATE_MASK;
 	int idx = (int)p->half - ST_PITCH_MIN_HALF;
+
+	if (ovr_rate != 0u) {
+		return ovr_rate;        /* st84: stated outright */
+	}
 
 	/* Defensive: the state is clamped everywhere it is written, but this
 	 * indexes a table from a value the caller owns, in firmware with no

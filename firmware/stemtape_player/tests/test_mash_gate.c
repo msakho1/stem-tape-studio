@@ -29,6 +29,7 @@
  * much CPU it takes or whether the card keeps up. Those are measured on
  * hardware, with the MASH / XPORT / STEMIO lines, and only there.
  */
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,6 +38,7 @@
 #include <string.h>
 
 #include "st_mash.h"
+#include "st_pitch.h"
 #include "st_planar.h"
 #include "st_rs_cursor.h"
 #include "st_stem_scr.h"
@@ -50,7 +52,7 @@
 #define JUMP_WRAP 2u            /* main.c: ST_SEAM_JUMP_WRAP */
 /* The pitch ceiling main.c hands st_mash_match() and st_mash_rate_limit():
  * st_pitch_ceiling_q16(), +2.5 semitones. */
-#define CEIL_Q16 75720u
+#define CEIL_Q16 (st_pitch_ceiling_q16())
 
 static int g_cases, g_checks, g_failures, g_printed;
 
@@ -174,6 +176,9 @@ static uint8_t            CTL;
 static uint32_t           ARM_SEEN;
 /* main.c: s_sscr -- the one stem under a hand (st77) */
 static st_sscr_voice_t    V;
+/* main.c: s_stem_pitch, and the fold count the audio thread last acted on (st84) */
+static st_pitch_t         PIT;
+static uint32_t           FOLD_SEEN;
 
 /* what the control thread publishes */
 static struct {
@@ -227,7 +232,7 @@ static struct {
 	uint32_t err_max_q16;           /* worst |lane - map| at a block's end, slaved lanes */
 	uint32_t clock_split;           /* a lane of the clock's song not on the master */
 	uint32_t win_out[NS];           /* frames rendered outside the lane's loop window */
-	uint32_t runs, multi_runs, unity_runs;
+	uint32_t runs, multi_runs, unity_runs, pair_runs;
 	uint32_t stalls, run0;
 	uint64_t hash;                  /* of everything rendered */
 	uint32_t wraps;
@@ -238,9 +243,22 @@ static struct {
 	uint32_t scr_wrong_song;        /* ... that were not its lane's song and stem */
 	uint32_t scr_wrong_place;       /* ... that were not the tape under its head */
 	uint32_t scr_out;               /* frames its head stood outside where it may */
+	/* st84: what a click is made of */
+	uint32_t past_end;              /* blocks that ended with a head standing at `frames` */
+	uint64_t lost;                  /* output frames a block ended without rendering */
+	uint32_t short_blocks;
+	uint32_t cont_break[NS];        /* frames whose source position did not follow the last by the rate */
+	uint32_t cont_corner[NS];       /* ...of which: exactly one whole frame short (st_resample.h's corner) */
+	uint32_t cont_ahead[NS];        /* ...or the one step, of under two frames, on ARRIVING at a rate
+					 * of exactly one: the fraction is dropped and the renderer stops
+					 * blending (st82's own, on any return of the pitch to zero) */
+	int64_t  cont_worst;
 } O;
 
 static uint32_t BLOCK_NO;
+/* TEST ONLY: render every two-song run with st83's general walk -- the
+ * reference the two-cursor walk is compared with, sample for sample. */
+static bool     NO_PAIR;
 /* The interpolator blends the frame at the cursor with the one it carried.
  * For the few source frames after a lane has been silent, or after the
  * carried frame was dropped, what it carried is not this tape -- it is
@@ -248,6 +266,43 @@ static uint32_t BLOCK_NO;
  * where the lane is. tests/test_transport_gate.c's own rule, and its number. */
 static bool     WAS_SILENT[NS];
 static uint32_t SETTLE[NS];
+/* st84: WHERE EACH LANE'S AUDIO CAME FROM, frame by frame. A rendered sample
+ * is the tape at a position: the frame at the cursor, less what is left of
+ * the way to it. From one output frame to the next that position moves by
+ * the lane's rate and by nothing else -- a frame repeated, skipped or taken
+ * from somewhere new is a click, whatever the samples happen to be. */
+static int64_t  CONT_X[NS];
+static int64_t  CONT_STEP[NS];  /* what the walk after the last frame moved it by */
+static bool     CONT_OK[NS];
+
+static void cont_note(uint32_t sp, uint32_t at, uint32_t frac, int dir, uint32_t rate, bool sounding)
+{
+	const int64_t x = ((int64_t)at << 16) + ((dir < 0) ? (65536 - (int64_t)frac)
+							   : ((int64_t)frac - 65536));
+
+	if (!sounding) {
+		CONT_OK[sp] = false;
+		return;
+	}
+	if (CONT_OK[sp]) {
+		const int64_t d = (x - CONT_X[sp]) - CONT_STEP[sp];
+
+		if (d != 0) {
+			O.cont_break[sp]++;
+			if (d * dir == -65536) {
+				O.cont_corner[sp]++;    /* one whole frame short */
+			} else if (frac == ST_RS_ONE && rate == ST_RS_ONE && d > -131072 && d < 131072) {
+				O.cont_ahead[sp]++;     /* arriving at exact unity */
+			}
+			if ((d < 0 ? -d : d) > O.cont_worst) {
+				O.cont_worst = d < 0 ? -d : d;
+			}
+		}
+	}
+	CONT_X[sp] = x;
+	CONT_STEP[sp] = (int64_t)rate * dir;
+	CONT_OK[sp] = true;
+}
 
 static void rs_drop(void)
 {
@@ -311,8 +366,13 @@ static void machine_init(uint32_t song)
 		st_stream_play(&S[k]);
 		WAS_SILENT[k] = false;
 		SETTLE[k] = 0u;
+		CONT_OK[k] = false;
 	}
 	st_sscr_voice_reset(&V);
+	memset(&PIT, 0, sizeof(PIT));
+	st_pitch_reset(&PIT);
+	FOLD_SEEN = 0u;
+	NO_PAIR = false;
 	/* main.c: stem_streams_init() -- on a machine that has counted nothing */
 	memset(&M, 0, sizeof(M));
 	st_mash_set_home(&M, &SONG[song].g);
@@ -486,6 +546,10 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 		together = false;
 		st_rs_cursor_part(fig, dirs, src_avail, frac, PV, MRATE, members);
 	}
+	/* main.c (st84): two songs are two cursors */
+	st_rs_pair_t pp;
+	const bool pair = multi && !NO_PAIR &&
+			  st_rs_cursor_pair_begin(&pp, members, fig, dirs, src_avail, frac, MRATE);
 
 	const bool unity = (rate_q16 == ST_RS_ONE) && rs_all_aligned() && together;
 	const bool locked = !unity && !multi &&
@@ -505,16 +569,44 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 	if (multi) {
 		O.multi_runs++;
 	}
+	if (pair) {
+		O.pair_runs++;
+	}
 
 	for (k = 0; k < n; k++) {
 		st11_audio_frame_t frame;
 		uint32_t at[NS];
+		uint32_t c_frac[NS], c_rate[NS];
+		int      c_dir[NS];
 		if (unity) {
 			st_pl_decode_frame_shared(grp, fig[0] + k, &frame);
 			for (sp = 0; sp < NS; sp++) {
 				cur[sp] = k;
 				at[sp] = needed[sp] * FPS + fig[0] + k;
+				c_frac[sp] = ST_RS_ONE;         /* the frame AT the cursor */
+				c_rate[sp] = ST_RS_ONE;
+				c_dir[sp] = 1;
 			}
+		} else if (pair) {
+			st11_audio_frame_t nxt;
+
+			st_rs_cursor_pair_fetch(&pp, grp, &nxt);
+			for (sp = 0; sp < NS; sp++) {
+				at[sp] = needed[sp] * FPS + pp.ix[pp.set[sp]];
+				c_frac[sp] = st_rs_cursor_pair_frac(&pp, sp);
+				c_rate[sp] = pp.rate[pp.set[sp]];
+				c_dir[sp] = (int)pp.dir[pp.set[sp]];
+			}
+			st_rs_cursor_prime(&nxt, &PREV, PV, false);
+			for (sp = 0; sp < NS; sp++) {
+				const int32_t pl = PREV.stem_l[sp];
+				const int32_t pr = PREV.stem_r[sp];
+				const int32_t fr = (int32_t)st_rs_cursor_pair_frac(&pp, sp);
+
+				frame.stem_l[sp] = pl + (int32_t)(((int64_t)(nxt.stem_l[sp] - pl) * fr) >> 16);
+				frame.stem_r[sp] = pr + (int32_t)(((int64_t)(nxt.stem_r[sp] - pr) * fr) >> 16);
+			}
+			st_rs_cursor_pair_advance(&pp, grp, &nxt, &PREV);
 		} else {
 			st11_audio_frame_t nxt;
 
@@ -532,6 +624,9 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			}
 			for (sp = 0; sp < NS; sp++) {
 				at[sp] = needed[sp] * FPS + idx[sp];
+				c_frac[sp] = frac[sp];
+				c_rate[sp] = multi ? MRATE[sp] : rate_q16;
+				c_dir[sp] = (int)dirs[sp];
 			}
 			st_rs_cursor_prime(&nxt, &PREV, PV, locked);
 			for (sp = 0; sp < NS; sp++) {
@@ -574,6 +669,8 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 
 			hash_mix(l);
 			hash_mix(r);
+			cont_note(sp, at[sp], c_frac[sp], c_dir[sp], c_rate[sp],
+				  resident[sp] && (int)sp != v_lane && ((v_away >> sp) & 1u) == 0u);
 			if ((int)sp == v_lane) {
 				observe_voice(sp, l, r);
 				continue;
@@ -669,6 +766,8 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 		for (sp = 0; sp < NS; sp++) {
 			PV[sp] = false;
 		}
+	} else if (pair) {
+		st_rs_cursor_pair_finish(&pp, FRAC, used_out);
 	} else if (group != 0u) {
 		st_rs_cursor_finish_g(frac, cur, src_avail, FRAC, used_out, group, g_lead);
 	} else {
@@ -771,6 +870,27 @@ static void block_begin(int xdir)
 	}
 }
 
+/* main.c: mash_song_over() */
+static bool song_over(void)
+{
+#ifndef MG_CLOCK_END_IS_THE_END /* mutation (st83): the clock's song ending ends playback */
+	uint32_t tr = TRANSPORT;
+
+	if (st_mash_song_over(&M, S, &tr, FRAC, PV, &JUMP_PEND, &SEAM)) {
+		TRANSPORT = (uint8_t)tr;
+		after_flip();
+		return true;
+	}
+#endif
+#ifndef MG_END_LEAVES_TWO_SONGS /* mutation (st83): ...and leaves two songs on the lanes */
+	if (M.active) {
+		st_mash_end(&M, S, MB);
+		XF.mask = 0u;
+	}
+#endif
+	return false;
+}
+
 static void end_of_song(void)
 {
 	uint32_t k;
@@ -796,6 +916,19 @@ static void audio_block(void)
 
 	if (EOF_SEEN) {
 		return;
+	}
+	/* main.c (st84): a pitch step that states the song's rate outright takes
+	 * the tempo a transition matched it to with it -- on the block the new
+	 * rate is first read. */
+	if (hk) {
+		const uint32_t fold = st_pitch_fold_seq(&PIT);
+
+		if (fold != FOLD_SEEN) {
+			FOLD_SEEN = fold;
+#ifndef MG_FOLD_KEEPS_MUL       /* mutation: the rate is stated outright and the multiplier stays */
+			(void)st_mash_mul_reset(&M);
+#endif
+		}
 	}
 	if (hk && (M.active || st_mash_mul_max(&M) != ST_RS_ONE)) {
 		/* main.c: mash_base_rate() */
@@ -1053,6 +1186,8 @@ static void audio_block(void)
 		run = st_xport_arm_clamp(run, lp_on, JUMP_PEND, tr, lp_lo, lp_end, seam_src, xdir);
 		if (run == 0u) {
 			O.run0++;
+			O.lost += BLK - f;
+			O.short_blocks++;
 			st_seam_advance(&SEAM, BLK - f);
 			break;
 		}
@@ -1089,6 +1224,8 @@ static void audio_block(void)
 			}
 		}
 		if (out_n == 0u) {
+			O.lost += BLK - f;
+			O.short_blocks++;
 			st_seam_advance(&SEAM, BLK - f);
 			break;
 		}
@@ -1143,6 +1280,9 @@ static void audio_block(void)
 		if (hk) {
 			st_mash_lane_backstop(&M, S, CTL, lpc_on, lpc_lo, lpc_hi, FRAC, PV);
 		}
+		if (eof_seen && !lp_on && song_over()) {
+			/* main.c (st84): the other song plays on */
+		} else
 		if (eof_seen && !lp_on) {
 			end_of_song();
 			break;
@@ -1171,6 +1311,13 @@ static void observe_block(void)
 
 	if (EOF_SEEN) {
 		return;
+	}
+	for (k = 0; k < NS; k++) {
+		/* main.c: stem_streams_at_song_end() -- a head at `frames` at the
+		 * top of a block IS "the song has ended", and all four are rewound */
+		if (S[k].song_frame >= S[k].frames) {
+			O.past_end++;
+		}
 	}
 	for (k = 0; k < NS; k++) {
 		if (!M.active) {
@@ -1233,7 +1380,18 @@ static st_mash_refusal_t arm(uint32_t next_song)
 	if (M.active) {
 		return ST_MASH_BUSY;
 	}
-	r = st_mash_match(&home, &SONG[next_song].g, M.mul_q16[M.home], CEIL_Q16, &match);
+	{
+		/* main.c (st84): the envelope is on what the tape will be read at */
+		const uint32_t rate = st_pitch_ratio_q16(&PIT);
+#ifdef MG_ARM_CEIL_IGNORES_PITCH        /* mutation (st83): the match is made as if the pitch were at zero */
+		const uint32_t ceil = (rate != 0u) ? CEIL_Q16 : 0u;
+#else
+		const uint32_t ceil = (rate > ST_PITCH_ONE)
+			? (uint32_t)(((uint64_t)CEIL_Q16 << 16) / rate) : CEIL_Q16;
+#endif
+
+		r = st_mash_match(&home, &SONG[next_song].g, M.mul_q16[M.home], ceil, &match);
+	}
 	if (r != ST_MASH_OK) {
 		return r;
 	}
@@ -1642,13 +1800,41 @@ static void test_envelope(void)
 	CHECK(l == 0 && r == 0, "at the middle the stem is silent");
 }
 
+/* Hold the rocker `dir` for `ms`, from time `*t`, reading it every 5 ms as the
+ * control pass does; returns the position at the end. */
+static uint32_t gest_hold(st_mash_gest_t *g, int dir, uint32_t ms, uint32_t *t)
+{
+	uint32_t i, pos = 0u;
+
+	for (i = 0; i <= ms; i += 5u) {
+		(void)st_mash_gest_rocker(g, dir, *t + i);
+		pos = st_mash_gest_pos(g, *t + i);
+	}
+	*t += ms + 5u;
+	(void)st_mash_gest_rocker(g, 0, *t);
+	return pos;
+}
+
+/* Nobody touches anything for `ms`. */
+static uint32_t gest_rest(st_mash_gest_t *g, uint32_t ms, uint32_t *t)
+{
+	uint32_t i, pos = 0u;
+
+	for (i = 0; i <= ms; i += 5u) {
+		(void)st_mash_gest_rocker(g, 0, *t + i);
+		pos = st_mash_gest_pos(g, *t + i);
+	}
+	*t += ms + 5u;
+	return pos;
+}
+
 static void test_gestures(void)
 {
 	st_mash_gest_t g;
-	uint32_t t, pos = 0u;
+	uint32_t t, pos = 0u, now = 5000u, seed = 99u, i;
 	bool hold = false;
 
-	CASE("the rocker: a click is not a move, a hold is; let go and it stays; cancel walks it home");
+	CASE("the rocker: a click is not a move, a hold is; let go and the stem in flight finishes; cancel walks it home");
 	st_mash_gest_reset(&g);
 	/* a 150 ms click */
 	for (t = 0; t < 150u; t += 5u) {
@@ -1672,31 +1858,88 @@ static void test_gestures(void)
 	CHECK(hold, "a held rocker is a hold");
 	CHECK(pos >= 254u && pos <= 258u, "two seconds held is one stem (%u)", pos);
 	(void)st_mash_gest_rocker(&g, 0, 7305u);
-	CHECK(st_mash_gest_pos(&g, 9000u) == pos, "let go: it stays where it is");
-	/* down for a second: back half a stem */
-	for (t = 0; t <= 1300u; t += 5u) {
-		(void)st_mash_gest_rocker(&g, -1, 10000u + t);
-		(void)st_mash_gest_pos(&g, 10000u + t);
+	now = 7310u;
+	CHECK(gest_rest(&g, 1700u, &now) == ST_MASH_POS_ONE,
+	      "let go a hair early or a hair late: it rests on the stem's own boundary, exactly");
+
+	/* ---- st84: THE STEM IN FLIGHT FINISHES ---- */
+	/* let go a third of the way into the second stem: it goes on, alone */
+	pos = gest_hold(&g, 1, 300u + 700u, &now);
+	CHECK(pos >= 256u + 85u && pos <= 256u + 94u, "0.7 s into the second stem (%u)", pos);
+	{
+		uint32_t last = pos, back = 0u, p2;
+
+		for (i = 0; i < 400u; i++) {
+			p2 = gest_rest(&g, 0u, &now);
+			if (p2 < last) {
+				back++;
+			}
+			last = p2;
+		}
+		CHECK(back == 0u && last == 2u * ST_MASH_POS_ONE,
+		      "let go there: the stem finishes its crossing at the same pace and stops (%u)", last);
+		CHECK(gest_rest(&g, 3000u, &now) == 2u * ST_MASH_POS_ONE, "and stays");
 	}
-	CHECK(st_mash_gest_pos(&g, 11300u) + 120u <= pos && st_mash_gest_pos(&g, 11300u) + 136u >= pos,
-	      "the rocker down moves it back (%u from %u)", st_mash_gest_pos(&g, 11300u), pos);
+	/* a stem only just started goes back */
+	pos = gest_hold(&g, 1, 300u + 250u, &now);
+	CHECK(pos > 512u && pos < 512u + ST_MASH_COMMIT, "a quarter of a second into the third stem (%u)", pos);
+	CHECK(gest_rest(&g, 1000u, &now) == 2u * ST_MASH_POS_ONE,
+	      "let go that soon: the stem goes back to where it was");
+	/* down: the same, the other way */
+	pos = gest_hold(&g, -1, 300u + 1000u, &now);
+	CHECK(pos + 120u <= 512u && pos + 136u >= 512u, "the rocker down moves it back (%u from 512)", pos);
+	CHECK(gest_rest(&g, 2000u, &now) == ST_MASH_POS_ONE, "let go half way back: that stem finishes going BACK (256)");
+	/* held across a boundary it does not stop at it */
+	pos = gest_hold(&g, 1, 300u + 3000u, &now);
+	CHECK(pos > 256u + 370u && pos < 256u + 400u, "held for three seconds it is half way through the next stem but one (%u)", pos);
+	CHECK(gest_rest(&g, 2000u, &now) == 3u * ST_MASH_POS_ONE, "and finishes that one");
+	/* turned round in mid-stem */
+	(void)gest_hold(&g, 1, 300u + 1000u, &now);             /* 768 + 128 */
+	pos = gest_hold(&g, -1, 300u + 500u, &now);             /* ...and back 64, after coasting up 300 ms */
+	CHECK(gest_rest(&g, 2500u, &now) == 3u * ST_MASH_POS_ONE,
+	      "turned round in the middle of a stem and let go: it finishes the way it was last going (%u)", pos);
+	/* wherever it is let go, it comes to rest on a whole number of stems */
+	{
+		uint32_t bad = 0u;
+
+		st_mash_gest_reset(&g);
+		for (i = 0; i < 300u; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			(void)gest_hold(&g, ((seed >> 16) & 1u) ? 1 : -1, (seed >> 8) % 2600u, &now);
+			seed = seed * 1664525u + 1013904223u;
+			if (((seed >> 20) & 3u) == 0u) {
+				continue;       /* the next press comes before it has come to rest */
+			}
+			if (gest_rest(&g, 2100u, &now) % ST_MASH_POS_ONE != 0u) {
+				bad++;
+			}
+		}
+		CHECK(bad == 0u, "300 presses of every length: it never rests with a stem part way across (%u)", bad);
+	}
+
 	/* nobody looks at the rocker (FUNCTION went down): the hold is over */
+	st_mash_gest_reset(&g);
+	(void)gest_hold(&g, 1, 2300u, &now);
+	(void)gest_rest(&g, 500u, &now);
 	for (t = 0; t <= 400u; t += 5u) {
-		(void)st_mash_gest_rocker(&g, 1, 20000u + t);
-		(void)st_mash_gest_pos(&g, 20000u + t);
+		(void)st_mash_gest_rocker(&g, 1, now + t);
+		(void)st_mash_gest_pos(&g, now + t);
 	}
-	pos = st_mash_gest_pos(&g, 20400u);
-	for (t = 5u; t <= 600u; t += 5u) {
-		(void)st_mash_gest_pos(&g, 20400u + t);  /* the housekeeping goes on; the rocker is not read */
+	pos = st_mash_gest_pos(&g, now + 400u);
+	for (t = 405u; t <= 1400u; t += 5u) {
+		(void)st_mash_gest_pos(&g, now + t);     /* the housekeeping goes on; the rocker is not read */
 	}
-	CHECK(st_mash_gest_pos(&g, 21000u) <= pos + 12u, "a rocker nobody is watching does not keep moving it (%u -> %u)",
-	      pos, st_mash_gest_pos(&g, 21000u));
+	CHECK(pos > 256u && st_mash_gest_pos(&g, now + 1400u) == ST_MASH_POS_ONE,
+	      "a rocker nobody is watching does not keep moving it (%u -> %u)",
+	      pos, st_mash_gest_pos(&g, now + 1400u));
+	now += 2000u;
 	/* cancel */
-	st_mash_gest_cancel(&g, 30000u);
+	(void)gest_hold(&g, 1, 300u + 900u, &now);
+	st_mash_gest_cancel(&g, now);
 	for (t = 0; t <= 9000u; t += 5u) {
-		pos = st_mash_gest_pos(&g, 30000u + t);
+		pos = st_mash_gest_pos(&g, now + t);
 	}
-	CHECK(pos == 0u, "a cancel walks it all the way home (%u)", pos);
+	CHECK(pos == 0u, "a cancel walks it all the way home, whatever was in flight (%u)", pos);
 	/* never past the ends */
 	st_mash_gest_reset(&g);
 	for (t = 0; t <= 12000u; t += 5u) {
@@ -2021,10 +2264,41 @@ static void test_sustained(void)
 		settle();
 		{
 			const uint32_t rs0 = M.d.resyncs;
+			uint32_t k;
 
+			memset(O.cont_break, 0, sizeof(O.cont_break));
+			memset(O.cont_corner, 0, sizeof(O.cont_corner));
+			O.cont_worst = 0;
+			O.multi_runs = O.pair_runs = 0u;
 			step(30000u);            /* 160 s */
 			CHECK(M.d.resyncs == rs0, "rate %u: 160 s and no lane was ever re-placed (%u)",
 			      rates[half], M.d.resyncs - rs0);
+			/* st84: what a click is made of */
+			CHECK(O.lost == 0u && O.short_blocks == 0u && O.stalls == 0u && !EOF_SEEN,
+			      "rate %u: every block rendered all of its 256 frames (%llu lost in %u blocks, %u stalls)",
+			      rates[half], (unsigned long long)O.lost, O.short_blocks, O.stalls);
+			for (k = 0; k < NS; k++) {
+				const uint32_t r = st_mash_rate_of(rates[half], M.mul_q16[M.lane_deck[k]]);
+
+				if (r <= ST_RS_ONE) {
+					CHECK(O.cont_break[k] == 0u,
+					      "rate %u, lane %u: 7.7 million frames, each from exactly one rate-step after the last (%u were not, worst %lld/65536)",
+					      rates[half], k, O.cont_break[k], (long long)O.cont_worst);
+				} else {
+					/* above 1x st82's own resampler comes up one
+					 * source frame short at some sector ends (a
+					 * run that ends on the last frame of a group
+					 * with two steps due takes one), for any
+					 * song, about once a second: st_resample.h.
+					 * Nothing else. */
+					CHECK(O.cont_break[k] == O.cont_corner[k],
+					      "rate %u, lane %u: above 1x, nothing but the resampler's own one-frame corner (%u steps, %u of them that)",
+					      rates[half], k, O.cont_break[k], O.cont_corner[k]);
+				}
+			}
+			CHECK(O.multi_runs > 50000u && O.pair_runs == O.multi_runs,
+			      "rate %u: every one of %u two-song runs took the two-cursor walk (%u)",
+			      rates[half], O.multi_runs, O.pair_runs);
 		}
 		if (st_mash_rate_of(rates[half], M.mul_q16[0]) <= ST_RS_ONE &&
 		    st_mash_rate_of(rates[half], M.mul_q16[1]) <= ST_RS_ONE) {
@@ -2573,6 +2847,527 @@ static void test_stem_hand(void)
 	let_go("after completion");
 }
 
+
+/* ================================================= st84: the two-cursor walk */
+
+static uint32_t xr_state = 0x1234567u;
+static uint32_t xr(void)
+{
+	xr_state ^= xr_state << 13;
+	xr_state ^= xr_state >> 17;
+	xr_state ^= xr_state << 5;
+	return xr_state;
+}
+
+/* A whole performance, rendered with one walk or the other. */
+static uint64_t pair_story(bool reference, uint32_t *pos_out, uint32_t *reads_out, uint32_t *pairs_out)
+{
+	uint32_t i, seed = 4242u;
+	static const uint32_t rates[5] = { 65536u, 69433u, 58386u, 75717u, 40110u };
+
+	songs_default();
+	machine_init(0u);
+	NO_PAIR = reference;
+	step(900u);
+	(void)arm(1u);
+	for (i = 0; i < 5u; i++) {
+		C.rate_q16 = rates[i];
+		move_to(256u * (i % 4u) + 256u);
+		settle();
+		step(700u);
+	}
+	move_to(512u);
+	settle();
+	/* a loop, a resize, a hand on the tape, a hand on one stem */
+	C.rate_q16 = ST_RS_ONE;
+	C.loop_active = true;
+	C.lp_lo = S[TRANSPORT].song_frame + 3000u;
+	C.lp_hi = C.lp_lo + 24000u;
+	step(900u);
+	C.lp_hi = C.lp_lo + 6000u;
+	step(400u);
+	C.loop_active = false;
+	C.exit_req = true;
+	step(200u);
+	C.hand = true;
+	for (i = 0; i < 80u; i++) {
+		seed = seed * 1664525u + 1013904223u;
+		C.xdir = ((seed >> 16) & 1u) ? 1 : -1;
+		C.rate_q16 = (seed >> 8) % 131072u;
+		step(1u + ((seed >> 24) & 15u));
+	}
+	C.hand = false;
+	C.rate_q16 = 71468u;
+	C.xdir = 1;
+	step(300u);
+	strokes(1u, 9u, 200u, 300, 40u);
+	C.sscr_cmd = 0u;
+	step(300u);
+	C.reverse_req = 3u;                      /* a reversed stem: three cursors, the general walk */
+	step(400u);
+	C.reverse_req = 3u;
+	step(300u);
+	move_to(ST_MASH_POS_MAX);
+	settle();
+	C.ctl_deck = 1u;
+	C.finish_req = 1u;
+	step(300u);
+	*pos_out = S[TRANSPORT].song_frame;
+	*reads_out = ST.reads;
+	*pairs_out = O.pair_runs;
+	NO_PAIR = false;
+	return O.hash;
+}
+
+static void test_pair_walk(void)
+{
+	uint32_t spec, bad = 0u, not_pair = 0u, pairs = 0u;
+	static uint8_t G[NS][ST_PL_GROUP_BYTES];
+	uint32_t i, j;
+
+	CASE("two songs are two cursors: the two-cursor walk renders the general walk's samples, every one");
+	for (i = 0; i < NS; i++) {
+		for (j = 0; j < ST_PL_GROUP_BYTES; j++) {
+			G[i][j] = (uint8_t)(xr() >> 9);
+		}
+	}
+	for (spec = 0; spec < 60000u; spec++) {
+		const uint8_t *grp[NS] = { G[0], G[1], G[2], G[3] };
+		uint32_t fig[NS], avail[NS], frac[NS], rate[NS], cur[NS], idx[NS], used_a[NS], used_b[NS];
+		uint32_t frac_a[NS], frac_b[NS];
+		int8_t dirs[NS];
+		bool pv_a[NS], pv_b[NS];
+		uint8_t members[NS];
+		st11_audio_frame_t prev_a, prev_b;
+		st_rs_pair_t pp;
+		const uint32_t n = 1u + xr() % 300u;
+		const uint32_t split = xr() % 8u;        /* which lanes ride the second cursor */
+		uint32_t cfg[2][5], k, sp;
+		bool same = true;
+
+		for (k = 0; k < 2u; k++) {
+			cfg[k][0] = (xr() & 1u) ? 1u : 0u;                       /* backward? */
+			cfg[k][2] = 1u + xr() % FPS;                             /* available */
+			cfg[k][1] = cfg[k][0] ? (cfg[k][2] - 1u + xr() % (FPS - cfg[k][2] + 1u))
+					      : (xr() % (FPS - cfg[k][2] + 1u));     /* frame in group */
+			cfg[k][3] = xr() & 0xFFFFu;                              /* fraction */
+			cfg[k][4] = (xr() % 16u == 0u) ? 0u : (xr() % 200000u);  /* rate, to 3x */
+		}
+		for (sp = 0; sp < NS; sp++) {
+			const uint32_t c = (sp != 0u && ((split >> (sp - 1u)) & 1u)) ? 1u : 0u;
+
+			dirs[sp] = cfg[c][0] ? -1 : 1;
+			fig[sp] = cfg[c][1];
+			avail[sp] = cfg[c][2];
+			frac[sp] = cfg[c][3];
+			rate[sp] = cfg[c][4];
+			pv_a[sp] = pv_b[sp] = (xr() & 3u) != 0u && c == 0u;
+			cur[sp] = 0u;
+			prev_a.stem_l[sp] = prev_b.stem_l[sp] = (int32_t)(xr() >> 16) - 32768;
+			prev_a.stem_r[sp] = prev_b.stem_r[sp] = (int32_t)(xr() >> 16) - 32768;
+		}
+		/* (the carried frame is valid per CURSOR, as the transport leaves it) */
+		for (sp = 0; sp < NS; sp++) {
+			const uint32_t c = (sp != 0u && ((split >> (sp - 1u)) & 1u)) ? 1u : 0u;
+
+			if (c == 1u) {
+				pv_a[sp] = pv_b[sp] = (split & 8u) == 0u ? ((spec & 1u) != 0u) : false;
+			} else {
+				pv_a[sp] = pv_b[sp] = pv_a[0];
+			}
+		}
+		st_rs_cursor_part(fig, dirs, avail, frac, pv_a, rate, members);
+		if (!st_rs_cursor_pair_begin(&pp, members, fig, dirs, avail, frac, rate)) {
+			not_pair++;
+			continue;
+		}
+		pairs++;
+		memcpy(frac_a, frac, sizeof(frac));
+		for (k = 0; k < n && same; k++) {
+			st11_audio_frame_t na, nb;
+
+			/* the general walk (st83) */
+			st_rs_cursor_index_m(fig, dirs, avail, cur, idx, members);
+			st_rs_cursor_fetch_g(grp, idx, &na);
+			st_rs_cursor_prime(&na, &prev_a, pv_a, false);
+			/* the two-cursor walk */
+			st_rs_cursor_pair_fetch(&pp, grp, &nb);
+			st_rs_cursor_prime(&nb, &prev_b, pv_b, false);
+			for (sp = 0; sp < NS; sp++) {
+				const int32_t fa = (int32_t)frac_a[sp];
+				const int32_t fb = (int32_t)st_rs_cursor_pair_frac(&pp, sp);
+				const int32_t la = prev_a.stem_l[sp] +
+					(int32_t)(((int64_t)(na.stem_l[sp] - prev_a.stem_l[sp]) * fa) >> 16);
+				const int32_t lb = prev_b.stem_l[sp] +
+					(int32_t)(((int64_t)(nb.stem_l[sp] - prev_b.stem_l[sp]) * fb) >> 16);
+				const int32_t ra = prev_a.stem_r[sp] +
+					(int32_t)(((int64_t)(na.stem_r[sp] - prev_a.stem_r[sp]) * fa) >> 16);
+				const int32_t rb = prev_b.stem_r[sp] +
+					(int32_t)(((int64_t)(nb.stem_r[sp] - prev_b.stem_r[sp]) * fb) >> 16);
+
+				if (la != lb || ra != rb || fa != fb || idx[sp] != pp.ix[pp.set[sp]]) {
+					same = false;
+				}
+			}
+			st_rs_cursor_advance_m(grp, fig, dirs, avail, idx, &na, rate, frac_a, cur, &prev_a,
+					       members);
+			st_rs_cursor_pair_advance(&pp, grp, &nb, &prev_b);
+		}
+		st_rs_cursor_finish(frac_a, cur, avail, frac_a, used_a, false);
+		st_rs_cursor_pair_finish(&pp, frac_b, used_b);
+		for (sp = 0; sp < NS; sp++) {
+			if (frac_a[sp] != frac_b[sp] || used_a[sp] != used_b[sp] ||
+			    prev_a.stem_l[sp] != prev_b.stem_l[sp] || prev_a.stem_r[sp] != prev_b.stem_r[sp] ||
+			    pv_a[sp] != pv_b[sp]) {
+				same = false;
+			}
+		}
+		if (!same) {
+			bad++;
+		}
+	}
+	CHECK(pairs > 40000u, "(%u random runs were one or two cursors; %u had more and are not this walk's)",
+	      pairs, not_pair);
+	CHECK(bad == 0u, "every blended sample, read index, fraction, source count and carried frame is the general walk's (%u runs differ)", bad);
+	{
+		/* three or four cursors is not a pair, and says so */
+		const uint8_t three[NS] = { 0x1u, 0x2u, 0xCu, 0x0u }, four[NS] = { 1u, 2u, 4u, 8u };
+		const uint8_t two[NS] = { 0x9u, 0x6u, 0u, 0u }, one[NS] = { 0xFu, 0u, 0u, 0u };
+		const uint32_t z[NS] = { 5u, 5u, 5u, 5u };
+		const int8_t d[NS] = { 1, 1, 1, 1 };
+		st_rs_pair_t pp;
+
+		CHECK(!st_rs_cursor_pair_begin(&pp, three, z, d, z, z, z) &&
+		      !st_rs_cursor_pair_begin(&pp, four, z, d, z, z, z),
+		      "three cursors, or four, are refused: the caller takes the general walk");
+		CHECK(st_rs_cursor_pair_begin(&pp, two, z, d, z, z, z) && pp.n[0] == 2u && pp.n[1] == 2u &&
+		      pp.set[0] == 0u && pp.set[3] == 0u && pp.set[1] == 1u && pp.set[2] == 1u,
+		      "two are a pair: lanes 0 and 3 on one cursor, 1 and 2 on the other");
+		CHECK(st_rs_cursor_pair_begin(&pp, one, z, d, z, z, z) && pp.n[0] == 4u && pp.n[1] == 0u,
+		      "and one cursor is a pair whose second is nobody's");
+	}
+	{
+		/* a whole performance, both ways */
+		uint32_t pa = 0u, pb = 0u, ra = 0u, rb = 0u, na = 0u, nb = 0u;
+		const uint64_t ha = pair_story(false, &pa, &ra, &na);
+		const uint64_t hb = pair_story(true, &pb, &rb, &nb);
+
+		CHECK(ha == hb && pa == pb && ra == rb,
+		      "a whole performance -- five speeds, a loop, a resize, both hands, a reversed stem -- hashes the same either way (%016llx / %016llx)",
+		      (unsigned long long)ha, (unsigned long long)hb);
+		CHECK(na > 10000u && nb == 0u, "(%u runs took the two-cursor walk in one, none in the reference)", na);
+	}
+}
+
+/* ============================== st84: a stem that has crossed is all there */
+
+static void test_completed_stems(void)
+{
+	uint32_t n, k;
+
+	CASE("a stem that has completed its crossing is at full opening: no filter, no gain, either way");
+	songs_default();
+	machine_init(0u);
+	step(1000u);
+	CHECK(arm(1u) == ST_MASH_OK, "armed");
+	for (n = 0; n <= 8u; n++) {
+		const uint32_t stems = (n <= 4u) ? n : (8u - n);         /* 0 1 2 3 4 3 2 1 0 */
+		uint32_t bad_open = 0u, bad_mask = 0u, bad_wait = 0u, b;
+
+		move_to(stems * ST_MASH_POS_ONE);
+		settle();
+		for (b = 0; b < 300u; b++) {
+			step(1u);
+			for (k = 0; k < NS; k++) {
+				bad_open += (M.open[k] != ST_MASH_OPEN_FULL) ? 1u : 0u;
+				bad_wait += (M.lane_wait[k] != 0u) ? 1u : 0u;
+			}
+			bad_mask += (XF.mask != 0u) ? 1u : 0u;
+		}
+		CHECK(bad_open == 0u && bad_wait == 0u,
+		      "%u stem(s) across, at rest: every stem fully open, none waiting (%u, %u)", stems, bad_open, bad_wait);
+		CHECK(bad_mask == 0u,
+		      "%u stem(s) across, at rest: the transition filter touches no stem at all (%u blocks it did)",
+		      stems, bad_mask);
+		CHECK(lanes_on(1u) == ((stems >= 1u ? 2u : 0u) | (stems >= 2u ? 4u : 0u) |
+				       (stems >= 3u ? 8u : 0u) | (stems >= 4u ? 1u : 0u)),
+		      "%u stem(s) across: drums, bass, instruments, vocals, in that order (%x)", stems, lanes_on(1u));
+	}
+	check_clean("stem by stem, there and back");
+	/* the filter, asked directly: fully open in, fully open out, is not in the mask */
+	{
+		st_mash_t m;
+		st_mash_xf_prep_t xf;
+		uint32_t p, in_mask = 0u;
+
+		memset(&m, 0, sizeof(m));
+		st_mash_set_home(&m, &SONG[0].g);
+		st_mash_arm(&m, &SONG[1].g, ST_RS_ONE, &C.stage_map);
+		for (p = 0; p <= ST_MASH_POS_MAX; p += ST_MASH_POS_ONE) {
+			for (k = 0; k < NS; k++) {
+				const uint32_t ph = st_mash_phase(p, k);
+
+				m.lane_deck[k] = st_mash_phase_incoming(ph) ? 1u : 0u;
+				m.open[k] = (uint16_t)ST_MASH_OPEN_FULL;
+				m.lane_wait[k] = 0u;
+			}
+			(void)st_mash_env_step(&m, p, &xf);
+			in_mask += (xf.mask != 0u) ? 1u : 0u;
+		}
+		CHECK(in_mask == 0u, "at every whole number of stems the envelope asks for no filter and no gain on any stem");
+	}
+}
+
+/* ================================== st84: the pitch, after a song was matched */
+
+/* main.c: mash_pitch_ctx() */
+static void pitch_ctx(st_pitch_ctx_t *cx)
+{
+	const uint32_t mul_home = M.mul_q16[M.home];
+
+	cx->mul_q16 = mul_home;
+	cx->mul_max_q16 = mul_home;
+	cx->fold = true;
+	if (M.active) {
+		const uint32_t mul_in = M.mul_q16[st_mash_incoming(&M)];
+
+		cx->mul_q16 = (CTL == M.home) ? mul_home : mul_in;
+		cx->mul_max_q16 = (mul_in > mul_home) ? mul_in : mul_home;
+		cx->fold = false;
+	}
+}
+
+static uint32_t PIT_NOW = 100000u;
+
+/* One click (or a double), committed, and the rate handed to the transport. */
+static void pitch_step(int dir, bool twice)
+{
+	st_pitch_ctx_t cx;
+
+	pitch_ctx(&cx);
+	(void)st_pitch_click_x(&PIT, dir, PIT_NOW, &cx);
+	if (twice) {
+		(void)st_pitch_click_x(&PIT, dir, PIT_NOW + 100u, &cx);
+	}
+	PIT_NOW += 1000u;
+	(void)st_pitch_tick_x(&PIT, PIT_NOW, &cx);
+	PIT_NOW += 1000u;
+	C.rate_q16 = st_pitch_ratio_q16(&PIT);
+	step(2u);
+}
+
+/* The speed lane `k` is actually read at, over a stretch: source frames per
+ * output frame, x 65536. */
+static uint32_t speed_of(uint32_t k, uint32_t blocks)
+{
+	const uint64_t s0 = O.src[k], o0 = O.out_frames;
+
+	step(blocks);
+	return (uint32_t)(((O.src[k] - s0) << 16) / (O.out_frames - o0));
+}
+
+static double semis(uint32_t rate_q16)
+{
+	return 12.0 * log((double)rate_q16 / 65536.0) / log(2.0);
+}
+
+/* The song's effective rate, as the pitch states it. */
+static uint32_t song_rate(void)
+{
+	return st_pitch_song_q16(&PIT, M.mul_q16[M.active ? CTL : M.home]);
+}
+
+static void complete(uint32_t deck)
+{
+	move_to(ST_MASH_POS_MAX);
+	settle();
+	C.ctl_deck = deck;
+	C.finish_req = 1u;
+	step(4u);
+}
+
+static void test_pitch_after(void)
+{
+	static const int32_t grid[30] = {
+		32768, 33728, 34716, 35734, 36781, 37859, 38968, 40110, 41285, 42495, 43740, 45022,
+		46341, 47699, 49097, 50535, 52016, 53540, 55109, 56724, 58386, 60097, 61858, 63670,
+		65536, 67456, 69433, 71468, 73562, 75717
+	};
+	uint32_t i;
+
+	CASE("the pitch after a transition: the matched tempo is where it starts, the range is the song's own, and it steps back to native");
+	songs_default();
+	song_make(1u, 400000u, 5760000u, BPMQ(150.0), 12345u, 1u);       /* 120 -> 150: x0.8, 3.86 semitones down */
+	machine_init(0u);
+	step(800u);
+	CHECK(arm(1u) == ST_MASH_OK && C.stage_mul == 52428u, "120 -> 150 BPM: the incoming song is matched at x0.800 (%u)", C.stage_mul);
+	move_to(ST_MASH_POS_MAX);
+	settle();
+	{
+		const uint32_t before = speed_of(1u, 300u);
+		uint32_t after;
+
+		C.ctl_deck = 1u;
+		C.finish_req = 1u;
+		step(4u);
+		CHECK(!M.active && M.home == 1u, "completed: the incoming song is the song");
+		after = speed_of(1u, 300u);
+		CHECK(before == after && before >= 52427u && before <= 52429u,
+		      "its speed is the same after completion as before (%u, %u): nothing moves at the hand-over", before, after);
+		CHECK(M.mul_q16[1] == 52428u && st_pitch_ratio_q16(&PIT) == ST_RS_ONE && st_pitch_fold_seq(&PIT) == 0u,
+		      "the matched tempo is kept, and the pitch control has not been touched");
+		CHECK(semis(song_rate()) < -3.85 && semis(song_rate()) > -3.87,
+		      "the song stands at its matched pitch, %.2f semitones, off the half-semitone grid", semis(song_rate()));
+	}
+	memset(&O, 0, sizeof(O));
+	/* up, a half semitone at a time: -3.5, -3.0 ... 0.0 ... +2.5 */
+	{
+		uint32_t bad_grid = 0u, bad_speed = 0u, bad_mul = 0u, n = 0u;
+		int want = 17;                           /* index of -3.5 */
+
+		for (i = 0; i < 20u; i++) {
+			const uint32_t r0 = st_pitch_ratio_q16(&PIT);
+			uint32_t sp;
+
+			pitch_step(+1, false);
+			if (st_pitch_ratio_q16(&PIT) == r0) {
+				break;                  /* the ceiling */
+			}
+			n++;
+			sp = speed_of(TRANSPORT, 60u);
+			bad_grid += (song_rate() != (uint32_t)grid[want]) ? 1u : 0u;
+			/* (to a part in a thousand: above 1x the resampler's corner
+			 * costs a frame now and then) */
+			bad_speed += (sp + (uint32_t)grid[want] / 1000u + 2u < (uint32_t)grid[want] ||
+				      sp > (uint32_t)grid[want] + (uint32_t)grid[want] / 1000u + 2u) ? 1u : 0u;
+			bad_mul += (M.mul_q16[M.home] != ST_RS_ONE) ? 1u : 0u;
+			if (want == 24) {
+				const uint32_t u0 = O.unity_runs;
+
+				step(200u);
+				CHECK(st_pitch_is_unity(&PIT) && C.rate_q16 == ST_RS_ONE && O.unity_runs > u0 + 150u,
+				      "eight steps up it is at its OWN tempo, exactly: rate 1.0 and the bit-identical unity path (%u runs)",
+				      O.unity_runs - u0);
+			}
+			want++;
+		}
+		CHECK(n == 13u && want == 30, "thirteen steps: -3.5, -3.0 ... 0.0 ... +2.5, and the fourteenth is refused (%u)", n);
+		CHECK(bad_grid == 0u, "every one lands on the half-semitone grid of the song's own tempo (%u did not)", bad_grid);
+		CHECK(bad_speed == 0u, "and that is the speed the tape is actually read at (%u were not)", bad_speed);
+		CHECK(bad_mul == 0u, "the matched tempo was folded into the pitch at the first step, and stayed folded");
+		CHECK(song_rate() == CEIL_Q16, "the top is +2.5 semitones of the SONG's tempo -- the same ceiling as ever (%u)", song_rate());
+	}
+	CHECK(O.cont_break[0] == O.cont_corner[0] + O.cont_ahead[0] && O.cont_ahead[0] <= 1u &&
+	      O.lost == 0u && O.stalls == 0u && O.clock_split == 0u,
+	      "through all of it: a change of speed is never a change of place -- no step in the audio but the resampler's own, no dropped frame, four stems together (%u = %u + %u)",
+	      O.cont_break[0], O.cont_corner[0], O.cont_ahead[0]);
+	/* a double click is a whole semitone; down to the floor */
+	pitch_step(-1, true);
+	CHECK(song_rate() == (uint32_t)grid[27], "a double click down from +2.5 is +1.5 (%.2f)", semis(song_rate()));
+	for (i = 0; i < 40u; i++) {
+		pitch_step(-1, true);
+	}
+	CHECK(song_rate() == 32768u, "and the floor is an octave below the song's own tempo (%u)", song_rate());
+	for (i = 0; i < 12u; i++) {
+		pitch_step(+1, true);
+	}
+	CHECK(st_pitch_is_unity(&PIT), "twelve doubles up: native again");
+	check_clean("pitch after a transition");
+
+	/* ---- a second transition, from a song that is itself pitched ---- */
+	pitch_step(-1, true);                            /* B at -1.0 */
+	CHECK(arm(2u) == ST_MASH_OK, "B (at -1 semitone) -> C, 100 BPM: armed");
+	step(2u);
+	{
+		const uint32_t mul_c = M.mul_q16[st_mash_incoming(&M)];
+
+		CHECK(mul_c == 49152u, "150 -> 100 needs x1.5, more than the tape allows: matched in half time, x0.75 (%u)", mul_c);
+		move_to(512u);
+		settle();
+		/* up while both songs are on the mixer: the steps are B's, the multipliers stay */
+		pitch_step(+1, true);
+		CHECK(song_rate() + 2u >= ST_RS_ONE && song_rate() <= ST_RS_ONE + 2u && M.mul_q16[st_mash_incoming(&M)] == mul_c &&
+		      st_pitch_fold_seq(&PIT) == FOLD_SEEN,
+		      "a step during the transition is on the outgoing song's grid, and both songs keep their multipliers (%u)", song_rate());
+		{
+			const uint32_t sb = speed_of(TRANSPORT, 200u);
+			const uint32_t sc = speed_of(1u, 200u);
+
+			CHECK(sb + 3u >= ST_RS_ONE && sb <= ST_RS_ONE + 3u && sc + 4u >= 49152u && sc <= 49152u + 4u,
+			      "B is read at its own tempo, C at three quarters of its own (%u, %u)", sb, sc);
+		}
+	}
+	complete(0u);
+	CHECK(!M.active && M.home == 0u, "C is the song");
+	CHECK(semis(song_rate()) < -4.97 && semis(song_rate()) > -4.99, "at %.2f semitones: where the match left it", semis(song_rate()));
+	{
+		uint32_t n = 0u;
+
+		for (i = 0; i < 20u && song_rate() != ST_RS_ONE; i++) {
+			pitch_step(+1, false);
+			n++;
+		}
+		CHECK(st_pitch_is_unity(&PIT) && n == 10u && M.mul_q16[0] == ST_RS_ONE,
+		      "ten half-semitone steps bring it up to its own tempo, exactly (%u)", n);
+	}
+	check_clean("the second pitched transition");
+
+	/* ---- with the pitch UP, the match has less room -- and the outgoing song is not slowed to make it ---- */
+	songs_default();                                 /* A 120, B 126, C 100 */
+	song_make(1u, 400000u, 5760000u, BPMQ(110.0), 12345u, 1u);       /* 120 -> 110 needs x1.0909 */
+	machine_init(0u);
+	step(600u);
+	for (i = 0; i < 5u; i++) {
+		pitch_step(+1, false);                   /* A at +2.5: the ceiling */
+	}
+	{
+		const uint32_t a0 = speed_of(TRANSPORT, 200u);
+		uint32_t a1, mx = 0u, k;
+
+		CHECK(a0 + 80u >= CEIL_Q16 && a0 <= CEIL_Q16, "the outgoing song is at +2.5 (%u)", a0);
+		CHECK(arm(1u) == ST_MASH_OK, "armed");
+		step(2u);
+		CHECK(M.mul_q16[1] == 35746u,
+		      "x1.09 on top of +2.5 would be past the ceiling: the incoming song is matched in half time instead (%u)", M.mul_q16[1]);
+		move_to(512u);
+		settle();
+		a1 = speed_of(TRANSPORT, 200u);
+		for (k = 0; k < NS; k++) {
+			mx = (MRATE[k] > mx) ? MRATE[k] : mx;
+		}
+		CHECK(a1 + 40u >= a0 && a1 <= a0 + 40u, "arming it did not move the outgoing song's speed (%u -> %u)", a0, a1);
+		CHECK(mx <= CEIL_Q16 + (CEIL_Q16 >> 5) + 1u, "and no lane is read past the ceiling (%u)", mx);
+	}
+	/* ...and with the incoming song the FASTER one, the ceiling binds on it */
+	songs_default();
+	song_make(1u, 400000u, 5760000u, BPMQ(110.0), 12345u, 1u);
+	machine_init(0u);
+	step(600u);
+	CHECK(arm(1u) == ST_MASH_OK && C.stage_mul == 71493u, "pitch at zero, 120 -> 110: x1.0909 (%u)", C.stage_mul);
+	move_to(512u);
+	settle();
+	for (i = 0; i < 6u; i++) {
+		pitch_step(+1, false);
+	}
+	{
+		const uint32_t sa = speed_of(TRANSPORT, 200u), sb = speed_of(1u, 200u);
+
+		CHECK(song_rate() + 2u >= 67456u && song_rate() <= 67456u + 2u,
+		      "six clicks up with the faster song on the mixer: the outgoing song stops at +0.5 (%.2f)", semis(song_rate()));
+		CHECK(sb <= CEIL_Q16 + 4u && sb + 2500u > CEIL_Q16 && sa + 4u >= 67456u && sa <= 67456u + 4u,
+		      "because that is where the incoming one reaches the ceiling (%u of %u)", sb, CEIL_Q16);
+		CHECK(st_mash_rate_limit(&M, C.rate_q16, CEIL_Q16) == C.rate_q16,
+		      "and the transport never had to hold the performer's rate back: the pitch control already knew");
+	}
+	complete(1u);
+	CHECK(semis(song_rate()) > 2.0 && semis(song_rate()) < 2.02, "completed: the song stands at %.2f semitones", semis(song_rate()));
+	pitch_step(+1, false);
+	CHECK(song_rate() == CEIL_Q16, "one click up is +2.5, its ceiling");
+	pitch_step(+1, false);
+	CHECK(song_rate() == CEIL_Q16, "and no further");
+	check_clean("the ceiling with two songs");
+}
+
 static void test_envelope_limit(void)
 {
 	CASE("the envelope: the performer's rate is held to what the tape may be read at for the faster song");
@@ -2595,9 +3390,17 @@ static void test_envelope_limit(void)
 		}
 		CHECK(mx <= CEIL_Q16 + (CEIL_Q16 >> 5) + 1u, "no lane is read faster than the ceiling (%u, ceiling %u)", mx, CEIL_Q16);
 		CHECK(MRATE[TRANSPORT] < CEIL_Q16, "so the outgoing song gives way (%u)", MRATE[TRANSPORT]);
-		CHECK((uint64_t)MRATE[1] * 1000u / MRATE[TRANSPORT] >= 1049u &&
-		      (uint64_t)MRATE[1] * 1000u / MRATE[TRANSPORT] <= 1051u, "and the two stay in ratio (%u : %u)",
-		      MRATE[1], MRATE[TRANSPORT]);
+		{
+			/* (over a stretch, not at an instant: a slaved lane's rate
+			 * carries its servo's correction from run to run) */
+			const uint64_t a0 = O.src[TRANSPORT], b0 = O.src[1];
+			uint64_t ra;
+
+			step(2000u);
+			ra = (O.src[1] - b0) * 10000u / (O.src[TRANSPORT] - a0);
+			CHECK(ra >= 10495u && ra <= 10505u, "and the two stay in ratio (%llu/10000)",
+			      (unsigned long long)ra);
+		}
 	}
 	step(3000u);
 	check_clean("at the ceiling");
@@ -2685,7 +3488,7 @@ static void test_storage(void)
 
 static void test_song_ends(void)
 {
-	CASE("the ends of the songs: a lane whose song has run out is silent and waits; the clock's end is the end");
+	CASE("the ends of the songs: a song that runs out is silent and waits; the other plays on; the end is when nothing is left");
 	songs_default();
 	/* B is short: 30 s. A is 2 minutes. */
 	song_make(1u, 400000u, 1440000u, BPMQ(126.0), 12345u, 1u);
@@ -2740,17 +3543,113 @@ static void test_song_ends(void)
 	CHECK(M.lane_deck[1] == 1u && O.heard_song[1][1] > 0u, "the drums crossed and were heard");
 	check_clean("an early arm");
 
-	/* the clock's song ends in a mashup: that is the end */
+	/* ---- st84: THE OUTGOING SONG RUNS OUT IN A MASHUP. THE INCOMING ONE PLAYS ON. ---- */
 	songs_default();
-	song_make(0u, 1000u, 1440000u, BPMQ(120.0), 4800u, 0u);
+	song_make(0u, 1000u, 1440000u, BPMQ(120.0), 4800u, 0u);         /* A: 30 s */
+	machine_init(0u);
+	step(1000u);
+	CHECK(arm(1u) == ST_MASH_OK, "armed, five seconds into a thirty-second song");
+	move_to(512u);
+	settle();
+	memset(&O, 0, sizeof(O));
+	step(6000u);                             /* well past the end of A */
+	CHECK(!EOF_SEEN, "the outgoing song ran out with two stems of the incoming one playing: PLAYBACK DID NOT STOP");
+	CHECK(M.active && M.clock == 1u && M.over == 1u && M.d.overs == 1u,
+	      "the incoming song has the clock (clock %u, over %u, hand-overs %u)", M.clock, M.over, M.d.overs);
+	CHECK((TRANSPORT == 1u || TRANSPORT == 2u) && !S[1].foreign && !S[2].foreign,
+	      "and one of its stems is the transport (lane %u)", TRANSPORT);
+	CHECK(M.lane_deck[0] == 0u && M.lane_deck[3] == 0u && M.lane_off[0] != 0u && M.lane_off[3] != 0u,
+	      "vocals and instruments are still the old song's -- nobody sent them across -- and silent at its end");
+	CHECK(S[0].song_frame < S[0].frames && S[3].song_frame < S[3].frames && O.past_end == 0u,
+	      "no head was left standing PAST the end of a song, not for one block: that is what 'the song has ended' means to the transport (%u blocks)",
+	      O.past_end);
+	CHECK(M.pos_q8 == 512u, "the transition is where the performer left it");
+	CHECK(O.lost == 0u && O.stalls == 0u && O.short_blocks == 0u,
+	      "not an output frame was dropped at the hand-over (%llu lost, %u stalls)",
+	      (unsigned long long)O.lost, O.stalls);
+	CHECK(O.open_silent[1] == 0u && O.open_silent[2] == 0u && O.cont_break[1] == 0u && O.cont_break[2] == 0u,
+	      "the incoming drums and bass ran straight through it: no silence, no step in their audio (%u, %u)",
+	      O.open_silent[1], O.cont_break[1]);
+	{
+		const uint64_t h1 = O.heard[1], h0 = O.heard[0];
+
+		step(500u);
+		CHECK(O.heard[1] == h1 + 500u * BLK && O.heard[0] == h0, "and go on; the old song's stems stay silent");
+	}
+	check_clean("past the outgoing song's end");
+	/* the tape wound back inside the old song brings its stems back */
+	C.hand = true;
+	C.xdir = -1;
+	C.rate_q16 = 131072u;
+	step(1500u);
+	C.hand = false;
+	C.xdir = 1;
+	C.rate_q16 = ST_RS_ONE;
+	step(300u);
+	CHECK(M.lane_off[0] == 0u && M.lane_off[3] == 0u, "wound back inside the old song, its stems are back");
+	{
+		const uint64_t h0 = O.heard[0];
+
+		step(200u);
+		CHECK(O.heard[0] > h0, "and sounding");
+	}
+	step(4000u);                             /* ...and it runs out again */
+	CHECK(!EOF_SEEN && M.lane_off[0] != 0u, "and when it runs out a second time playback still goes on");
+	/* the rest are sent across, and it completes as any transition does */
+	move_to(ST_MASH_POS_MAX);
+	settle();
+	CHECK(lanes_on(1u) == 0xFu, "the stems that were left are sent across (%x)", lanes_on(1u));
+	C.ctl_deck = 1u;
+	C.finish_req = 1u;
+	step(4u);
+	CHECK(!M.active && M.home == 1u && M.over == 0u, "and the incoming song is the song");
+	memset(&O, 0, sizeof(O));
+	step(400u);
+	check_clean("after the outgoing song's end, completed");
+	check_no_dropouts("after the outgoing song's end, completed");
+
+	/* ---- BOTH RUN OUT: the end, and ONE song ---- */
+	songs_default();
+	song_make(0u, 1000u, 1440000u, BPMQ(120.0), 4800u, 0u);         /* A: 30 s */
+	song_make(1u, 400000u, 1920000u, BPMQ(126.0), 12345u, 1u);      /* B: 40 s */
 	machine_init(0u);
 	step(1000u);
 	CHECK(arm(1u) == ST_MASH_OK, "armed");
 	move_to(512u);
 	settle();
+	step(5500u);
+	CHECK(!EOF_SEEN && M.over == 1u, "A is over, B plays on");
+	step(4000u);
+	CHECK(EOF_SEEN, "B runs out too: that is the end of playback");
+	CHECK(!M.active && M.home == 1u && M.d.ends == 1u, "and the end of the transition: the song is the one that played last");
+	{
+		uint32_t k, bad = 0u;
+
+		for (k = 0; k < NS; k++) {
+			if (song_of_block(S[k].song_start_block) != 1u || S[k].foreign ||
+			    S[k].song_frame != S[k].frames) {
+				bad++;
+			}
+		}
+		CHECK(bad == 0u, "ONE song on all four lanes, parked at its end -- what a PLAY restarts is one song (%u lanes are not)", bad);
+	}
+
+	/* ---- armed and nothing sent across: the song's end is simply its end ---- */
+	songs_default();
+	song_make(0u, 1000u, 1440000u, BPMQ(120.0), 4800u, 0u);
+	machine_init(0u);
+	step(1000u);
+	CHECK(arm(1u) == ST_MASH_OK, "armed");
 	step(6000u);
-	CHECK(EOF_SEEN, "the clock's song ended, and the transport with it");
-	check_clean("the clock's end");
+	CHECK(EOF_SEEN && !M.active && M.home == 0u, "armed, no stem across: the song ended, and the transition with it");
+	{
+		uint32_t k, bad = 0u;
+
+		for (k = 0; k < NS; k++) {
+			bad += (song_of_block(S[k].song_start_block) != 0u || S[k].foreign) ? 1u : 0u;
+		}
+		CHECK(bad == 0u, "every lane is the song's");
+	}
 }
 
 static void test_second_transition(void)
@@ -2860,6 +3759,9 @@ int main(void)
 	test_reverse();
 	test_hand();
 	test_stem_hand();
+	test_pair_walk();
+	test_completed_stems();
+	test_pitch_after();
 	test_envelope_limit();
 	test_storage();
 	test_song_ends();

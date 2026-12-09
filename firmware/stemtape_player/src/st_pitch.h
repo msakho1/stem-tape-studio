@@ -186,7 +186,80 @@ typedef struct {
 	int16_t  half;        /* the song's pitch, in half semitones */
 	int8_t   pend_dir;    /* 0 none; +1/-1 a click waiting out its window */
 	uint32_t pend_ms;     /* when that click arrived */
+	uint32_t ovr;         /* st84: see "A SONG ALREADY OFF ITS OWN TEMPO" below.
+			       * Zero -- always, until a transition has been
+			       * completed -- means `half` is the whole state. */
 } st_pitch_t;
+
+/*
+ * ======================================================================
+ * st84: A SONG ALREADY OFF ITS OWN TEMPO
+ * ======================================================================
+ * A stem-based transition (st_mash.h) brings a song in at the outgoing
+ * song's tempo: it is played at the performer's rate TIMES a fixed
+ * multiplier, and after the transition it goes on being played that way.
+ * st83 left the pitch control where it was -- a half-semitone index into the
+ * table, bounded at +2.5 -- and applied the multiplier underneath it. So a
+ * song matched 4 semitones down could be taken further down and no higher
+ * than -1.5: the ceiling was being applied to the performer's rate, when
+ * what the tape is read at, and what the performer hears, is the product.
+ *
+ * THE PITCH IS THE SONG'S EFFECTIVE RATE AGAINST ITS OWN TEMPO. The grid,
+ * the range (-12 .. +2.5 semitones) and the two step sizes are all stated
+ * in that. A song that arrives off the grid -- matched 3.83 semitones down,
+ * say -- starts there, and the first step in either direction lands on the
+ * grid point next to it:
+ *
+ *     -3.83  up: -3.5, -3.0, ... 0.0 (its own tempo, exactly), ... +2.5
+ *     -3.83  down: -4.0, -4.5, ... -12.0
+ *     a double click is one further grid point than a single
+ *
+ * `ctx` says what the song is already multiplied by (mul_q16), and the
+ * largest multiplier of any song on the mixer (mul_max_q16: with a
+ * transition in progress the ceiling binds on the faster of the two).
+ *
+ * HOW THE RESULT IS HELD. When nothing else is using the multiplier (no
+ * transition in progress: `fold`), a step states the song's rate outright --
+ * the table's entry, exactly, so a song stepped back to its own tempo is at
+ * exactly 1.0 and takes the bit-identical unity path -- and counts a "fold":
+ * the audio thread, which owns the multiplier, sets it back to one in the
+ * same block it first reads the new rate. With a transition in progress the
+ * multipliers must stay, so the step is the performer's rate that puts the
+ * song on the grid point: table / multiplier.
+ *
+ * `ovr` is that statement in ONE WORD, because the audio thread must never
+ * see a new rate with an old fold count: bits 0..23 the performer's rate
+ * (0 = none, use `half`), bits 24..31 the fold count. The control thread
+ * writes it; the audio thread reads it once a block.
+ *
+ * WITH EVERY MULTIPLIER AT ONE AND NO OVERRIDE this is st82, to the bit:
+ * st_pitch_click()/st_pitch_tick() are these functions with no context.
+ */
+#define ST_PITCH_OVR_RATE_MASK  0x00FFFFFFu
+#define ST_PITCH_OVR_FOLD_SHIFT 24
+/* A rate this close to a grid point is on it: Q16 rounding of the product,
+ * a tenth of a cent. */
+#define ST_PITCH_GRID_TOL 4u
+
+typedef struct {
+	uint32_t mul_q16;       /* the song being pitched: its speed against its own tempo */
+	uint32_t mul_max_q16;   /* the largest multiplier on the mixer */
+	bool     fold;          /* nothing else needs the multiplier: fold it into the pitch */
+} st_pitch_ctx_t;
+
+st_pitch_action_t st_pitch_click_x(st_pitch_t *p, int dir, uint32_t now_ms,
+				   const st_pitch_ctx_t *ctx);
+st_pitch_action_t st_pitch_tick_x(st_pitch_t *p, uint32_t now_ms, const st_pitch_ctx_t *ctx);
+
+/* How many times a step has stated the song's rate outright. The audio
+ * thread sets the song's multiplier back to one when this moves. */
+static inline uint32_t st_pitch_fold_seq(const st_pitch_t *p)
+{
+	return p->ovr >> ST_PITCH_OVR_FOLD_SHIFT;
+}
+
+/* The song's effective rate against its own tempo: what the pitch IS. */
+uint32_t st_pitch_song_q16(const st_pitch_t *p, uint32_t mul_q16);
 
 /* Zeroes the pitch and drops any pending click. */
 void st_pitch_reset(st_pitch_t *p);
@@ -264,7 +337,9 @@ static inline int st_pitch_cents(const st_pitch_t *p)
  * bit-identical 1:1 path. */
 static inline bool st_pitch_is_unity(const st_pitch_t *p)
 {
-	return p->half == 0;
+	/* st84: by the rate, not the index -- the two agree whenever `half` is
+	 * the whole state, and a rate stated outright has no index to ask. */
+	return st_pitch_ratio_q16(p) == ST_PITCH_ONE;
 }
 
 #endif /* STEMTAPE_PLAYER_PITCH_H_ */

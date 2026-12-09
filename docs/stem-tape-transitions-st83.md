@@ -1,5 +1,11 @@
 # STEM TAPE st83 — Stem-Based Song Transitions
 
+> **Superseded in part by st84.** st83's first hardware session found crackling,
+> unclear incoming stems, an unexpected stop and a pitch limit;
+> `docs/stem-tape-transitions-st84.md` has the causes and the changes. Where the
+> two documents differ — the rocker's release, a song's end during a
+> transition, the pitch after one — st84's is current.
+
 st83 adds one thing to st82: the performer can move from the song that is
 playing to the next one in the playlist **one stem at a time** — drums, bass,
 instruments, vocals — and stay anywhere on the way for as long as they like.

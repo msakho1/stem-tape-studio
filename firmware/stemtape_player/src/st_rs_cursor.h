@@ -891,4 +891,194 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_advance_m(const uint8_t *const grp[ST_PL_S
 	}
 }
 
+/*
+ * ======================================================================
+ * st84: TWO SONGS ARE TWO CURSORS -- WALKED TWICE, NOT FOUR TIMES
+ * ======================================================================
+ * st83's walk above is right and it is general: any partition of the four
+ * lanes, each lead found again on every output frame by scanning members[].
+ * On the device that generality is the most expensive render path the
+ * firmware has: per output frame it costs more than the four independent
+ * walks did -- the path st65 measured overrunning the audio block at +2
+ * semitones -- and a sustained mashup runs it on every frame, at any pitch.
+ * (Cortex-M4 instruction counts, emulated: about 555 a frame against 240 for
+ * the locked walk and 470 for the grouped one.)
+ *
+ * A mashup is almost always exactly two cursors: the clock's lanes and the
+ * other song's. So the common case gets what `locked` gave one song: the
+ * partition is resolved ONCE per run into two sets, each with its own
+ * cursor state held in registers, and the loop does two walks and four
+ * decodes with no scanning. About 330 instructions a frame by the same
+ * measure.
+ *
+ * NOT A NEW ARITHMETIC. Every number is formed exactly as st_rs_cursor_*_m()
+ * forms it -- the same clamp, the same read index, the same fraction, the
+ * same "frame behind the cursor" rule -- and tests/test_mash_gate.c runs both
+ * over the same randomized runs and compares every blended sample, fraction,
+ * count and carried frame. A partition with three or four leads (a reversed
+ * stem in a mashup, or lanes that have not yet been brought together) is not
+ * a pair: st_rs_cursor_pair_begin() says so and the caller uses the general
+ * walk, unchanged.
+ *
+ * Per run:    st_rs_cursor_part()   st_rs_cursor_pair_begin()
+ * Per frame:  st_rs_cursor_pair_fetch()   st_rs_cursor_prime(.., false)
+ *             <blend, with st_rs_cursor_pair_frac()>   st_rs_cursor_pair_advance()
+ * Once:       st_rs_cursor_pair_finish()
+ */
+typedef struct {
+	uint32_t fig[2];          /* frame_in_group of each cursor */
+	uint32_t avail[2];
+	uint32_t rate[2];
+	uint32_t frac[2];
+	uint32_t cur[2];
+	uint32_t ix[2];           /* this frame's read index */
+	int32_t  dir[2];
+	uint8_t  set[ST_PL_STEMS];        /* which cursor a lane rides */
+	uint8_t  lane[2][ST_PL_STEMS];    /* the lanes of each */
+	uint8_t  n[2];
+} st_rs_pair_t;
+
+/* Resolve st_rs_cursor_part()'s partition into two cursors. False if it has
+ * more than two leads: not a pair, use the general walk. */
+ST_RS_CURSOR_INLINE bool st_rs_cursor_pair_begin(st_rs_pair_t *p,
+						  const uint8_t members[ST_PL_STEMS],
+						  const uint32_t frame_in_group[ST_PL_STEMS],
+						  const int8_t dirs[ST_PL_STEMS],
+						  const uint32_t src_avail[ST_PL_STEMS],
+						  const uint32_t frac[ST_PL_STEMS],
+						  const uint32_t rate[ST_PL_STEMS])
+{
+	uint32_t sp, s = 0u, m;
+
+	p->n[0] = 0u;
+	p->n[1] = 0u;
+	for (sp = 0u; sp < ST_PL_STEMS; sp++) {
+		if (members[sp] == 0u) {
+			continue;
+		}
+		if (s == 2u) {
+			return false;
+		}
+		p->fig[s]   = frame_in_group[sp];
+		p->avail[s] = src_avail[sp];
+		p->rate[s]  = rate[sp];
+		p->frac[s]  = frac[sp];
+		p->cur[s]   = 0u;
+		p->dir[s]   = dirs[sp];
+		for (m = members[sp]; m != 0u; m &= m - 1u) {
+			const uint32_t k = (uint32_t)__builtin_ctz(m);
+
+			p->set[k] = (uint8_t)s;
+			p->lane[s][p->n[s]++] = (uint8_t)k;
+		}
+		s++;
+	}
+	if (s < 2u) {
+		/* One cursor after all: the second is nobody's, and stands still. */
+		p->fig[1]   = p->fig[0];
+		p->avail[1] = p->avail[0];
+		p->rate[1]  = 0u;
+		p->frac[1]  = 0u;
+		p->cur[1]   = 0u;
+		p->dir[1]   = p->dir[0];
+	}
+	return s != 0u;
+}
+
+/* Form both read indices and decode the frame at each lane's cursor. */
+ST_RS_CURSOR_INLINE void st_rs_cursor_pair_fetch(st_rs_pair_t *p,
+						  const uint8_t *const grp[ST_PL_STEMS],
+						  st11_audio_frame_t *nxt)
+{
+	uint32_t s, sp;
+
+	for (s = 0u; s < 2u; s++) {
+		const uint32_t c = (p->cur[s] >= p->avail[s]) ? (p->avail[s] - 1u) : p->cur[s];
+
+		p->ix[s] = (uint32_t)((int32_t)p->fig[s] + p->dir[s] * (int32_t)c);
+	}
+	for (sp = 0u; sp < ST_PL_STEMS; sp++) {
+		st_pl_decode_stem_inline(grp[sp], p->ix[p->set[sp]],
+					 &nxt->stem_l[sp], &nxt->stem_r[sp]);
+	}
+}
+
+/* The fraction lane `sp` is blended with on this frame. */
+ST_RS_CURSOR_INLINE uint32_t st_rs_cursor_pair_frac(const st_rs_pair_t *p, uint32_t sp)
+{
+	return p->frac[p->set[sp]];
+}
+
+/* Walk each cursor by one output frame: st_rs_cursor_advance_m(), per set. */
+ST_RS_CURSOR_INLINE void st_rs_cursor_pair_advance(st_rs_pair_t *p,
+						    const uint8_t *const grp[ST_PL_STEMS],
+						    const st11_audio_frame_t *nxt,
+						    st11_audio_frame_t *prev)
+{
+	uint32_t s, j;
+
+	for (s = 0u; s < 2u; s++) {
+		uint32_t f0 = p->frac[s] + p->rate[s];
+		uint32_t c0 = p->cur[s];
+
+		while (f0 >= ST_RS_ONE) {
+			f0 -= ST_RS_ONE;
+			c0++;
+			if (c0 >= p->avail[s]) {
+				c0 = p->avail[s];
+				for (j = 0u; j < p->n[s]; j++) {
+					const uint32_t sp = p->lane[s][j];
+
+					prev->stem_l[sp] = nxt->stem_l[sp];
+					prev->stem_r[sp] = nxt->stem_r[sp];
+				}
+				f0 &= (ST_RS_ONE - 1u);
+				break;
+			}
+			{
+				uint32_t pc = c0 - 1u;
+				uint32_t pidx;
+
+				if (pc >= p->avail[s]) {
+					pc = p->avail[s] - 1u;
+				}
+				pidx = (uint32_t)((int32_t)p->fig[s] + p->dir[s] * (int32_t)pc);
+				if (pidx == p->ix[s]) {
+					for (j = 0u; j < p->n[s]; j++) {
+						const uint32_t sp = p->lane[s][j];
+
+						prev->stem_l[sp] = nxt->stem_l[sp];
+						prev->stem_r[sp] = nxt->stem_r[sp];
+					}
+				} else {
+					for (j = 0u; j < p->n[s]; j++) {
+						const uint32_t sp = p->lane[s][j];
+
+						st_pl_decode_stem_inline(grp[sp], pidx,
+									 &prev->stem_l[sp],
+									 &prev->stem_r[sp]);
+					}
+				}
+			}
+		}
+		p->frac[s] = f0;
+		p->cur[s]  = c0;
+	}
+}
+
+/* Publish each lane's fraction and source count: st_rs_cursor_finish(.., false). */
+ST_RS_CURSOR_INLINE void st_rs_cursor_pair_finish(const st_rs_pair_t *p,
+						   uint32_t frac_io[ST_PL_STEMS],
+						   uint32_t used_out[ST_PL_STEMS])
+{
+	uint32_t sp;
+
+	for (sp = 0u; sp < ST_PL_STEMS; sp++) {
+		const uint32_t s = p->set[sp];
+
+		frac_io[sp]  = p->frac[s];
+		used_out[sp] = (p->cur[s] > p->avail[s]) ? p->avail[s] : p->cur[s];
+	}
+}
+
 #endif /* ST_RS_CURSOR_H */

@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st83-VOLCAL"
+#define ST_BUILD_TAG "st84-VOLCAL"
 #else
-#define ST_BUILD_TAG "st83"
+#define ST_BUILD_TAG "st84"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -2149,6 +2149,17 @@ static atomic_t           g_stem_mash_pub;              /* ST_MASH_PUB_* */
 static atomic_t           g_stem_mash_pos_pub[2];       /* the clock, in each song's frames */
 static atomic_t           g_stem_mash_mul_pub = ATOMIC_INIT(ST_RS_ONE);  /* the song's own speed */
 static uint32_t           s_mash_multi_runs;            /* diagnostic */
+static uint32_t           s_mash_pair_runs;             /* st84: ...of which, two cursors walked twice */
+/* st84: THE AUDIO BLOCK'S TIME WITH A TRANSITION IN PROGRESS, apart from the
+ * session's (g_audio_us_max). A mashup is the most expensive thing the
+ * renderer does, and "is it the processor?" has to be answerable from one
+ * line: blocks timed, their total and worst microseconds, and how many ran
+ * past the 5,333 us they have. Written by the audio thread only. */
+static uint32_t           g_mash_us_blocks;
+static uint32_t           g_mash_us_sum;
+static uint32_t           g_mash_us_max;
+static uint32_t           g_mash_us_over;
+static uint32_t           s_pitch_fold_seen;            /* audio: st_pitch_fold_seq() last acted on */
 static uint8_t            s_mash_refusal;               /* control: the last st_mash_refusal_t */
 static uint32_t           s_mash_refusals;
 
@@ -2160,6 +2171,7 @@ static uint32_t           s_mash_refusals;
 #define ST_MASH_PUB_HOME        0x0004u /* the deck of the outgoing song */
 #define ST_MASH_PUB_ON_HOME     0x0008u /* settled: every lane on the outgoing song, open */
 #define ST_MASH_PUB_ON_IN       0x0010u /* settled: every lane on the incoming song, open */
+#define ST_MASH_PUB_OVER        0x0020u /* st84: the outgoing song has run out; the other plays on */
 #define ST_MASH_PUB_LANE_SHIFT  8       /* bits 8..11: lane k is on deck 1 */
 #define ST_MASH_PUB_OPEN_SHIFT  12      /* bits 12..15: lane k is fully open */
 
@@ -3896,7 +3908,8 @@ static void mash_block_begin(int xdir, bool pin_adopted[])
 	pub = ST_MASH_PUB_ACTIVE | (s_mash.clock ? ST_MASH_PUB_CLOCK : 0u) |
 	      (s_mash.home ? ST_MASH_PUB_HOME : 0u) |
 	      (st_mash_settled_on(&s_mash, s_mash.home) ? ST_MASH_PUB_ON_HOME : 0u) |
-	      (st_mash_settled_on(&s_mash, st_mash_incoming(&s_mash)) ? ST_MASH_PUB_ON_IN : 0u);
+	      (st_mash_settled_on(&s_mash, st_mash_incoming(&s_mash)) ? ST_MASH_PUB_ON_IN : 0u) |
+	      (s_mash.over ? ST_MASH_PUB_OVER : 0u);
 	for (k = 0u; k < ST_PL_STEMS; k++) {
 		if (s_mash.lane_deck[k] != 0u) {
 			pub |= 1u << (ST_MASH_PUB_LANE_SHIFT + k);
@@ -3908,6 +3921,33 @@ static void mash_block_begin(int xdir, bool pin_adopted[])
 	if ((uint32_t)atomic_get(&g_stem_mash_pub) != pub) {
 		atomic_set(&g_stem_mash_pub, (atomic_val_t)pub);
 	}
+}
+
+/*
+ * st84: THE CLOCK'S SONG HAS RUN OUT (st_mash.h, "A SONG RUNS OUT IN THE
+ * MIDDLE OF A MASHUP"). True if a stem of the other song took the clock:
+ * playback goes on and the block with it. False: there is nothing else to
+ * play -- and if a transition was in progress it is over, with every lane
+ * on the song the clock was on, so that what stem_streams_end_of_song()
+ * parks, and what a PLAY then restarts, is one song.
+ */
+static bool mash_song_over(void)
+{
+	uint32_t tr = s_stem_transport;
+
+	if (st_mash_song_over(&s_mash, g_stem_stream, &tr, s_stem_rate_frac, s_rs_prev_valid,
+			      &s_stem_jump_pend, &s_stem_seam)) {
+		s_stem_transport = (uint8_t)tr;
+		mash_after_flip();
+		return true;
+	}
+	if (s_mash.active) {
+		st_mash_end(&s_mash, g_stem_stream, g_stem_mbox);
+		s_mash_xf.mask = 0u;
+		/* The stem branch is about to be gated off: say so now. */
+		atomic_set(&g_stem_mash_pub, (atomic_val_t)(s_mash.home ? ST_MASH_PUB_HOME : 0u));
+	}
+	return false;
 }
 
 /*
@@ -4040,6 +4080,17 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		st_rs_cursor_part(frame_in_group, dirs, src_avail, frac, s_rs_prev_valid,
 				  s_mash_rate, members);
 	}
+	/* st84: TWO SONGS ARE TWO CURSORS. The partition above is resolved once
+	 * into two walks (st_rs_cursor.h, "TWO SONGS ARE TWO CURSORS"): the same
+	 * samples as the general walk below at about three fifths of its cost,
+	 * which on this processor is the difference between a mashup that fits
+	 * the audio block and one that may not. Three or four leads -- a
+	 * reversed stem, lanes not yet brought together -- is not a pair, and
+	 * takes the general walk as st83 did. */
+	st_rs_pair_t pp;
+	const bool pair = multi &&
+			  st_rs_cursor_pair_begin(&pp, members, frame_in_group, dirs, src_avail,
+						  frac, s_mash_rate);
 
 	const bool unity = (rate_q16 == ST_RS_ONE) && stem_rs_all_aligned() && together;
 	/*
@@ -4086,6 +4137,9 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 	if (multi) {
 		s_mash_multi_runs++;
 	}
+	if (pair) {
+		s_mash_pair_runs++;
+	}
 
 	for (uint32_t k = 0; k < n; k++) {
 		const uint32_t f = f0 + k;
@@ -4097,6 +4151,32 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			/* at 1x source and output are the same count */
 			for (sp = 0; sp < ST_PL_STEMS; sp++) {
 				cur[sp] = k;
+			}
+		} else if (pair) {
+			/* st84: two songs, two walks. The same contract and the
+			 * same blend as the branch below, with each lane's
+			 * fraction taken from its song's cursor. */
+			st11_audio_frame_t nxt;
+
+			st_rs_cursor_pair_fetch(&pp, grp, &nxt);
+			st_rs_cursor_prime(&nxt, &s_rs_prev, s_rs_prev_valid, false);
+			for (sp = 0; sp < ST11_STEM_COUNT; sp++) {
+				const int32_t pl = s_rs_prev.stem_l[sp];
+				const int32_t pr = s_rs_prev.stem_r[sp];
+				const int32_t fr = (int32_t)st_rs_cursor_pair_frac(&pp, sp);
+
+				frame.stem_l[sp] = pl +
+					(int32_t)(((int64_t)(nxt.stem_l[sp] - pl) * fr) >> 16);
+				frame.stem_r[sp] = pr +
+					(int32_t)(((int64_t)(nxt.stem_r[sp] - pr) * fr) >> 16);
+			}
+			st_rs_cursor_pair_advance(&pp, grp, &nxt, &s_rs_prev);
+			if ((f & (ST_STEM_METER_STRIDE - 1u)) == 0u) {
+				/* the meters below name a silent stem's place by
+				 * its cursor: give them this frame's */
+				for (sp = 0; sp < ST_PL_STEMS; sp++) {
+					cur[sp] = pp.cur[pp.set[sp]];
+				}
 			}
 		} else {
 			/*
@@ -4364,7 +4444,9 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 		}
 		return;
 	}
-	if (group != 0u) {
+	if (pair) {
+		st_rs_cursor_pair_finish(&pp, frac_io, used_out);
+	} else if (group != 0u) {
 		st_rs_cursor_finish_g(frac, cur, src_avail, frac_io, used_out,
 				      group, g_lead);
 	} else {
@@ -4628,6 +4710,21 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 	 *   multiply is the "one-line change" the previous revision of this
 	 *   comment promised; it is now made.
 	 */
+	/* st84: A PITCH STEP THAT STATES THE SONG'S RATE OUTRIGHT takes the
+	 * tempo a transition matched it to with it (st_pitch.h, "A SONG ALREADY
+	 * OFF ITS OWN TEMPO"). The rate and the count are one word of the
+	 * control thread's, and this thread outranks it: the multiplier is set
+	 * back to one HERE, on the block the new rate is first read, so there
+	 * is no block rendered with one and not the other. With a transition in
+	 * progress st_mash_mul_reset() does nothing -- two songs need it. */
+	{
+		const uint32_t fold = st_pitch_fold_seq(&s_stem_pitch);
+
+		if (fold != s_pitch_fold_seen) {
+			s_pitch_fold_seen = fold;
+			(void)st_mash_mul_reset(&s_mash);
+		}
+	}
 	const uint32_t pitch_q16 =
 		st_pitch_effective_q16(&s_stem_pitch, s_stem_slow_q16);
 	const uint32_t normal_q16 = st_rs_rate_clamp(
@@ -6057,6 +6154,11 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 *
 		 * This is the ONLY place a natural end of song stops the
 		 * transport, and it stops the SONG, not a lane. */
+		if (eof_seen && !lp_on && mash_song_over()) {
+			/* st84: THE OTHER SONG PLAYS ON. The song that ended
+			 * was one of two; a stem of the other has the clock,
+			 * and what is left of this block is rendered from it. */
+		} else
 		if (eof_seen && !lp_on) {
 			if (scr_on) {
 				g_stem_scr_diag.eof++;   /* MUST STAY 0 */
@@ -10752,6 +10854,19 @@ static void audio_thread(void *a, void *b, void *c)
 		if (_cus > g_audio_us_max) g_audio_us_max = _cus;
 		if (_cus > g_audio_us_win) g_audio_us_win = _cus;
 		if (_cus > ST_XPORT_BLOCK_US) g_audio_over_cnt++;   /* diag: blocks that overran the 5.333 ms budget */
+#if SP1_XFER_ENABLE
+		/* st84: the same, for blocks with a transition in progress alone. */
+		if ((atomic_get(&g_stem_mash_pub) & ST_MASH_PUB_ACTIVE) != 0 && g_playing) {
+			if (g_mash_us_sum > 0x7FFFFFFFu) {
+				g_mash_us_sum    >>= 1;         /* keep the mean, not the history */
+				g_mash_us_blocks >>= 1;
+			}
+			g_mash_us_blocks++;
+			g_mash_us_sum += _cus;
+			if (_cus > g_mash_us_max) g_mash_us_max = _cus;
+			if (_cus > ST_XPORT_BLOCK_US) g_mash_us_over++;
+		}
+#endif
 
 		int wrc = i2s_write(i2s_dev, blk, BLK_BYTES);
 		if (wrc != 0) {
@@ -11330,11 +11445,13 @@ static void controls_diag(void)
 	 *   err=              worst distance of a slaved lane from the map, in
 	 *                     1/65536 frame -- under 65536 is under one frame
 	 *   sil=              runs a foreign lane that should sound was silent
-	 *   mr=               runs rendered with two songs on the mixer
+	 *   mr=n,p            runs rendered with two songs on the mixer; st84: of
+	 *                     which with two cursors walked twice (the cheap
+	 *                     path -- n minus p took the general walk)
 	 *   per=              selections written after the fact
 	 */
 	printk("MASH act=%u home=%u clk=%u pos=%u dk=%x op=%u,%u,%u,%u mul=%u,%u arm=%u done=%u canc=%u "
-	       "ref=%u,%u sw=%u lat=%u/%u rs=%u turn=%u park=%u flip=%u,%u err=%u sil=%u mr=%u per=%u\n",
+	       "ref=%u,%u sw=%u lat=%u/%u rs=%u turn=%u park=%u flip=%u,%u err=%u sil=%u mr=%u,%u per=%u\n",
 	       (unsigned)s_mash.active, (unsigned)s_mash.home, (unsigned)s_mash.clock,
 	       (unsigned)s_mash.pos_q8,
 	       (unsigned)(s_mash.lane_deck[0] | (s_mash.lane_deck[1] << 1) |
@@ -11349,7 +11466,29 @@ static void controls_diag(void)
 	       (unsigned)s_mash.d.resyncs, (unsigned)s_mash.d.turns, (unsigned)s_mash.d.parks,
 	       (unsigned)s_mash.d.flips, (unsigned)s_mash.d.flip_cancels,
 	       (unsigned)s_mash.d.err_max_q16, (unsigned)s_mash.d.silent_runs,
-	       (unsigned)s_mash_multi_runs, (unsigned)g_stem_mash_persists);
+	       (unsigned)s_mash_multi_runs, (unsigned)s_mash_pair_runs,
+	       (unsigned)g_stem_mash_persists);
+	/* st84: THE PROCESSOR, THE END OF A SONG, AND THE PITCH -- the three
+	 * things st83's first hardware session could not be read for.
+	 *   blk= us=avg/max over=   audio blocks timed with a transition in
+	 *                     progress; their mean and worst microseconds; how
+	 *                     many ran past the 5333 they have. THE CPU ANSWER
+	 *                     for a mashup, apart from the session's ausmx=.
+	 *   ovr= end=         a song ran out and the other took the clock;
+	 *                     playback ended with a transition in progress
+	 *   eof=              songs that ended and stopped the transport (any)
+	 *   pit=r/e fold=     the performer's rate and the song's effective
+	 *                     rate, x1000; pitch steps that stated it outright
+	 */
+	printk("MASH2 blk=%u us=%u/%u over=%u ovr=%u end=%u eof=%u pit=%u/%u fold=%u\n",
+	       (unsigned)g_mash_us_blocks,
+	       (unsigned)(g_mash_us_blocks ? (g_mash_us_sum / g_mash_us_blocks) : 0u),
+	       (unsigned)g_mash_us_max, (unsigned)g_mash_us_over,
+	       (unsigned)s_mash.d.overs, (unsigned)s_mash.d.ends, (unsigned)g_stem_eof_count,
+	       (unsigned)(((uint64_t)st_pitch_ratio_q16(&s_stem_pitch) * 1000u) >> 16),
+	       (unsigned)(((uint64_t)st_pitch_song_q16(&s_stem_pitch,
+						       s_mash.mul_q16[s_mash.home]) * 1000u) >> 16),
+	       (unsigned)st_pitch_fold_seq(&s_stem_pitch));
 	printk("XPORT blk=%u run=%u runmx=%u u=%u l=%u g=%u i=%u stall=%u all=%u stallmx=%u degr=%u\n",
 	       (unsigned)s_xp_diag.blocks, (unsigned)s_xp_diag.runs,
 	       (unsigned)s_xp_diag.runs_max, (unsigned)s_xp_diag.unity_runs,
@@ -12209,6 +12348,90 @@ static void song_nav_show(uint8_t kind)
  * sequence moved -- the audio thread reads the stage after it sees that, so
  * it never reads half of one.
  */
+/*
+ * st84, control thread: the speed the song is at against its own tempo, as
+ * the audio thread last published it -- except for the moment after a pitch
+ * step has stated the song's rate outright (st_pitch.h): the multiplier is
+ * then already one as far as the next step, or an arm, is concerned, and the
+ * audio thread will say so within a block.
+ */
+static st_mash_song_t s_mash_home_song;         /* the outgoing song, as armed */
+static uint8_t        s_mash_home_deck;
+static uint32_t       s_pitch_fold_ms;
+static bool           s_pitch_fold_wait;
+
+static uint32_t mash_ctl_mul_home(void)
+{
+	const uint32_t mul = (uint32_t)atomic_get(&g_stem_mash_mul_pub);
+
+	if (s_pitch_fold_wait) {
+		if (mul == ST_RS_ONE || (uint32_t)(k_uptime_get_32() - s_pitch_fold_ms) > 200u) {
+			s_pitch_fold_wait = false;
+		} else {
+			return ST_RS_ONE;
+		}
+	}
+	return mul;
+}
+
+/*
+ * st84: WHAT A PITCH STEP IS MEASURED AGAINST (st_pitch.h, "A SONG ALREADY
+ * OFF ITS OWN TEMPO"). The song the control is counting in, its multiplier,
+ * and -- with a transition armed -- the faster of the two songs', which is
+ * the one the ceiling binds on. With no transition a step may fold the
+ * multiplier into the pitch; with one, both songs still need theirs.
+ */
+static void mash_pitch_ctx(st_pitch_ctx_t *cx)
+{
+	const uint32_t pub = (uint32_t)atomic_get(&g_stem_mash_pub);
+	const uint32_t mul_home = mash_ctl_mul_home();
+
+	cx->mul_q16     = mul_home;
+	cx->mul_max_q16 = mul_home;
+	cx->fold        = true;
+	if (s_mash_armed != 0u || (pub & ST_MASH_PUB_ACTIVE) != 0u) {
+		const uint32_t home_deck = (pub & ST_MASH_PUB_HOME) ? 1u : 0u;
+		const uint32_t ctl_deck = (uint32_t)atomic_get(&g_stem_mash_ctl_deck) & 1u;
+		const uint32_t mul_in = g_stem_mash_stage_mul;
+
+		cx->mul_q16     = (ctl_deck == home_deck) ? mul_home : mul_in;
+		cx->mul_max_q16 = (mul_in > mul_home) ? mul_in : mul_home;
+		cx->fold        = false;
+	}
+}
+
+/* One click, or the pass that commits a pending one: note a fold if it made one. */
+static void mash_pitch_step_done(uint32_t fold_before)
+{
+	if (st_pitch_fold_seq(&s_stem_pitch) != fold_before) {
+		s_pitch_fold_wait = true;
+		s_pitch_fold_ms   = k_uptime_get_32();
+	}
+}
+
+/*
+ * st84: THE CONTROL STARTS COUNTING IN ANOTHER SONG'S FRAMES. At a completed
+ * transition -- and when the outgoing song runs out with the incoming one
+ * still playing, or the audio thread ends playback on a song the control was
+ * not counting in. The beat lights, the loop capture and the published
+ * position all follow; `select` also makes it the library's selection (in
+ * RAM: mash_lib_service()).
+ */
+static void mash_ctl_handover(uint32_t deck, bool select)
+{
+	const st_mash_song_t *const g = (deck == s_mash_home_deck) ? &s_mash_home_song
+								   : &g_stem_mash_stage_song;
+
+	g_stem_mash_bpm_q8 = g->bpm_q8;
+	(void)st_beat_timing_init(&g_stem_beat_timing, g->bpm_q8, g->downbeat_frame,
+				   ST11_SAMPLE_RATE_HZ);
+	atomic_set(&g_stem_mash_ctl_deck, (atomic_val_t)deck);
+	atomic_set(&g_stem_song_frame_pub, atomic_get(&g_stem_mash_pos_pub[deck]));
+	if (select) {
+		atomic_set(&g_stem_mash_sel_req, (atomic_val_t)(g->pos + 1u));
+	}
+}
+
 static st_mash_refusal_t mash_arm(void)
 {
 	const uint32_t pub = (uint32_t)atomic_get(&g_stem_mash_pub);
@@ -12246,14 +12469,25 @@ static st_mash_refusal_t mash_arm(void)
 		return ST_MASH_BAD_SONG;
 	}
 	{
+		/* st84: THE ENVELOPE IS ON WHAT THE TAPE WILL BE READ AT. The
+		 * incoming song is played at the performer's rate times its
+		 * multiplier, so with the pitch above the song's own tempo the
+		 * multiplier has that much less room: a match that only fits
+		 * with the pitch at zero is refused here (reason 4), rather than
+		 * armed and then held back by slowing BOTH songs. */
+		const uint32_t rate = st_pitch_ratio_q16(&s_stem_pitch);
+		const uint32_t ceil = (rate > ST_PITCH_ONE)
+			? (uint32_t)(((uint64_t)st_pitch_ceiling_q16() << 16) / rate)
+			: st_pitch_ceiling_q16();
 		const st_mash_refusal_t r =
-			st_mash_match(&home, &next, (uint32_t)atomic_get(&g_stem_mash_mul_pub),
-				      st_pitch_ceiling_q16(), &match);
+			st_mash_match(&home, &next, mash_ctl_mul_home(), ceil, &match);
 
 		if (r != ST_MASH_OK) {
 			return r;
 		}
 	}
+	s_mash_home_song = home;
+	s_mash_home_deck = (uint8_t)home_deck;
 	st_mash_map_begin(&g_stem_mash_stage_map, home_deck, &home, &next,
 			  (uint32_t)atomic_get(&g_stem_song_frame_pub), ST11_SAMPLE_RATE_HZ, &match);
 	g_stem_mash_stage_song = next;
@@ -12321,6 +12555,18 @@ static void mash_housekeeping(void)
 	}
 	if ((pub & ST_MASH_PUB_ACTIVE) == 0u) {
 		/* Over: finished as asked, or the song was changed under it. */
+		const uint32_t home_now = (pub & ST_MASH_PUB_HOME) ? 1u : 0u;
+
+		if (s_mash_fin == 0u && atomic_get(&g_stem_song_selected) != 0 &&
+		    (uint32_t)atomic_get(&g_nav_seq) == (uint32_t)atomic_get(&g_nav_done) &&
+		    home_now != ((uint32_t)atomic_get(&g_stem_mash_ctl_deck) & 1u)) {
+			/* st84: PLAYBACK ENDED IN THE MIDDLE OF IT, and the audio
+			 * thread made the song the one that was last playing
+			 * (st_mash_end()) -- not the one this thread was counting
+			 * in. Follow it. */
+			mash_ctl_handover(home_now, home_now != s_mash_home_deck);
+			printk("MASH ended: deck %u is the song\n", (unsigned)home_now);
+		}
 		if (s_mash_fin == ST_MASH_FIN_COMPLETE) {
 			song_nav_show(ST_LED_NAV_NEXT);
 		} else if (s_mash_fin == ST_MASH_FIN_CANCEL) {
@@ -12338,17 +12584,22 @@ static void mash_housekeeping(void)
 	if (s_mash_fin != 0u) {
 		return;
 	}
+	if ((pub & ST_MASH_PUB_OVER) != 0u &&
+	    ((uint32_t)atomic_get(&g_stem_mash_ctl_deck) & 1u) == ((pub & ST_MASH_PUB_HOME) ? 1u : 0u) &&
+	    !g_stem_ctl_out.loop_active && !g_stem_ctl_out.pin_valid) {
+		/* st84: THE OUTGOING SONG HAS RUN OUT and the incoming one is
+		 * playing on. There is nothing left to count in the old song's
+		 * frames: the beat lights and the loop follow the song that is
+		 * playing. The transition itself stays where the performer put
+		 * it -- the stems still to cross are silent until they are sent. */
+		mash_ctl_handover((pub & ST_MASH_PUB_HOME) ? 0u : 1u, false);
+		printk("MASH: the outgoing song ended; the incoming one plays on\n");
+	}
 	if (pos >= ST_MASH_POS_MAX && (pub & ST_MASH_PUB_ON_IN) != 0u &&
 	    !g_stem_ctl_out.loop_active && !g_stem_ctl_out.pin_valid) {
 		const uint32_t in_deck = (pub & ST_MASH_PUB_HOME) ? 0u : 1u;
 
-		g_stem_mash_bpm_q8 = g_stem_mash_stage_song.bpm_q8;
-		(void)st_beat_timing_init(&g_stem_beat_timing, g_stem_mash_stage_song.bpm_q8,
-					   g_stem_mash_stage_song.downbeat_frame,
-					   ST11_SAMPLE_RATE_HZ);
-		atomic_set(&g_stem_mash_ctl_deck, (atomic_val_t)in_deck);
-		atomic_set(&g_stem_song_frame_pub, atomic_get(&g_stem_mash_pos_pub[in_deck]));
-		atomic_set(&g_stem_mash_sel_req, (atomic_val_t)(g_stem_mash_stage_song.pos + 1u));
+		mash_ctl_handover(in_deck, true);
 		atomic_set(&g_stem_mash_finish_req, ST_MASH_FIN_COMPLETE);
 		s_mash_fin = ST_MASH_FIN_COMPLETE;
 		printk("MASH complete: song %u is the song\n",
@@ -15453,9 +15704,16 @@ int main(void)
 				if (pitch_owns_rocker) {
 					const uint32_t pnow = k_uptime_get_32();
 
+					/* st84: a step is a step of the SONG'S rate --
+					 * the performer's times whatever a
+					 * transition matched it to. */
+					const uint32_t pfold = st_pitch_fold_seq(&s_stem_pitch);
+					st_pitch_ctx_t pcx;
+
+					mash_pitch_ctx(&pcx);
 					if (dir != 0 && vcommit != vbefore) {
-						(void)st_pitch_click(&s_stem_pitch,
-								      dir, pnow);
+						(void)st_pitch_click_x(&s_stem_pitch,
+									dir, pnow, &pcx);
 					}
 					if (s_mash_armed == 1u &&
 					    st_mash_gest_rocker(&s_mash_gest, dir, pnow) &&
@@ -15471,7 +15729,8 @@ int main(void)
 						 * it began, before it was ever applied. */
 						s_stem_pitch.pend_dir = 0;
 					}
-					(void)st_pitch_tick(&s_stem_pitch, pnow);
+					(void)st_pitch_tick_x(&s_stem_pitch, pnow, &pcx);
+					mash_pitch_step_done(pfold);
 					dir = 0;   /* the classic path sees no click */
 				}
 

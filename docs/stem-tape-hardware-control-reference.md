@@ -1060,7 +1060,7 @@ authoritative**. They are recorded so the public guide does not inherit them.
 
 ---
 
-## 21. Stem-based song transitions (st83) — NOT hardware-tested
+## 21. Stem-based song transitions (st83; changed st84) — st83 hardware session: audible but crackling, see §21.6; st84 NOT hardware-tested
 
 Full description, limitations and the hardware acceptance checklist:
 [`stem-tape-transitions-st83.md`](stem-tape-transitions-st83.md). This section
@@ -1081,11 +1081,11 @@ time) and its first downbeat is laid on the outgoing song's current bar line.
 | Gesture | Condition | Result |
 |---|---|---|
 | FUNCTION + hold VOL+ 500 ms | Playing; no loop; FX mode closed; a next song with usable tempo and downbeat, matchable inside 0.5×–1.155× | Arm. T1+T4 then T2+T3. |
-| — as above, condition not met | | Refused: all four Track LEDs blink five times; nothing changes |
+| — as above, condition not met | | Refused: all four Track LEDs flash three times in 250 ms; nothing changes |
 | Rocker ▲ held | Armed, FUNCTION up | After 300 ms, moves toward the incoming song, 2 s per stem, for as long as held |
 | Rocker ▼ held | Armed, FUNCTION up | Moves back toward the outgoing song |
-| Rocker released | Armed | The transition stays where it is |
-| Rocker click / double-click | Armed or not | Pitch ±½ / ±1 semitone, exactly as §6.1 |
+| Rocker released | Armed | **st84:** the stem in flight finishes its crossing at the same pace and the transition rests there — always on a whole number of stems. A stem under 375 ms into its crossing goes back instead. (st83: it stayed exactly where it was, leaving that stem filtered.) |
+| Rocker click / double-click | Armed or not | Pitch ±½ / ±1 semitone as §6.1 — **st84:** of the *song's* tempo; see §21.6 |
 | FUNCTION + hold VOL− 500 ms | Armed; no loop; FX mode closed | Cancel: walks back to the outgoing song, then T2+T3, T1+T4 |
 | All four stems across and open | Armed; no loop running | Completes: "next song" chase; the incoming song is the song |
 | FUNCTION + tap VOL+ / VOL− | Armed | An ordinary song change (§3.2); the transition is abandoned |
@@ -1113,6 +1113,22 @@ mashup. Loops apply to all four stems (the same bars of each song); reverse,
 scratch, shuttle, pitch, half speed, volume, solo and FX act as they do on one
 song. Snap home (§6.3) additionally returns a song to its own tempo if a
 completed transition left it matched to another's.
+
+### 21.6 st84: what the first hardware session changed
+
+st83 on hardware (first session): both songs audible; the incoming stems not
+clear; crackling during transitions and in a sustained mashup; playback
+stopped once in an intermediate mashup; after a completed transition the song
+could be pitched down but not back up. Causes found, the changes, and the
+capture that confirms or refutes each: `docs/stem-tape-transitions-st84.md`.
+At the front panel, st84 differs from st83 in four ways:
+
+| | st84 |
+|---|---|
+| Rocker released mid-stem | The stem finishes crossing (table above) |
+| The outgoing song ends during a transition | The incoming song plays on; the stems not yet sent are silent until they are. If both run out, playback ends on one song |
+| Pitch after a completed transition | The matched tempo is where the pitch *starts*. Clicks move the song's own pitch: from an off-grid start the first click lands on the next half semitone, and it goes up through the song's own tempo (exactly) to +2.5 above it, down to −12 below |
+| Pitch during a transition | The clicks are the outgoing song's; the top is where the *faster* of the two songs reaches +2.5 of its own tempo |
 
 Stem scratch (§12) takes the stem's **own** song: a hand on a stem that is
 already the incoming song's scratches the incoming song. If the transition is
