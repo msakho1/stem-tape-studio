@@ -1748,7 +1748,7 @@ function DevicePage() {
         )}
         </section>
 
-        <details hidden className="up-card" data-testid="advanced">
+        <details className="up-card" data-testid="advanced">
           <summary className="cursor-pointer font-mono text-[13px] uppercase tracking-[0.18em] text-[var(--ink)]">
             advanced &amp; diagnostics
           </summary>
