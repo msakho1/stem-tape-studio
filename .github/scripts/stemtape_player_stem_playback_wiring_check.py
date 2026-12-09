@@ -2582,6 +2582,36 @@ def main() -> int:
               < sab.find("st_scr_xport_block(") and
             "scr_song_edge = st_xport_edge_is_song(scr_runway, scr_edge, SONG_SECTORS);" in _xg_test and
             "st_scr_xport_edge(&SCR, scr_song_edge);" in _xg_test,
+        "THE LOOP ANCHOR (st82): the audio block tells a new loop from a resized one "
+        "from the window itself (st_xport_lap_note()), sends a reversed lane left "
+        "above a shortened window to its last frame on that block "
+        "(st_xport_resize_rev()), arms the wrap that brings the group back BEFORE the "
+        "ordinary arm (st_xport_resize_arm(), with the lap's own entry flag and the "
+        "real window's end), and gives the backstop the real window's end for a "
+        "reversed lane's wrap -- each exactly once, and as "
+        "tests/test_transport_gate.c's audio block does":
+            len(re.findall(r"\bst_xport_lap_note\(&s_stem_lap, lp_on, lp_lo, lp_hi\)", sab)) == 1 and
+            len(re.findall(r"\bst_xport_lap_note\(", full_src)) == 1 and
+            len(re.findall(r"\bst_xport_resize_rev\(g_stem_stream, lp_lo, lp_hi, s_stem_rate_frac,",
+                           full_src)) == 1 and
+            len(re.findall(r"\bst_xport_resize_arm\(lp_on, s_stem_lap\.entry_lap, &s_stem_jump_pend,",
+                           full_src)) == 1 and
+            len(re.findall(r"\bst_xport_resize_arm\(", full_src)) == 1 and
+            re.search(r"tr, lp_lo, lp_hi, lp_end, seam_src,\s*"
+                      r"s_stem_rate_frac\[s_stem_transport\], rate_q16,\s*"
+                      r"xdir, &s_stem_jump_dir, &s_xp_diag\);", sab) and
+            0 <= sab.find("st_xport_lap_note(") < sab.find("st_xport_loop_end(lp_on, tr, lp_lo, lp_hi)")
+              < sab.find("st_xport_resize_arm(") < sab.find("st_xport_wrap_arm(lp_on,")
+              < sab.find("st_xport_wrap_due(") and
+            re.search(r"st_xport_backstop\(g_stem_stream, s_stem_transport,\s*"
+                      r"s_stem_jump_pend, lp_lo, lp_end, lp_hi,", sab) and
+            not re.search(r"s_stem_lap\.(?:lo|hi|on|entry_lap)\s*(?:=[^=]|\+=|-=)", full_src) and
+            "st_xport_lap_note(&LAP, lp_on, lp_lo, lp_hi)" in _xg_test and
+            "st_xport_resize_rev(S, lp_lo, lp_hi, FRAC, PV, &D);" in _xg_test and
+            "st_xport_resize_arm(lp_on, LAP.entry_lap, &JUMP_PEND, JUMP_WRAP, &JUMP_TO," in _xg_test and
+            "st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, lp_hi," in _xg_test and
+            0 <= _xg_test.find("st_xport_lap_note(&LAP") < _xg_test.find("st_xport_resize_arm(lp_on, LAP.entry_lap")
+              < _xg_test.find("if (st_xport_wrap_arm(lp_on, &JUMP_PEND"),
         "THE COMMAND ALPHABET IS STILL P R W M F X Q U L. The two frames a host "
         "sends when it is not sure a stream is open (QUERY, CLOSE) are constants "
         "chosen to contain none of those bytes, and tests/test_fast_upload.c pins "

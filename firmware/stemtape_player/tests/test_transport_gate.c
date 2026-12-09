@@ -171,6 +171,9 @@ static st_scr_xport_t    SCR;
 static st_xport_gov_t    GOV;
 static int8_t            XDIR;
 static int8_t            JUMP_DIR;
+static st_xport_lap_t    LAP;          /* st82: main.c's s_stem_lap */
+static bool              PULL_PEND;    /* st82 (rig only): the pending wrap was armed
+					* by a resize, so its jump ends no lap */
 static st_xport_policy_t POL;
 static st_xport_diag_t   D;
 /* st77: independent stem scratch -- main.c's s_sscr */
@@ -230,6 +233,14 @@ static struct {
 	uint32_t arm_min;               /* shortest countdown ever armed with */
 	uint32_t jump_slack_max;        /* frames_to_jump left when jumping   */
 	uint32_t post_boundary;         /* rendered frames at/after loop end  */
+	/* st82: WHERE EVERY AUDIBLE FRAME CAME FROM, [0] the ordinary group,
+	 * [1] reversed lanes -- and how many came from outside the window the
+	 * control thread has PUBLISHED (C.lp_lo, C.lp_hi), which is not a
+	 * number the transport computes. Reset with obs_reset(). */
+	uint32_t src_lo[2], src_hi[2], src_n[2], out_win[2];
+	/* ...and every loop jump of the master: where it stood, where it
+	 * landed. [0] a lap's wrap, [1] a resize bringing the head back. */
+	uint32_t jump_n[2], jump_from_lo[2], jump_from_hi[2], jump_to_lo[2], jump_to_hi[2];
 	uint32_t ring_violations;       /* rendered from a buffer not holding `needed` */
 	uint32_t sample_bad, cross_bad, idx_bad;
 	uint32_t rev_checked, rev_bad;     /* reversed-lane rendered samples */
@@ -255,6 +266,24 @@ static struct {
 	uint32_t scr_runway_last;         /* the runway the last block was given */
 	uint32_t fast_runs;               /* runs rendered above 1x             */
 } O;
+
+/* st82: start the source and jump observations afresh */
+static void obs_reset(void)
+{
+	unsigned w;
+
+	for (w = 0; w < 2u; w++) {
+		O.src_lo[w] = UINT32_MAX;
+		O.src_hi[w] = 0u;
+		O.src_n[w] = 0u;
+		O.out_win[w] = 0u;
+		O.jump_n[w] = 0u;
+		O.jump_from_lo[w] = UINT32_MAX;
+		O.jump_from_hi[w] = 0u;
+		O.jump_to_lo[w] = UINT32_MAX;
+		O.jump_to_hi[w] = 0u;
+	}
+}
 
 static bool s_was_silent[NS];
 static bool s_scr_was_on;            /* st72: the previous block was the hand's */
@@ -293,6 +322,7 @@ static void machine_init(uint32_t frames)
 	memset(&C, 0, sizeof(C));
 	memset(&ST, 0, sizeof(ST));
 	memset(&O, 0, sizeof(O));
+	obs_reset();
 	memset(&D, 0, sizeof(D));
 	memset(&POL, 0, sizeof(POL));
 	memset(&PREV, 0, sizeof(PREV));
@@ -308,6 +338,8 @@ static void machine_init(uint32_t frames)
 	O.arm_min = UINT32_MAX;
 	st_seam_reset(&SEAM);
 	JUMP_PEND = 0u;
+	PULL_PEND = false;
+	st_xport_lap_reset(&LAP);
 	TRANSPORT = 0u;
 	st_scr_xport_reset(&SCR);
 	st_xport_gov_reset(&GOV);
@@ -645,6 +677,22 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 			const bool skip_edge = settling[sp] && !unity;
 			const uint32_t a = abs_idx[sp];
 			int32_t l_at, l;
+
+			if (resident[sp]) {
+				const unsigned w = st_xport_ordinary(&S[sp]) ? 0u : 1u;
+
+				if (a < O.src_lo[w]) {
+					O.src_lo[w] = a;
+				}
+				if (a > O.src_hi[w]) {
+					O.src_hi[w] = a;
+				}
+				O.src_n[w]++;
+				if (C.loop_active && C.lp_hi > C.lp_lo &&
+				    (a < C.lp_lo || a >= C.lp_hi)) {
+					O.out_win[w]++;
+				}
+			}
 
 			if (!st_xport_ordinary(&S[sp])) {
 				/* an independent lane answers only for its own bytes */
@@ -1009,6 +1057,12 @@ static void audio_block(void)
 		if (lp_on && lp_hi <= lp_lo) {
 			lp_on = false;
 		}
+#ifndef TG_NO_LOOP_ANCHOR
+		/* st82: THE LOOP ANCHOR, as main.c has it */
+		if (st_xport_lap_note(&LAP, lp_on, lp_lo, lp_hi)) {
+			st_xport_resize_rev(S, lp_lo, lp_hi, FRAC, PV, &D);
+		}
+#endif
 		if (C.exit_req) {
 			C.exit_req = false;
 			if (JUMP_PEND == JUMP_WRAP) {
@@ -1021,6 +1075,13 @@ static void audio_block(void)
 
 		uint32_t lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 
+#ifndef TG_NO_LOOP_ANCHOR
+		if (st_xport_resize_arm(lp_on, LAP.entry_lap, &JUMP_PEND, JUMP_WRAP, &JUMP_TO,
+					&SEAM_LO, &SEAM_HI, &SEAM, tr, lp_lo, lp_hi, lp_end,
+					seam_src, FRAC[TRANSPORT], rate_q16, xdir, &JUMP_DIR, &D)) {
+			PULL_PEND = true;
+		}
+#endif
 		if (st_xport_wrap_arm(lp_on, &JUMP_PEND, JUMP_WRAP, &JUMP_TO, &SEAM_LO, &SEAM_HI,
 				      &SEAM, tr, lp_lo, lp_end, seam_src, FRAC[TRANSPORT],
 				      rate_q16, xdir, lp_hi, &JUMP_DIR)) {
@@ -1031,6 +1092,12 @@ static void audio_block(void)
 			}
 		}
 
+#ifndef TG_NO_LOOP_ANCHOR
+		lp_end = st_xport_pending_end(JUMP_PEND, JUMP_DIR, tr, lp_hi, SEAM_HI, lp_end);
+#endif
+		if (JUMP_PEND == 0u) {
+			PULL_PEND = false;      /* released, turned or abandoned */
+		}
 		slack = st_seam_frames_to_jump(&SEAM);
 		if (st_xport_wrap_due(JUMP_PEND, &SEAM, tr, SEAM_LO, SEAM_HI, JUMP_DIR)) {
 			uint32_t rev_before[NS];
@@ -1040,7 +1107,20 @@ static void audio_block(void)
 			}
 			rs_drop();
 			wraps0 = D.wraps;
-			(void)st_xport_wrap_jump(S, TRANSPORT, JUMP_TO, &SEAM, &D);
+			{
+				const uint32_t from = tr->song_frame;
+				const unsigned w = PULL_PEND ? 1u : 0u;
+
+				if (st_xport_wrap_jump(S, TRANSPORT, JUMP_TO, &SEAM, &D)) {
+					const uint32_t to = tr->song_frame;
+
+					O.jump_n[w]++;
+					if (from < O.jump_from_lo[w]) O.jump_from_lo[w] = from;
+					if (from > O.jump_from_hi[w]) O.jump_from_hi[w] = from;
+					if (to < O.jump_to_lo[w]) O.jump_to_lo[w] = to;
+					if (to > O.jump_to_hi[w]) O.jump_to_hi[w] = to;
+				}
+			}
 			JUMP_PEND = 0u;
 			lp_end = st_xport_loop_end(lp_on, tr, lp_lo, lp_hi);
 			for (sk = 0; sk < NS; sk++) {
@@ -1054,6 +1134,11 @@ static void audio_block(void)
 				}
 				if (JUMP_DIR < 0) {
 					D.back_wraps++;
+				}
+				if (PULL_PEND) {
+					/* a resize brought the head back: whatever it
+					 * had covered since the last wrap is not a lap */
+					O.lap_valid = false;
 				}
 				if (O.lap_valid) {
 					const uint32_t len = lp_hi - lp_lo;
@@ -1072,6 +1157,7 @@ static void audio_block(void)
 				O.lap_src = 0u;
 				O.lap_valid = true;
 			}
+			PULL_PEND = false;
 		}
 
 		for (sk = 0; sk < NS; sk++) {
@@ -1245,8 +1331,8 @@ static void audio_block(void)
 			O.lap_src += stem_used[TRANSPORT];
 			(void)before;
 			if (lp_on && lp_end > lp_lo) {
-				if (st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, FRAC,
-						      PV, &D)) {
+				if (st_xport_backstop(S, TRANSPORT, JUMP_PEND, lp_lo, lp_end, lp_hi,
+						      FRAC, PV, &D)) {
 					O.lap_src = 0u;
 					O.lap_valid = false;
 				}

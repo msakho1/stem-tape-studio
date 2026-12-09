@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st81-VOLCAL"
+#define ST_BUILD_TAG "st82-VOLCAL"
 #else
-#define ST_BUILD_TAG "st81"
+#define ST_BUILD_TAG "st82"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"
@@ -3433,6 +3433,11 @@ static uint32_t  s_stem_seam_lo;     /* window latched at arm time... */
 static uint32_t  s_stem_seam_hi;     /* ...so a release can duck inside it */
 static uint8_t   s_stem_jump_pend;   /* 0 none, else ST_SEAM_JUMP_* */
 static int8_t    s_stem_jump_dir = 1; /* st72: the direction that wrap was armed in */
+/* st82: is the loop that is running one that has not been resized -- so that
+ * a head past its end is on the lap it was entered on (st_transport.h, THE
+ * LOOP ANCHOR)?
+ * Zero-initialised is st_xport_lap_reset(): no loop. Audio thread only. */
+static st_xport_lap_t s_stem_lap;
 
 /*
  * ---- THE END OF THE SONG, APPLIED TO ALL FOUR HEADS AT ONCE -----------
@@ -4796,6 +4801,15 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		if (lp_on && lp_hi <= lp_lo) {
 			lp_on = false;   /* degenerate window: ignore it entirely */
 		}
+		/* st82: THE LOOP ANCHOR (st_transport.h). Is this a new loop,
+		 * the same one, or the same one RESIZED -- and if its end has
+		 * just come down, a reversed lane left at or above it goes to
+		 * the window's last frame now. The group is dealt with below,
+		 * where the wrap is armed. */
+		if (st_xport_lap_note(&s_stem_lap, lp_on, lp_lo, lp_hi)) {
+			st_xport_resize_rev(g_stem_stream, lp_lo, lp_hi, s_stem_rate_frac,
+					    s_rs_prev_valid, &s_xp_diag);
+		}
 
 		/* ---- LOOP ENTRY: THE TRANSPORT IS NOT TOUCHED -------------
 		 * Engaging the loop sets a boundary. It does not move the
@@ -4914,12 +4928,29 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		/* st67: armed when exactly one fade's worth of SOURCE is left
 		 * (seam_src), counting down the OUTPUT frames that takes. At
 		 * unity both are the old 128-and-distance, bit for bit. */
+		/* st82: ...EXCEPT WHEN A RESIZE HAS LEFT THE HEAD PAST THE END
+		 * OF THE WINDOW. Then there is no boundary ahead to arm before:
+		 * the wrap to loop_start is armed HERE, one fade from where the
+		 * head is, and the ordinary arm below finds it pending. Not on
+		 * the lap a loop was entered on -- that one still runs to the
+		 * next whole length, and nothing is moved by engaging. */
+		(void)st_xport_resize_arm(lp_on, s_stem_lap.entry_lap, &s_stem_jump_pend,
+					  ST_SEAM_JUMP_WRAP, &s_stem_jump_to,
+					  &s_stem_seam_lo, &s_stem_seam_hi, &s_stem_seam,
+					  tr, lp_lo, lp_hi, lp_end, seam_src,
+					  s_stem_rate_frac[s_stem_transport], rate_q16,
+					  xdir, &s_stem_jump_dir, &s_xp_diag);
 		(void)st_xport_wrap_arm(lp_on, &s_stem_jump_pend, ST_SEAM_JUMP_WRAP,
 					&s_stem_jump_to, &s_stem_seam_lo,
 					&s_stem_seam_hi, &s_stem_seam, tr, lp_lo,
 					lp_end, seam_src,
 					s_stem_rate_frac[s_stem_transport], rate_q16,
 					xdir, lp_hi, &s_stem_jump_dir);
+		/* st82: and while a wrap that brings the head back is pending,
+		 * the run stops where its fade was armed to end -- not at the
+		 * end of the period beyond it. */
+		lp_end = st_xport_pending_end(s_stem_jump_pend, s_stem_jump_dir, tr, lp_hi,
+					      s_stem_seam_hi, lp_end);
 
 		/* ---- THE JUMP, on the frame the gain actually reached zero -
 		 * Never after a fixed count. This is the whole contract of
@@ -5417,7 +5448,7 @@ st_stem_mix_prepare(stem_channels, &stem_prepared);
 		 * as before. */
 		if (lp_on && lp_end > lp_lo) {
 			if (st_xport_backstop(g_stem_stream, s_stem_transport,
-					      s_stem_jump_pend, lp_lo, lp_end,
+					      s_stem_jump_pend, lp_lo, lp_end, lp_hi,
 					      s_stem_rate_frac, s_rs_prev_valid,
 					      &s_xp_diag)) {
 				atomic_inc(&g_stem_loop_wraps);
@@ -10494,8 +10525,11 @@ static void controls_diag(void)
 	 *   STLAD           per PLAY row, lowest-highest raw / reads:
 	 *                   p (PLAY alone) t1..t4 (PLAY + that Track) x (PLAY,
 	 *                   no row) */
+	/* st82: rsz=a,b -- times a resize left the transport (a) or a reversed
+	 * stem (b) outside the window and it was brought back in. `lo` is the
+	 * loop's anchor: with `ent` unchanged it must never change. */
 	printk("STLP idx=%u lo=%u hi=%u act=%u lat=%u ent=%u ex=%u lt=%u up=%u dn=%u "
-	       "tap=%u eof=%u run0=%u endlp=%u\n",
+	       "tap=%u eof=%u run0=%u endlp=%u rsz=%u,%u\n",
 	       (unsigned)g_stem_ctl.loop.length_index,
 	       (unsigned)atomic_get(&g_stem_loop_start_fr),
 	       (unsigned)atomic_get(&g_stem_loop_end_fr),
@@ -10505,7 +10539,8 @@ static void controls_diag(void)
 	       (unsigned)g_stem_loop_cdiag.latches, (unsigned)g_stem_loop_cdiag.resize_up,
 	       (unsigned)g_stem_loop_cdiag.resize_dn, (unsigned)g_stem_loop_cdiag.play_taps,
 	       (unsigned)g_stem_eof_count, (unsigned)g_stem_run0_count,
-	       (unsigned)g_stem_endlp_count);
+	       (unsigned)g_stem_endlp_count,
+	       (unsigned)s_xp_diag.resize_pulls, (unsigned)s_xp_diag.resize_rev);
 	diag_breathe();
 	printk("STLAD p=%u-%u/%u t1=%u-%u/%u t2=%u-%u/%u t3=%u-%u/%u t4=%u-%u/%u x=%u-%u/%u\n",
 	       (unsigned)g_stem_lad_diag.lo[0], (unsigned)g_stem_lad_diag.hi[0],

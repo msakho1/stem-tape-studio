@@ -25,8 +25,9 @@ Sections 0–2 and 4–13 were verified line by line against the source at st77;
 st78 added §3.2, §14.6, §15.4, §16.1 and rule 3a of §17; st79 changed §16.1
 (the upload stream).
 **st80 changed**: §11 only (the sustained shuttle). **st81 changed**: §11
-again, after st80's forward shuttle failed on hardware. **No control,
-gesture, light or timing at the front panel changed in st80 or st81.**
+again, after st80's forward shuttle failed on hardware. **st82 changed**:
+§8.4 only (what is played when a running loop is resized). **No control,
+gesture or light at the front panel changed in st80, st81 or st82.**
 
 Where the historical documentation, or a source comment, disagrees with the
 code, **the code is described** and the disagreement is listed in §19.
@@ -370,7 +371,7 @@ adjustable from the controls.
 
 ---
 
-## 8. Looping (global loop) — VALIDATED (st71 50/50, st74, st76)
+## 8. Looping (global loop) — VALIDATED (st71 50/50, st74, st76); RESIZING DEFECTIVE on hardware through st81; CHANGED st82, not yet hardware-tested
 
 ### 8.1 Momentary loop
 
@@ -407,9 +408,25 @@ adjustable from the controls.
 |---|---|
 | Gesture | While a loop is running, hold **PLAY** (momentary) or **FUNCTION** (latched or momentary) and press **VOL+** (longer) or **VOL−** (shorter). |
 | Divisions | **1/8 bar, 1/4 bar, 1/2 bar, 1 bar** (½, 1, 2, 4 beats). Clamps at both ends; does not wrap around. |
-| Anchor | The loop **start never moves**; only the end changes. |
-| Timing | One step per press, whatever its length. Master volume never moves for these presses. |
-| Sources | `st_loop.c` (resize block); `st_ctl.c` (`vol_owned`, `vol_consumed`); `st_vol_route.h` rules 2–3. |
+| Anchor | The loop **start never moves**; only the end changes. The loop is always `[start, start + length)`. |
+| Shortening with the playhead past the new end (st82) | The playhead is brought back to the **loop start** at once, by an ordinary loop wrap (same fade, 2.7 ms). A reversed stem above the new end goes to the loop's last frame. From then on only the new, shorter loop is played. |
+| Shortening with the playhead inside the new loop | Nothing moves; the loop simply ends sooner. |
+| Lengthening | Nothing moves; the playhead carries on into the longer loop. |
+| Timing | One step per press, whatever its length. Master volume never moves for these presses. A shortening that brings the playhead back restarts the loop from its start at the moment of the press. |
+| Sources | `st_loop.c` (resize block); `st_ctl.c` (`vol_owned`, `vol_consumed`); `st_vol_route.h` rules 2–3; st82: `st_transport.h` "THE LOOP ANCHOR" (`st_xport_lap_note()`, `st_xport_resize_arm()`, `st_xport_resize_rev()`, `st_xport_backstop()`). |
+
+**Hardware report, st81** (and st70): resizing an active loop changed its
+musical position; shortening and then restoring the length gave a different
+section of the song. **Cause** (source and model): the loop's *window* was
+always anchored, but a playhead left past a shortened loop's end was allowed
+to "finish the period it is in" — up to a whole new length of the song from
+wherever the playhead happened to be, outside the loop — before going to the
+start; a reversed stem could be sent outside the window altogether.
+**st82** brings every head inside the window on the block the resize is
+seen. Loop **entry** is unchanged (§8.1: the playhead is not moved, and the
+first lap ends on the next whole length). Investigation, exact-frame tests
+and the hardware check: `docs/stem-tape-loop-anchor-st82.md`. **Not yet
+hardware-tested.**
 
 ### 8.5 Interactions and limits
 
@@ -945,6 +962,12 @@ is in the named source.
 
 ## 18. Known limitations and edge cases (whole system)
 
+0. **st82's loop resizing is not hardware-tested.** In the model the
+   published loop window was already restored exactly by st81; what st82
+   corrects is what was *played* while and after a loop was shortened. If a
+   device on st82 still plays a different section once the original length
+   is restored, the cause is not one the model contains
+   (`docs/stem-tape-loop-anchor-st82.md` §3.3, §7).
 1. **st81's shuttle is not hardware-tested**, and st79's upload stream has
    no hardware result recorded here yet. Every throughput figure for st79
    is modelled, not measured. st79's scrub ceiling and st80's were each

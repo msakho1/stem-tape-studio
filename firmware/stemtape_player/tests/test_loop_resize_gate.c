@@ -472,9 +472,11 @@ static void case_end_of_song(int half)
 			}
 			R.ain1 = A_VDOWN;
 			guard = 0u;
+			/* (where the head was on the pass BEFORE the one the
+			 * resize landed on: st82 brings it back at once) */
 			while (R.ctl.loop.length_index == 3u && guard++ < 100u) {
-				run_ms(8u);
 				at = master();
+				run_ms(8u);
 			}
 			R.ain1 = A_IDLE;
 			CHECK(R.ctl.loop.length_index == 2u, "%s #%u: setup -- the press did not "
@@ -570,6 +572,640 @@ static void case_asymmetric_storage(void)
 	check_all_audible(what);
 }
 
+static unsigned g_anchor_cases;
+
+/* ------------------------------------------------------------------ */
+/* 6. THE LOOP ANCHOR (st82): EXACT SOURCE FRAMES                      */
+/* ------------------------------------------------------------------ */
+/*
+ * Hardware, st81: "resizing an active loop changes its musical position.
+ * When shortening a loop and subsequently restoring its original length, the
+ * resulting loop contains a different section of the song."
+ *
+ * Everything above this line passed on st81, and st81 did that. What those
+ * cases ask is where the WINDOW is, and whether the head comes round inside
+ * it eventually -- to within 700 frames. What was wrong was neither: the
+ * window never moved, and for up to a whole new length after a loop was
+ * shortened the transport played a slice of the song chosen by where the
+ * PLAYHEAD was, outside the loop that had been asked for (st_transport.h, THE
+ * LOOP ANCHOR).
+ *
+ * So these ask the other question, of every frame that is rendered: WHICH
+ * SOURCE FRAME IS IT. The rig records the lowest and highest tape frame each
+ * audible lane played and every frame it played from outside the window the
+ * control thread has published, and where every loop jump started and landed
+ * (test_transport_gate.c, obs_reset()).
+ */
+
+/* frames a resize may still render from outside the window: the fade of the
+ * wrap that brings the group back, on every ordinary lane */
+#define PULL_FRAMES (ST_SEAM_FRAMES * NS)
+
+/* One whole lap of division `idx`, watched frame by frame. */
+static void check_exact(const char *what, uint32_t s0, unsigned idx, bool unity)
+{
+	const uint32_t len = div_len(idx);
+	uint32_t guard = 0u;
+
+	/* from wherever the head is, to its second wrap from here: every frame
+	 * of the window has then been played at least once, at any pitch */
+	obs_reset();
+	while (O.jump_n[0] < 2u && guard++ < 4000u) {
+		run_ms(4u);
+	}
+	CHECK(C.loop_active && C.lp_lo == s0 && C.lp_hi == s0 + len,
+	      "%s: division %u: the published window is [%u, %u), the anchor is %u and the "
+	      "length %u", what, idx, (unsigned)C.lp_lo, (unsigned)C.lp_hi, (unsigned)s0,
+	      (unsigned)len);
+	CHECK(O.out_win[0] == 0u && O.out_win[1] == 0u,
+	      "%s: division %u: %u forward and %u reversed frames were played from OUTSIDE "
+	      "[%u, %u)", what, idx, (unsigned)O.out_win[0], (unsigned)O.out_win[1],
+	      (unsigned)s0, (unsigned)(s0 + len));
+	if (unity) {
+		CHECK(O.src_lo[0] == s0 && O.src_hi[0] == s0 + len - 1u,
+		      "%s: division %u: THE LOOP PLAYED SOURCE FRAMES %u .. %u; it is %u .. %u",
+		      what, idx, (unsigned)O.src_lo[0], (unsigned)O.src_hi[0], (unsigned)s0,
+		      (unsigned)(s0 + len - 1u));
+		CHECK(O.jump_n[0] >= 1u && O.jump_from_lo[0] == s0 + len &&
+		      O.jump_from_hi[0] == s0 + len,
+		      "%s: division %u: %u wraps, taken from %u .. %u; the end is %u", what, idx,
+		      (unsigned)O.jump_n[0], (unsigned)O.jump_from_lo[0],
+		      (unsigned)O.jump_from_hi[0], (unsigned)(s0 + len));
+	} else {
+		/* off unity the cursor steps more than a frame at a time */
+		CHECK(O.src_lo[0] >= s0 && O.src_lo[0] <= s0 + 2u &&
+		      O.src_hi[0] <= s0 + len - 1u && O.src_hi[0] + 3u >= s0 + len,
+		      "%s: division %u: the loop played source frames %u .. %u; it is %u .. %u",
+		      what, idx, (unsigned)O.src_lo[0], (unsigned)O.src_hi[0], (unsigned)s0,
+		      (unsigned)(s0 + len - 1u));
+	}
+	CHECK(O.jump_n[0] >= 1u && O.jump_to_lo[0] == s0 && O.jump_to_hi[0] == s0,
+	      "%s: division %u: a wrap landed on %u .. %u; the anchor is %u", what, idx,
+	      (unsigned)O.jump_to_lo[0], (unsigned)O.jump_to_hi[0], (unsigned)s0);
+	CHECK(O.jump_n[1] == 0u, "%s: division %u: the head was brought back %u times with "
+	      "nothing resized", what, idx, (unsigned)O.jump_n[1]);
+	if (n_reversed() != 0u) {
+		/* (a reversed lane is silent for a moment after its own wrap,
+		 * so it is held to the window, not to every frame of it) */
+		CHECK(O.src_n[1] != 0u && O.src_lo[1] >= s0 && O.src_hi[1] <= s0 + len - 1u,
+		      "%s: division %u: the reversed stem played source frames %u .. %u "
+		      "(%u of them); the loop is %u .. %u", what, idx, (unsigned)O.src_lo[1],
+		      (unsigned)O.src_hi[1], (unsigned)O.src_n[1], (unsigned)s0,
+		      (unsigned)(s0 + len - 1u));
+	}
+	CHECK(forward_stems_together(), "%s: division %u: the forward stems separated", what,
+	      idx);
+}
+
+/* To the first wrap of the loop that is running, then `phase_ms` on. */
+static void to_phase(uint32_t phase_ms)
+{
+	const uint32_t w0 = D.wraps + D.backstops;
+	uint32_t guard = 0u;
+
+	while (D.wraps + D.backstops == w0 && guard++ < 6000u) {
+		run_ms(4u);
+	}
+	run_ms(phase_ms);
+}
+
+/* 1 bar -> 1/2 -> 1/4 -> 1/8 -> 1/4 -> 1/2 -> 1 bar, from `phase_ms` into the
+ * lap. `settle`: stop at every step and watch a whole lap of it. Otherwise the
+ * presses follow one another as a hand makes them, and only the end is
+ * watched -- with everything in between counted. */
+static void case_reported_sequence(int half, bool momentary, int rev_stem, uint32_t phase_ms,
+				   bool settle)
+{
+	static const unsigned seq[] = { 2u, 1u, 0u, 1u, 2u, 3u };
+	char what[112];
+	uint32_t s0, pulls0, outside, pulls;
+	unsigned i, shortenings = 0;
+
+	snprintf(what, sizeof(what), "1 bar to 1/8 and back, %s, pitch %+d, %s, %u ms into the lap%s",
+		 momentary ? "momentary" : "latched", half,
+		 rev_stem < 0 ? "all forward" : "a stem reversed", (unsigned)phase_ms,
+		 settle ? ", every step watched" : ", pressed straight through");
+	if (g_anchor_cases++ == 0u || (!settle && phase_ms == 0u) || rev_stem >= 0) {
+		CASE(what);
+	}
+	rig_init(half);
+	run_ms(1500u);
+	if (momentary) {
+		R.ain0 = T_PLAY;
+		run_ms(700u);
+		s0 = R.ctl.loop.start_frame;
+	} else {
+		s0 = latch_loop_from_buttons();
+	}
+	if (rev_stem >= 0) {
+		/* (reverse needs FUNCTION, so only a latched loop can have it) */
+		to_phase(300u);
+		reverse_gesture((unsigned)rev_stem);
+		CHECK(S[rev_stem].reverse && n_reversed() == 1u, "%s: setup -- reversed", what);
+	}
+	to_phase(phase_ms);
+	if (!momentary) {
+		R.fn = true;
+		run_ms(150u);
+	}
+	CHECK(C.lp_lo == s0 && C.lp_hi == s0 + div_len(3u), "%s: setup -- one bar at %u", what,
+	      (unsigned)s0);
+	obs_reset();
+	pulls0 = D.resize_pulls;
+	outside = 0u;
+	for (i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+		const bool shorter = seq[i] < R.ctl.loop.length_index;
+		const uint32_t p0 = D.resize_pulls;
+
+		vol_press(shorter ? A_VDOWN : A_VUP, settle ? 150u : 120u);
+		CHECK(R.ctl.loop.length_index == seq[i], "%s: step %u did not reach division %u",
+		      what, i, seq[i]);
+		/* THE ANCHOR, in the window itself */
+		CHECK(C.lp_lo == s0 && C.lp_hi == s0 + div_len(seq[i]),
+		      "%s: step %u: the window is [%u, %u); the anchor is %u", what, i,
+		      (unsigned)C.lp_lo, (unsigned)C.lp_hi, (unsigned)s0);
+		/* LENGTHENING MOVES NOTHING */
+		CHECK(shorter || D.resize_pulls == p0,
+		      "%s: step %u LENGTHENED the loop and the head was moved", what, i);
+		/* ...and by now -- 220 ms after the button came up -- every head
+		 * is inside it */
+		CHECK(master() >= s0 && master() < s0 + div_len(seq[i]),
+		      "%s: step %u: the head is at %u, the loop is [%u, %u)", what, i,
+		      (unsigned)master(), (unsigned)s0, (unsigned)(s0 + div_len(seq[i])));
+		outside += O.out_win[0] + O.out_win[1];
+		shortenings += shorter ? 1u : 0u;
+		if (settle) {
+			check_exact(what, s0, seq[i], half == 0);
+		}
+		obs_reset();
+	}
+	pulls = D.resize_pulls - pulls0;
+	/* WHAT WAS HEARD FROM OUTSIDE THE LOOP, start to finish: at most one
+	 * fade for each shortening -- the one that brings the head back, or the
+	 * rest of a lap's own, already running when the press landed. st81
+	 * played tens of thousands of frames from out there. */
+	CHECK(outside <= shortenings * PULL_FRAMES && (pulls != 0u || outside <= PULL_FRAMES),
+	      "%s: %u FRAMES WERE PLAYED FROM OUTSIDE THE LOOP while it was resized (%u "
+	      "shortenings, the head brought back %u times: at most %u)", what,
+	      (unsigned)outside, shortenings, (unsigned)pulls,
+	      (unsigned)(shortenings * PULL_FRAMES));
+	CHECK(pulls <= 3u, "%s: three shortenings, and the head was brought back %u times",
+	      what, (unsigned)pulls);
+	/* AND RESTORED: the bar it started as, frame for frame */
+	check_exact(what, s0, 3u, half == 0);
+	check_exact(what, s0, 3u, half == 0);
+	check_invariants(what);
+	no_head_parked(what);
+	if (momentary) {
+		R.ain0 = T_IDLE;
+	} else {
+		R.fn = false;
+	}
+	run_ms(300u);
+	CHECK(R.half == half && R.play_taps == 0, "%s: pitch or transport changed", what);
+}
+
+/* THE TRANSPORT'S RULE, WITH NO BUTTONS: the window written as main.c's
+ * stem_ctl_apply() writes it, the tape going either way. */
+static void anchor_machine(int half, uint32_t start_ms)
+{
+	rig_init(half);
+	ST.avail_us = 400000u;                 /* storage is not the subject */
+	step((start_ms * 1000u) / BLOCK_US);
+}
+
+static void case_every_phase_forward(int half)
+{
+	char what[96];
+	unsigned from, to, moved = 0, stayed = 0;
+	uint32_t ph;
+
+	snprintf(what, sizeof(what), "a loop shortened at every phase, tape forward, pitch %+d",
+		 half);
+	CASE(what);
+	for (from = 1u; from < ST_LOOP_LEN_COUNT; from++) {
+		for (to = 0u; to < from; to++) {
+			for (ph = 0u; ph < div_len(from); ph += 1877u) {
+				uint32_t s0, guard = 0u, pos, pulls0;
+				const bool beyond = ph >= div_len(to) + 600u;
+
+				/* (within a fade of the old end the lap's own wrap is
+				 * already running, and brings the head back itself) */
+				if (ph + 600u >= div_len(from)) {
+					continue;
+				}
+
+				anchor_machine(half, 900u);
+				s0 = master() - 400u;
+				loop_on(s0, s0 + div_len(from));
+				/* once round, so this is no longer the lap it was
+				 * entered on, then to the phase */
+				while (D.wraps == 0u && guard++ < 4000u) {
+					step(1u);
+				}
+				guard = 0u;
+				while (master() < s0 + ph && guard++ < 4000u) {
+					step(1u);
+				}
+				if (!beyond && master() + 600u >= s0 + div_len(to)) {
+					continue;       /* too near the new end to call */
+				}
+				pos = master();
+				pulls0 = D.resize_pulls;
+				obs_reset();
+				C.lp_hi = s0 + div_len(to);          /* THE RESIZE */
+				step(2u);
+				if (beyond) {
+					moved++;
+					CHECK(D.resize_pulls == pulls0 + 1u && O.jump_n[1] == 1u,
+					      "%s: %u -> %u at +%u: the head was past the new end "
+					      "and was brought back %u times", what, from, to,
+					      (unsigned)(pos - s0),
+					      (unsigned)(D.resize_pulls - pulls0));
+					/* TO THE ANCHOR. Not to a frame worked out from
+					 * where the playhead was. */
+					CHECK(O.jump_to_lo[1] == s0 && O.jump_to_hi[1] == s0,
+					      "%s: %u -> %u at +%u: it landed on %u; the anchor "
+					      "is %u", what, from, to, (unsigned)(pos - s0),
+					      (unsigned)O.jump_to_lo[1], (unsigned)s0);
+					/* one fade from where it was, and no further */
+					CHECK(O.jump_from_hi[1] <= pos + st_rs_src_for_out(
+						      ST_SEAM_FRAMES, C.rate_q16) + 2u,
+					      "%s: %u -> %u at +%u: it went on to +%u first",
+					      what, from, to, (unsigned)(pos - s0),
+					      (unsigned)(O.jump_from_hi[1] - s0));
+					CHECK(O.out_win[0] <= PULL_FRAMES,
+					      "%s: %u -> %u at +%u: %u frames from outside the "
+					      "window", what, from, to, (unsigned)(pos - s0),
+					      (unsigned)O.out_win[0]);
+				} else {
+					stayed++;
+					CHECK(D.resize_pulls == pulls0 && O.jump_n[1] == 0u &&
+					      O.out_win[0] == 0u,
+					      "%s: %u -> %u at +%u: the head was INSIDE the new "
+					      "window and was moved", what, from, to,
+					      (unsigned)(pos - s0));
+				}
+				CHECK(master() >= s0 && master() < s0 + div_len(to),
+				      "%s: %u -> %u at +%u: two blocks later the head is at +%d",
+				      what, from, to, (unsigned)(pos - s0), (int)(master() - s0));
+				/* and from here it is that loop and nothing else */
+				obs_reset();
+				step(div_len(to) / (BLK_FRAMES / 2u) + 8u);
+				CHECK(O.out_win[0] == 0u && O.jump_n[1] == 0u &&
+				      O.jump_to_lo[0] == s0 && O.jump_to_hi[0] == s0 &&
+				      O.src_lo[0] >= s0 && O.src_hi[0] <= s0 + div_len(to) - 1u,
+				      "%s: %u -> %u at +%u: after it, frames %u .. %u, wraps to "
+				      "%u .. %u", what, from, to, (unsigned)(pos - s0),
+				      (unsigned)O.src_lo[0], (unsigned)O.src_hi[0],
+				      (unsigned)O.jump_to_lo[0], (unsigned)O.jump_to_hi[0]);
+				/* BACK TO WHAT IT WAS: the same frames it had */
+				C.lp_hi = s0 + div_len(from);
+				obs_reset();
+				step(div_len(from) / (BLK_FRAMES / 2u) + 8u);
+				CHECK(D.resize_pulls == pulls0 + (beyond ? 1u : 0u) &&
+				      O.out_win[0] == 0u && O.src_lo[0] >= s0 &&
+				      O.src_lo[0] <= s0 + 2u && O.src_hi[0] <= s0 + div_len(from) - 1u &&
+				      O.src_hi[0] + 3u >= s0 + div_len(from) &&
+				      O.jump_to_lo[0] == s0 && O.jump_to_hi[0] == s0,
+				      "%s: %u -> %u -> %u at +%u: RESTORED, it plays frames %u .. "
+				      "%u; it was %u .. %u", what, from, to, from,
+				      (unsigned)(pos - s0), (unsigned)O.src_lo[0],
+				      (unsigned)O.src_hi[0], (unsigned)s0,
+				      (unsigned)(s0 + div_len(from) - 1u));
+				check_invariants(what);
+			}
+		}
+	}
+	CHECK(moved >= 40u && stayed >= 20u, "%s: only %u phases past the new end and %u "
+	      "inside it were tried", what, moved, stayed);
+}
+
+static void case_every_phase_backward(void)
+{
+	const char *what = "a loop resized at every phase, tape BACKWARD under a hand";
+	unsigned from, to, tried = 0;
+	uint32_t ph;
+
+	CASE(what);
+	for (from = 1u; from < ST_LOOP_LEN_COUNT; from++) {
+		for (to = 0u; to < from; to++) {
+			for (ph = 500u; ph < div_len(from); ph += 3301u) {
+				uint32_t s0, guard = 0u, pos, pulls0;
+
+				anchor_machine(0, 3000u);
+				s0 = master() - div_len(from) + 200u;
+				loop_on(s0, s0 + div_len(from));
+				C.scr_cmd = ST_SCR_CMD_ON | ST_SCR_CMD_BACK;
+				step(40u);
+				/* down to the phase, going backward */
+				while (D.back_wraps == 0u && guard++ < 6000u) {
+					step(1u);
+				}
+				guard = 0u;
+				while (master() > s0 + ph && guard++ < 6000u) {
+					step(1u);
+				}
+				pos = master();
+				pulls0 = D.resize_pulls;
+				C.lp_hi = s0 + div_len(to);          /* THE RESIZE */
+				/* A tape going backward above the new end is walking
+				 * INTO the window through its last frame, which is
+				 * where a backward lap begins: it is not moved. */
+				obs_reset();
+				guard = 0u;
+				while (master() >= s0 + div_len(to) && guard++ < 6000u) {
+					step(1u);
+				}
+				CHECK(D.resize_pulls == pulls0 && O.jump_n[0] == 0u && O.jump_n[1] == 0u,
+				      "%s: %u -> %u at +%u: the tape was moved on its way back in",
+				      what, from, to, (unsigned)(pos - s0));
+				obs_reset();
+				step(div_len(to) / (BLK_FRAMES / 4u) + 40u);
+				/* EVERY BACKWARD WRAP: from the anchor, to the window's
+				 * last frame -- the real window's */
+				CHECK(O.jump_n[0] >= 1u && O.jump_to_lo[0] == s0 + div_len(to) - 1u &&
+				      O.jump_to_hi[0] == s0 + div_len(to) - 1u,
+				      "%s: %u -> %u at +%u: backward wraps landed on %u .. %u; "
+				      "the window's last frame is %u", what, from, to,
+				      (unsigned)(pos - s0), (unsigned)O.jump_to_lo[0],
+				      (unsigned)O.jump_to_hi[0], (unsigned)(s0 + div_len(to) - 1u));
+				CHECK(O.out_win[0] == 0u && O.src_lo[0] >= s0 &&
+				      O.src_hi[0] <= s0 + div_len(to) - 1u,
+				      "%s: %u -> %u at +%u: it played frames %u .. %u (%u from "
+				      "outside)", what, from, to, (unsigned)(pos - s0),
+				      (unsigned)O.src_lo[0], (unsigned)O.src_hi[0],
+				      (unsigned)O.out_win[0]);
+				/* and restored, still going backward */
+				C.lp_hi = s0 + div_len(from);
+				obs_reset();
+				step(div_len(from) / (BLK_FRAMES / 4u) + 40u);
+				CHECK(D.resize_pulls == pulls0 && O.jump_n[0] >= 1u &&
+				      O.jump_to_lo[0] == s0 + div_len(from) - 1u &&
+				      O.jump_to_hi[0] == s0 + div_len(from) - 1u &&
+				      O.out_win[0] == 0u && O.src_lo[0] >= s0 &&
+				      O.src_hi[0] == s0 + div_len(from) - 1u,
+				      "%s: %u -> %u -> %u at +%u: RESTORED, backward wraps land on "
+				      "%u .. %u and it plays up to %u; the last frame is %u", what,
+				      from, to, from, (unsigned)(pos - s0),
+				      (unsigned)O.jump_to_lo[0], (unsigned)O.jump_to_hi[0],
+				      (unsigned)O.src_hi[0], (unsigned)(s0 + div_len(from) - 1u));
+				/* let go: forward again, inside the same loop */
+				C.scr_cmd = 0u;
+				obs_reset();
+				step(div_len(from) / (BLK_FRAMES / 2u) + 60u);
+				CHECK(O.jump_n[0] >= 1u && O.jump_to_lo[0] == s0 &&
+				      O.jump_to_hi[0] == s0 && O.out_win[0] == 0u,
+				      "%s: %u -> %u -> %u at +%u: released, forward wraps land on "
+				      "%u .. %u; the anchor is %u", what, from, to, from,
+				      (unsigned)(pos - s0), (unsigned)O.jump_to_lo[0],
+				      (unsigned)O.jump_to_hi[0], (unsigned)s0);
+				check_invariants(what);
+				tried++;
+			}
+		}
+	}
+	CHECK(tried >= 60u, "%s: only %u phases were tried", what, tried);
+}
+
+/* ENTERING A LOOP STILL MOVES NOTHING. The division is shorter than the hold,
+ * so the head is past the window's end when the loop engages -- and it is
+ * left to finish, on the next whole length from the anchor. Only a RESIZE
+ * brings a head back. */
+static void case_entry_lap_untouched(void)
+{
+	const char *what = "a loop entered with the head already past its end";
+	uint32_t s0, len, guard;
+
+	CASE(what);
+	anchor_machine(0, 900u);
+	len = div_len(0u);
+	s0 = master() - 21600u;                         /* a 450 ms hold ago */
+	obs_reset();
+	loop_on(s0, s0 + len);
+	guard = 0u;
+	while (O.jump_n[0] + O.jump_n[1] == 0u && guard++ < 4000u) {
+		step(1u);
+	}
+	CHECK(D.resize_pulls == 0u && O.jump_n[1] == 0u,
+	      "%s: ENGAGING THE LOOP MOVED THE HEAD (%u times)", what, (unsigned)D.resize_pulls);
+	CHECK(O.jump_n[0] == 1u && O.jump_from_lo[0] == s0 + 2u * len && O.jump_to_lo[0] == s0,
+	      "%s: its first wrap was from +%u to +%u; the next whole length is +%u", what,
+	      (unsigned)(O.jump_from_lo[0] - s0), (unsigned)(O.jump_to_lo[0] - s0),
+	      (unsigned)(2u * len));
+	CHECK(O.out_win[0] >= 2000u * NS, "%s: (and it did play on past the window: %u frames)",
+	      what, (unsigned)O.out_win[0]);
+	/* ...the same, and then RESIZED before that first wrap: to a length the
+	 * head is still past the end of. Now it is brought back. */
+	anchor_machine(0, 900u);
+	s0 = master() - 21600u;
+	loop_on(s0, s0 + len);
+	step(4u);
+	CHECK(D.resize_pulls == 0u && master() > s0 + len, "%s: setup -- on its entry lap", what);
+	obs_reset();
+	C.lp_hi = s0 + len + 2000u;                     /* longer, and still behind the head */
+	step(2u);
+	CHECK(D.resize_pulls == 1u && O.jump_n[1] == 1u && O.jump_to_lo[1] == s0 &&
+	      master() >= s0 && master() < s0 + len + 2000u,
+	      "%s, then resized: brought back %u times, to +%d; the head is at +%d", what,
+	      (unsigned)D.resize_pulls, (int)(O.jump_to_lo[1] - s0), (int)(master() - s0));
+	/* A NEW LOOP IS A NEW LOOP: after that one, another entered the same way
+	 * is left alone again */
+	loop_off();
+	step(200u);
+	s0 = master() - 21600u;
+	obs_reset();
+	loop_on(s0, s0 + len);
+	guard = 0u;
+	while (O.jump_n[0] + O.jump_n[1] == 0u && guard++ < 4000u) {
+		step(1u);
+	}
+	CHECK(D.resize_pulls == 1u && O.jump_n[1] == 0u && O.jump_from_lo[0] == s0 + 2u * len,
+	      "%s, the next loop: its head was moved on entry (first wrap from +%u)", what,
+	      (unsigned)(O.jump_from_lo[0] - s0));
+	check_invariants(what);
+	/* ...AND AN ENTRY LAP WHOSE NEXT WHOLE LENGTH LIES BEYOND THE SONG ends at
+	 * the song's last frame (st71): the head wraps there and is not parked.
+	 * Since st82 this is the only lap that can run to such a boundary. */
+	{
+		uint32_t at_end;
+
+		anchor_machine(0, 100u);
+		guard = 0u;
+		while (master() + len + 3000u < SONG_FRAMES && guard++ < 60000u) {
+			step(1u);
+		}
+		at_end = (SONG_FRAMES - len) - 3000u;           /* 1.25 lengths before the end */
+		guard = 0u;
+		while (master() < at_end + len + 2000u && guard++ < 60000u) {
+			step(1u);
+		}
+		obs_reset();
+		loop_on(at_end, at_end + len);                  /* the head is 2000+ past its end */
+		CHECK(master() >= at_end + len && at_end + 2u * len > SONG_FRAMES,
+		      "%s, at the end of the song: setup -- head at +%d of a %u-frame window, "
+		      "%u frames of song after its start", what, (int)(master() - at_end),
+		      (unsigned)len, (unsigned)(SONG_FRAMES - at_end));
+		guard = 0u;
+		while (O.jump_n[0] + D.backstops == 0u && guard++ < 4000u) {
+			step(1u);
+		}
+		step(40u);
+		CHECK(D.resize_pulls == 0u && master() >= at_end && master() < at_end + len,
+		      "%s, at the end of the song: the head is at %u; the loop is [%u, %u) and "
+		      "the song ends at %u", what, (unsigned)master(), (unsigned)at_end,
+		      (unsigned)(at_end + len), (unsigned)SONG_FRAMES);
+		{
+			uint32_t k;
+
+			for (k = 0; k < NS; k++) {
+				CHECK(S[k].state != ST_STREAM_END_OF_SONG,
+				      "%s, at the end of the song: stem %u is PARKED at the end of "
+				      "the song inside the loop", what, (unsigned)k);
+			}
+		}
+		loop_off();
+	}
+	check_invariants(what);
+}
+
+/* A REVERSED STEM'S OWN WRAP goes to the WINDOW's last frame. Until st82 it
+ * went to the end of the period the MASTER was in -- which, on a loop's entry
+ * lap with a short division, is a whole length beyond the window. */
+static void case_reversed_wrap_target(void)
+{
+	const char *what = "a reversed stem wraps while the master is still on its entry lap";
+	uint32_t s0, rev_before = 0u;
+
+	CASE(what);
+	/* the division left at 1/8 bar by an earlier loop */
+	rig_init(0);
+	run_ms(900u);
+	(void)latch_loop_from_buttons();
+	R.fn = true;
+	run_ms(150u);
+	CHECK(step_to(0u, 150u), "%s: setup -- 1/8 bar", what);
+	R.fn = false;
+	run_ms(100u);
+	R.ain0 = T_PLAY;
+	run_ms(160u);
+	R.ain0 = T_IDLE;
+	run_ms(600u);
+	CHECK(!C.loop_active && R.ctl.loop.length_index == 0u, "%s: setup -- loop released", what);
+	reverse_gesture(1u);
+	CHECK(S[1].reverse, "%s: setup -- stem 2 reversed", what);
+	run_ms(300u);
+	/* a new loop: the master is 450 ms past its start when it engages, the
+	 * reversed stem is far below it and is sent into the window at once */
+	obs_reset();
+	R.ain0 = T_PLAY;
+	{
+		uint32_t guard = 0u;
+
+		while (!C.loop_active && guard++ < 200u) {
+			rev_before = S[1].song_frame;   /* where it was just before */
+			run_ms(4u);
+		}
+	}
+	s0 = R.ctl.loop.start_frame;
+	CHECK(C.loop_active && C.lp_lo == s0 && C.lp_hi == s0 + div_len(0u) &&
+	      master() >= C.lp_hi && rev_before < s0,
+	      "%s: setup -- engaged with the master past the end (+%d) and the reversed stem "
+	      "below the start (%d)", what, (int)(master() - s0), (int)(rev_before - s0));
+	obs_reset();
+	run_ms(12u);
+	CHECK(D.rev_wraps >= 1u && S[1].song_frame < s0 + div_len(0u) && S[1].song_frame >= s0,
+	      "%s: THE REVERSED STEM WAS SENT TO %u; the window is [%u, %u)", what,
+	      (unsigned)S[1].song_frame, (unsigned)s0, (unsigned)(s0 + div_len(0u)));
+	run_ms(700u);
+	CHECK(O.out_win[1] == 0u && O.src_hi[1] <= s0 + div_len(0u) - 1u,
+	      "%s: the reversed stem played %u frames from outside the window (up to %u)", what,
+	      (unsigned)O.out_win[1], (unsigned)O.src_hi[1]);
+	R.ain0 = T_IDLE;
+	run_ms(300u);
+	check_invariants(what);
+}
+
+/* ANY ORDER, ANY MOMENT. */
+static void case_anchor_fuzz(void)
+{
+	const char *what = "random resizes at random moments, stems reversed and restored";
+	static const int halves[] = { 0, 0, 5, -7, 2 };
+	uint32_t seed = 0xA5C0FFEEu;
+	unsigned trial, resizes = 0, pulls_all = 0;
+
+	CASE(what);
+	for (trial = 0; trial < 60u; trial++) {
+		const int half = halves[trial % 5u];
+		uint32_t s0, outside = 0u, pulls0;
+		unsigned n, idx = 3u, shortenings = 0;
+		int rev = -1;
+
+		rig_init(half);
+		run_ms(600u + (seed >> 20) % 900u);
+		s0 = latch_loop_from_buttons();
+		to_phase((seed >> 8) % 1500u);
+		R.fn = true;
+		run_ms(150u);
+		pulls0 = D.resize_pulls;
+		obs_reset();
+		for (n = 0; n < 10u; n++) {
+			unsigned want;
+
+			seed = seed * 1664525u + 1013904223u;
+			if ((seed >> 28) == 0u && rev < 0) {
+				R.fn = false;
+				run_ms(120u);
+				rev = (int)((seed >> 12) & 3u);
+				reverse_gesture((unsigned)rev);
+				R.fn = true;
+				run_ms(150u);
+			}
+			want = (seed >> 16) % ST_LOOP_LEN_COUNT;
+			if (want == idx) {
+				want = (idx + 1u) % ST_LOOP_LEN_COUNT;
+			}
+			CHECK(step_to(want, 100u + (seed >> 22) % 200u), "%s #%u: the presses "
+			      "did not reach division %u", what, trial, want);
+			if (R.ctl.loop.length_index < idx) {
+				shortenings += idx - R.ctl.loop.length_index;
+			}
+			idx = R.ctl.loop.length_index;
+			resizes++;
+			CHECK(C.lp_lo == s0 && C.lp_hi == s0 + div_len(idx),
+			      "%s #%u: the window is [%u, %u); the anchor is %u", what, trial,
+			      (unsigned)C.lp_lo, (unsigned)C.lp_hi, (unsigned)s0);
+			outside += O.out_win[0] + O.out_win[1];
+			obs_reset();
+			run_ms(40u + (seed >> 6) % 900u);
+			CHECK(O.out_win[0] == 0u && O.out_win[1] == 0u && O.jump_n[1] == 0u &&
+			      O.src_lo[0] >= s0 && O.src_hi[0] <= s0 + div_len(idx) - 1u &&
+			      (O.jump_n[0] == 0u || (O.jump_to_lo[0] == s0 && O.jump_to_hi[0] == s0)),
+			      "%s #%u: at division %u it played frames %u .. %u (%u+%u from "
+			      "outside), wraps to %u .. %u; the loop is %u .. %u", what, trial, idx,
+			      (unsigned)O.src_lo[0], (unsigned)O.src_hi[0], (unsigned)O.out_win[0],
+			      (unsigned)O.out_win[1], (unsigned)O.jump_to_lo[0],
+			      (unsigned)O.jump_to_hi[0], (unsigned)s0,
+			      (unsigned)(s0 + div_len(idx) - 1u));
+			obs_reset();
+		}
+		CHECK(outside <= shortenings * PULL_FRAMES,
+		      "%s #%u: %u frames from outside the loop in %u shortenings (the head "
+		      "brought back %u times)", what, trial, (unsigned)outside, shortenings,
+		      (unsigned)(D.resize_pulls - pulls0));
+		pulls_all += D.resize_pulls - pulls0;
+		CHECK(step_to(3u, 150u), "%s #%u: back to one bar", what, trial);
+		check_exact(what, s0, 3u, half == 0);
+		check_invariants(what);
+		R.fn = false;
+		run_ms(100u);
+	}
+	printf("    %u resizes in 60 trials; the head was past the new end and brought back %u "
+	       "times\n", resizes, pulls_all);
+	CHECK(pulls_all >= 40u, "%s: only %u resizes found the head past the new end", what,
+	      pulls_all);
+}
+
 int main(void)
 {
 	static const int halves[] = { 0, 2, -7, 5 };
@@ -591,6 +1227,36 @@ int main(void)
 	case_end_of_song(5);
 	case_start_of_song();
 	case_asymmetric_storage();
+
+	/* st82: the loop anchor */
+	{
+		static const uint32_t phases[] = { 0u, 130u, 260u, 390u, 520u, 650u, 780u, 910u,
+						   1040u, 1170u, 1300u, 1430u, 1560u, 1690u,
+						   1820u, 1950u };
+		unsigned p;
+
+		for (p = 0; p < sizeof(phases) / sizeof(phases[0]); p++) {
+			case_reported_sequence(0, false, -1, phases[p], true);
+			case_reported_sequence(0, true, -1, phases[p], true);
+		}
+		for (h = 0; h < 4u; h++) {
+			for (p = 0; p < sizeof(phases) / sizeof(phases[0]); p++) {
+				case_reported_sequence(halves[h], false, -1, phases[p], false);
+				case_reported_sequence(halves[h], true, -1, phases[p], false);
+			}
+		}
+		for (p = 0; p < sizeof(phases) / sizeof(phases[0]); p += 3u) {
+			case_reported_sequence(0, false, (int)(p & 3u), phases[p], true);
+			case_reported_sequence(5, false, (int)((p + 1u) & 3u), phases[p], false);
+		}
+	}
+	for (h = 0; h < 4u; h++) {
+		case_every_phase_forward(halves[h]);
+	}
+	case_every_phase_backward();
+	case_entry_lap_untouched();
+	case_reversed_wrap_target();
+	case_anchor_fuzz();
 
 	printf("\n");
 	if (g_failures != 0) {

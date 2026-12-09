@@ -205,6 +205,10 @@ typedef struct {
 	uint32_t releases;        /* per-stem mailbox holds released on a miss  */
 	uint32_t turns;           /* st72: changes of the direction of travel   */
 	uint32_t back_wraps;      /* st72: loop wraps taken travelling backward */
+	uint32_t resize_pulls;    /* st82: a resize left the transport outside the
+				   * window and it was brought back to loop_start */
+	uint32_t resize_rev;      /* st82: ...a reversed lane, to the window's last
+				   * frame                                       */
 	uint32_t edge_holds;      /* st72: runs held at a song edge by a hand   */
 } st_xport_diag_t;
 
@@ -540,9 +544,16 @@ ST_XPORT_INLINE uint32_t st_xport_gov_cap(st_xport_gov_t *g, uint32_t runway,
 }
 
 
-/* The loop boundary the transport is heading for. Past loop_end (a loop
- * engaged or shortened behind the head) it is the next whole period, so
- * neither engaging nor resizing ever seeks.
+/* The loop boundary the transport is heading for. Past loop_end it is the
+ * next whole period from loop_start, so ENGAGING a loop never seeks: the head
+ * is a whole hold past the captured start by then, and with a division
+ * shorter than the hold it is past the window's end too.
+ *
+ * st82: THAT IS FOR THE LAP A LOOP IS ENTERED ON, AND FOR NOTHING ELSE. Until
+ * st82 it was also what happened when a RESIZE shortened the window behind
+ * the head -- see THE LOOP ANCHOR, below, for what that did and what replaced
+ * it. This function is unchanged: it is still the boundary an entry lap runs
+ * to, and still an upper bound on where any head inside a loop may be.
  *
  * st71: AND NEVER PAST THE SONG. With the head beyond a shortened loop's end
  * and less than one period of song left, "the next whole period" is a frame
@@ -565,6 +576,108 @@ ST_XPORT_INLINE uint32_t st_xport_loop_end(bool lp_on, const st_stream_t *tr,
 		return (end > tr->frames && tr->frames > lp_lo) ? tr->frames : end;
 	}
 	return lp_hi;
+}
+
+/*
+ * ======================================================================
+ * THE LOOP ANCHOR (st82)
+ * ======================================================================
+ * A loop is [loop_start, loop_start + length). loop_start is captured when
+ * PLAY goes down and st_loop.c never moves it: a resize changes the end and
+ * nothing else. That was already true of the WINDOW, and the gates held it.
+ * It was not true of what was HEARD.
+ *
+ * Hardware, st81: "resizing an active loop changes its musical position.
+ * When shortening a loop and subsequently restoring its original length, the
+ * resulting loop contains a different section of the song."
+ *
+ * THE CAUSE. Since st67 a head beyond the end of the window -- wherever it
+ * came from -- was left to finish "the period it is in": the window was
+ * treated as repeating from loop_start, and the boundary the transport ran to
+ * was the first loop_start + n * length above THE PLAYHEAD
+ * (st_xport_loop_end()). That is right for the lap a loop is entered on,
+ * where it stands in for a seek the product ruled out. Applied to a resize it
+ * meant that shortening a loop with the head past the new end kept playing a
+ * slice of the song chosen by where the playhead happened to be -- outside
+ * the loop that had just been asked for, for up to a whole new length -- and
+ * only then went to loop_start. One bar shortened to a half with the head in
+ * the second half played the SECOND half; shortened again, a quarter out of
+ * the middle; and the loop "moved" to its real start a moment later. A
+ * reversed stem that wrapped in the meantime was sent to the end of that
+ * same playhead-chosen period, outside the window altogether.
+ *
+ * THE RULE. After a resize every head is inside the window, and stays there.
+ *
+ *   THE GROUP, travelling forward and past the new end: a seamed wrap to
+ *       loop_start is armed on the block the resize is seen -- the same fade,
+ *       the same jump, the same pinned landing as every lap's wrap
+ *       (st_xport_resize_arm()). The fade is all that is heard from outside
+ *       the window: ST_SEAM_FRAMES of it, going down.
+ *   THE GROUP, travelling backward (a hand on the tape) and above the new
+ *       end: nothing. It is walking INTO the window through its last frame,
+ *       which is where a backward lap begins anyway.
+ *   A REVERSED LANE at or above the new end: to the window's last frame, as
+ *       its own wrap would put it (st_xport_resize_rev()).
+ *   A REVERSED LANE'S OWN WRAP goes to the WINDOW'S last frame -- lp_hi - 1 --
+ *       and not to the end of whatever period the master is in
+ *       (st_xport_backstop()).
+ *
+ * WHAT IS NOT CHANGED. Entering a loop still moves nothing, and its first
+ * lap still ends on the next whole length from loop_start: st_xport_lap_t
+ * knows the difference between a window that is new and one that has been
+ * resized. Lengthening moves nothing: the head is inside the longer window
+ * already. A release still moves nothing.
+ *
+ * WHAT IT COSTS. A wrap to loop_start at the moment of the press, rather than
+ * on the next multiple of the new length: the loop restarts from its anchor
+ * when it is shortened behind the head, and so its timing is the press's.
+ * The landing is the entry pin, as for every wrap, so it is as smooth as one.
+ */
+typedef struct {
+	uint32_t lo, hi;      /* the window as it was last seen */
+	bool     on;          /* ...and whether a loop was running then */
+	bool     entry_lap;   /* this loop has not been resized: a head past its
+			       * end can only be finishing the hold the loop was
+			       * entered on, and is left to. (Once it has wrapped
+			       * it is inside the window, and only a resize can
+			       * put it outside again -- which clears this.) */
+} st_xport_lap_t;
+
+ST_XPORT_INLINE void st_xport_lap_reset(st_xport_lap_t *l)
+{
+	l->lo        = 0u;
+	l->hi        = 0u;
+	l->on        = false;
+	l->entry_lap = false;
+}
+
+/* ONCE PER ITERATION, with the window just sampled. Returns true when the
+ * same loop's end has come DOWN since the last look.
+ *
+ * A NEW loop is known by its start: st_loop.c gives every loop the frame PLAY
+ * went down on, and nothing else ever writes it. So the audio thread needs no
+ * edge from the control thread to tell entry from resize -- and cannot be
+ * told the wrong one by where it was pre-empted between two stores. */
+ST_XPORT_INLINE bool st_xport_lap_note(st_xport_lap_t *l, bool lp_on, uint32_t lp_lo,
+					uint32_t lp_hi)
+{
+	bool shortened = false;
+
+	if (!lp_on) {
+		l->on        = false;
+		l->entry_lap = false;
+		return false;
+	}
+	if (!l->on || lp_lo != l->lo) {
+		l->entry_lap = true;
+	} else if (lp_hi != l->hi) {
+		l->entry_lap = false;
+		shortened    = lp_hi < l->hi;
+	}
+	l->on = true;
+	l->lo = lp_lo;
+	l->hi = lp_hi;
+	return shortened;
 }
 
 /*
@@ -912,6 +1025,85 @@ ST_XPORT_INLINE bool st_xport_wrap_arm(bool lp_on, uint8_t *pend, uint8_t kind,
 }
 
 /*
+ * st82: A RESIZE HAS LEFT THE TRANSPORT PAST THE END OF THE WINDOW (THE LOOP
+ * ANCHOR, above). Arm the wrap to loop_start NOW: one whole fade from here,
+ * or what is left of the period if that is nearer. Called before
+ * st_xport_wrap_arm(), which then finds a wrap pending and does nothing.
+ *
+ * `lp_end` is st_xport_loop_end()'s answer for this head -- the period end,
+ * already held inside the song -- and is only ever a LIMIT here.
+ */
+ST_XPORT_INLINE bool st_xport_resize_arm(bool lp_on, bool entry_lap, uint8_t *pend,
+					  uint8_t kind, uint32_t *jump_to, uint32_t *seam_lo,
+					  uint32_t *seam_hi, st_seam_t *seam,
+					  const st_stream_t *tr, uint32_t lp_lo, uint32_t lp_hi,
+					  uint32_t lp_end, uint32_t seam_src, uint32_t frac,
+					  uint32_t rate_q16, int xdir, int8_t *armed_dir,
+					  st_xport_diag_t *d)
+{
+	const uint32_t pos = tr->song_frame;
+	uint32_t at;
+
+	if (!lp_on || entry_lap || *pend != 0u || !st_xport_ordinary(tr) ||
+	    pos < lp_hi || pos >= lp_end || rate_q16 == 0u || xdir < 0) {
+		return false;
+	}
+	at = (lp_end - pos > seam_src) ? pos + seam_src : lp_end;
+	*jump_to   = lp_lo;
+	*pend      = kind;
+	*seam_lo   = lp_lo;
+	*seam_hi   = at;
+	*armed_dir = 1;
+	st_seam_begin_in(seam, st_xport_out_to_boundary(at - pos, frac, rate_q16));
+	d->resize_pulls++;
+	return true;
+}
+
+/* THE BOUNDARY A FORWARD RUN MAY NOT CROSS while such a wrap is pending: where
+ * its fade was armed to end, not the end of the period beyond it. For a lap's
+ * own wrap the two are the same frame. The fade counts OUTPUT frames, so a
+ * tape that speeds up while it runs -- a hand, a pitch glide -- reaches that
+ * frame before the fade reaches its bottom; st_xport_wrap_due() takes the wrap
+ * there, because the boundary is the authority, and this is what stops the
+ * run ON it. Without it a head being brought back plays on past the frame it
+ * was to leave from: the tests that found that are the randomized ones in
+ * tests/test_scratch_gate.c and tests/test_transport_gate.c. */
+ST_XPORT_INLINE uint32_t st_xport_pending_end(uint8_t pend, int armed_dir,
+					       const st_stream_t *tr, uint32_t lp_hi,
+					       uint32_t seam_hi, uint32_t lp_end)
+{
+	if (pend != 0u && armed_dir > 0 && tr->song_frame >= lp_hi && seam_hi < lp_end) {
+		return seam_hi;
+	}
+	return lp_end;
+}
+
+/* ...AND A REVERSED LANE THE SAME RESIZE LEFT AT OR ABOVE THE END: to the
+ * window's last frame, where its own wrap would have put it. On the block
+ * the shortening is seen (st_xport_lap_note()), once. */
+ST_XPORT_INLINE void st_xport_resize_rev(st_stream_t s[], uint32_t lp_lo, uint32_t lp_hi,
+					  uint32_t frac[], bool prev_valid[],
+					  st_xport_diag_t *d)
+{
+	uint32_t k;
+
+	if (lp_hi <= lp_lo) {
+		return;
+	}
+	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (st_xport_ordinary(&s[k]) || s[k].song_frame < lp_hi) {
+			continue;
+		}
+		if (st_stream_seek(&s[k], lp_hi - 1u)) {
+			d->seeks++;
+			d->resize_rev++;
+			prev_valid[k] = false;
+			frac[k]       = 0u;
+		}
+	}
+}
+
+/*
  * IS THE WRAP DUE? When the fade has reached its bottom -- or when the
  * transport has reached the boundary, whichever is first. The boundary is
  * the authority: st_xport_bounds() never lets an ordinary stem past it, so a
@@ -1233,7 +1425,7 @@ ST_XPORT_INLINE bool st_xport_commit(st_stream_t s[], uint32_t tr,
  * group restarts with one fraction. Returns true when the master wrapped.
  */
 ST_XPORT_INLINE bool st_xport_backstop(st_stream_t s[], uint32_t tr, uint8_t pend,
-					uint32_t lp_lo, uint32_t lp_end,
+					uint32_t lp_lo, uint32_t lp_end, uint32_t lp_hi,
 					uint32_t frac[], bool prev_valid[],
 					st_xport_diag_t *d)
 {
@@ -1256,8 +1448,14 @@ ST_XPORT_INLINE bool st_xport_backstop(st_stream_t s[], uint32_t tr, uint8_t pen
 		bool wrapped = false;
 
 		if (!st_xport_ordinary(&s[k])) {
-			if (s[k].song_frame < lp_lo && lp_end > 0u) {
-				wrapped = st_stream_seek(&s[k], lp_end - 1u);
+			/* st82: THE WINDOW'S last frame, lp_hi - 1. Until st82
+			 * this was lp_end - 1, the end of the period the MASTER
+			 * was in: with the master out past a window just
+			 * shortened, a reversed stem that wrapped went to a
+			 * frame chosen by the master's playhead, outside the
+			 * loop. */
+			if (s[k].song_frame < lp_lo && lp_hi > lp_lo) {
+				wrapped = st_stream_seek(&s[k], lp_hi - 1u);
 				if (wrapped) {
 					d->rev_wraps++;
 				}

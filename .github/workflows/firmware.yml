@@ -2864,7 +2864,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_transport_mutations.py \
             audit/transport-mutations.md | tee audit/transport-mut.txt
-          grep -q 'All 25 mutations compile and turn the gate red' audit/transport-mutations.md
+          grep -q 'All 26 mutations compile and turn the gate red' audit/transport-mutations.md
           {
             echo '### Stem Tape shared-transport gate (st67)'
             echo '```text'
@@ -3083,13 +3083,21 @@ jobs:
                    'reversed 1500 ms into the lap, pitch +5' \
                    "a loop in the song's last bar, pitch +5" \
                    'a loop that starts 0.2 s into the song' \
-                   "one stem's reads three times the worst case"; do
+                   "one stem's reads three times the worst case" \
+                   '1 bar to 1/8 and back, latched, pitch +0, all forward, 0 ms into the lap, every step watched' \
+                   '1 bar to 1/8 and back, momentary, pitch -7, all forward, 0 ms into the lap, pressed straight through' \
+                   '1 bar to 1/8 and back, latched, pitch +0, a stem reversed' \
+                   'a loop shortened at every phase, tape forward, pitch +5' \
+                   'a loop resized at every phase, tape BACKWARD under a hand' \
+                   'a loop entered with the head already past its end' \
+                   'a reversed stem wraps while the master is still on its entry lap' \
+                   'random resizes at random moments, stems reversed and restored'; do
             grep -qF "$Q" audit/loop-resize-gate.txt || {
               echo "::error::the loop resize gate no longer runs: $Q"; exit 1; }
           done
           python3 .github/scripts/stemtape_player_loop_resize_mutations.py \
             audit/loop-resize-mutations.md | tee audit/loop-resize-mut.txt
-          grep -q 'All 12 mutations compile and turn the gate red' audit/loop-resize-mutations.md
+          grep -q 'All 19 mutations compile and turn the gate red' audit/loop-resize-mutations.md
           {
             echo '### Stem Tape loop resize (st71)'
             echo '```text'

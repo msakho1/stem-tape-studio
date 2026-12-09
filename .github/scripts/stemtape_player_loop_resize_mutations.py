@@ -68,14 +68,14 @@ MUTATIONS = [
      "active loop; all four stems silent until PLAY."),
 
     ("LR-7 a reversed head that leaves the loop's start is sent back to the start", XPORT,
-     "\t\t\t\twrapped = st_stream_seek(&s[k], lp_end - 1u);\n",
+     "\t\t\t\twrapped = st_stream_seek(&s[k], lp_hi - 1u);\n",
      "\t\t\t\twrapped = st_stream_seek(&s[k], lp_lo);\n", [],
      "INVALID REVERSE-HEAD HANDLING: the reversed stem repeats the loop's first "
      "frame run after run -- a buzz at the run rate, and a run per frame."),
 
     ("LR-8 a reversed head that runs off the front of the loop is never wrapped", XPORT,
-     "\t\t\tif (s[k].song_frame < lp_lo && lp_end > 0u) {\n",
-     "\t\t\tif (s[k].song_frame < lp_lo && lp_end == 0u) {\n", [],
+     "\t\t\tif (s[k].song_frame < lp_lo && lp_hi > lp_lo) {\n",
+     "\t\t\tif (s[k].song_frame < lp_lo && lp_hi <= lp_lo) {\n", [],
      "The reversed stem leaves the loop and plays the song backwards to its "
      "start."),
 
@@ -99,6 +99,55 @@ MUTATIONS = [
      "\tif (ve == 0 && in->vol_tap_dir != 0 && st_loop_active(&c->loop) &&\n",
      "\tif (ve == 0 && in->vol_tap_dir == 99 && st_loop_active(&c->loop) &&\n", [],
      "No press resizes."),
+
+    # ------------------------------------------------------------ st82
+    # THE LOOP ANCHOR. LR-13 and LR-16 are st81, exactly; the rest are the
+    # ways the correction itself could be wrong.
+    ("LR-13 a head past a shortened loop's end finishes the period it is in "
+     "(st67..st81)", None, "", "", ["-DTG_NO_LOOP_ANCHOR"],
+     "WHAT WAS REPORTED FROM THE DEVICE. TRANSCRIPTION (tests/test_transport_gate.c's "
+     "audio block, which is main.c's): shortened behind the head, the loop goes on "
+     "playing a slice of the song chosen by where the playhead was -- outside the "
+     "window, for up to a whole new length -- before it goes to its start."),
+
+    ("LR-14 the head is brought back to a frame worked out from the playhead", XPORT,
+     "\t*jump_to   = lp_lo;\n\t*pend      = kind;\n\t*seam_lo   = lp_lo;\n\t*seam_hi   = at;\n",
+     "\t*jump_to   = lp_lo + (pos - lp_lo) % (lp_hi - lp_lo);\n\t*pend      = kind;\n"
+     "\t*seam_lo   = lp_lo;\n\t*seam_hi   = at;\n", [],
+     "Inside the window, but re-anchored: where the loop is heard to begin "
+     "depends on where the playhead was when the button was pressed."),
+
+    ("LR-15 engaging a loop brings the head back as a resize does", XPORT,
+     "\tif (!lp_on || entry_lap || *pend != 0u || !st_xport_ordinary(tr) ||\n",
+     "\tif (!lp_on || (entry_lap && false) || *pend != 0u || !st_xport_ordinary(tr) ||\n", [],
+     "The entry seek the product ruled out, back by another door: a loop "
+     "engaged with a division shorter than the hold replays what was just heard."),
+
+    ("LR-16 a reversed stem's wrap goes to the end of the period the master is in "
+     "(st67..st81)", XPORT,
+     "\t\t\t\twrapped = st_stream_seek(&s[k], lp_hi - 1u);\n",
+     "\t\t\t\twrapped = st_stream_seek(&s[k], lp_end - 1u);\n", [],
+     "With the master out past the window, a reversed stem that wraps is sent "
+     "to a frame chosen by the master's playhead, outside the loop."),
+
+    ("LR-17 a reversed stem above a shortened loop is left where it is", XPORT,
+     "\t\tif (st_xport_ordinary(&s[k]) || s[k].song_frame < lp_hi) {\n\t\t\tcontinue;\n\t\t}\n",
+     "\t\tif (st_xport_ordinary(&s[k]) || s[k].song_frame < lp_hi || true) {\n"
+     "\t\t\tcontinue;\n\t\t}\n", [],
+     "The forward stems are in the new loop and the reversed one plays the old "
+     "one backwards, all the way down to its start."),
+
+    ("LR-18 a loop made longer is still taken for one that was never resized", XPORT,
+     "\t} else if (lp_hi != l->hi) {\n",
+     "\t} else if (lp_hi < l->hi) {\n", [],
+     "A head past the end of a window that HAS been resized is left out there, "
+     "as if the loop had just been engaged."),
+
+    ("LR-19 the wrap that brings the head back is armed for a tape going backward", XPORT,
+     "\t    pos < lp_hi || pos >= lp_end || rate_q16 == 0u || xdir < 0) {\n",
+     "\t    pos < lp_hi || pos >= lp_end || rate_q16 == 0u || xdir < -1) {\n", [],
+     "A hand taking the tape backward into a shortened loop -- through its last "
+     "frame, where a backward lap begins -- has it thrown to the loop's start."),
 ]
 
 

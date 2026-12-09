@@ -213,6 +213,14 @@ MUTATIONS = [
      "\t\t*pend = 0u;\n\t\t(void)seam;\n", [],
      "The release dip: a loop released inside the last fade of a lap fades to "
      "zero gain with no wrap at the bottom."),
+
+    ("T-26 a head being brought back runs past the frame its fade was to end on (st82)", XP,
+     "\t\treturn seam_hi;\n\t}\n\treturn lp_end;\n",
+     "\t\treturn lp_end;\n\t}\n\treturn lp_end;\n", [],
+     "A resize has left the head past the window and the wrap that brings it "
+     "back is fading. The fade counts output frames; a tape that speeds up "
+     "under it -- a hand, a glide -- is not stopped on the frame the fade was "
+     "armed to end at and plays on, outside the loop."),
 ]
 
 
