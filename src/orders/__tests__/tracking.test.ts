@@ -20,3 +20,17 @@ describe("carrier tracking links", () => {
     expect(trackingUrl("DHL", "12")).toBe("https://www.dhl.com/us-en/home/tracking.html?tracking-id=12");
   });
 });
+
+import { signMessage, verifyMessage } from "../tracking";
+const _so = signOrder;
+describe("message reply links", () => {
+  const id = "4104045b-5f83-4f31-93ca-c381bda9a965";
+  it("accepts its own token and rejects others", () => {
+    expect(verifyMessage(id, signMessage(id, "s"), "s")).toBe(true);
+    expect(verifyMessage("11111111-1111-1111-1111-111111111111", signMessage(id, "s"), "s")).toBe(false);
+    expect(verifyMessage(id, signMessage(id, "other"), "s")).toBe(false);
+  });
+  it("an order token cannot open a message", () => {
+    expect(verifyMessage(id, _so(id, "s"), "s")).toBe(false);
+  });
+});

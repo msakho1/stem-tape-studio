@@ -18,6 +18,7 @@ import { Route as FirmwareRouteImport } from './routes/firmware'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as CheckoutCompleteRouteImport } from './routes/checkout_.complete'
+import { Route as MessagesIdRouteImport } from './routes/messages.$id'
 import { Route as OrdersIndexRouteImport } from './routes/orders.index'
 import { Route as OrdersSessionIdRouteImport } from './routes/orders.$sessionId'
 import { Route as SupportCompleteRouteImport } from './routes/support_.complete'
@@ -68,6 +69,11 @@ const CheckoutCompleteRoute = CheckoutCompleteRouteImport.update({
   path: '/checkout/complete',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MessagesIdRoute = MessagesIdRouteImport.update({
+  id: '/messages/$id',
+  path: '/messages/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OrdersIndexRoute = OrdersIndexRouteImport.update({
   id: '/orders/',
   path: '/orders/',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout/complete': typeof CheckoutCompleteRoute
+  '/messages/$id': typeof MessagesIdRoute
   '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support/complete': typeof SupportCompleteRoute
   '/orders/': typeof OrdersIndexRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout/complete': typeof CheckoutCompleteRoute
+  '/messages/$id': typeof MessagesIdRoute
   '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support/complete': typeof SupportCompleteRoute
   '/orders': typeof OrdersIndexRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/shop': typeof ShopRoute
   '/support': typeof SupportRoute
   '/checkout_/complete': typeof CheckoutCompleteRoute
+  '/messages/$id': typeof MessagesIdRoute
   '/orders/$sessionId': typeof OrdersSessionIdRoute
   '/support_/complete': typeof SupportCompleteRoute
   '/orders/': typeof OrdersIndexRoute
@@ -148,6 +157,7 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout/complete'
+    | '/messages/$id'
     | '/orders/$sessionId'
     | '/support/complete'
     | '/orders/'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout/complete'
+    | '/messages/$id'
     | '/orders/$sessionId'
     | '/support/complete'
     | '/orders'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
     | '/shop'
     | '/support'
     | '/checkout_/complete'
+    | '/messages/$id'
     | '/orders/$sessionId'
     | '/support_/complete'
     | '/orders/'
@@ -194,6 +206,7 @@ export interface RootRouteChildren {
   ShopRoute: typeof ShopRoute
   SupportRoute: typeof SupportRoute
   CheckoutCompleteRoute: typeof CheckoutCompleteRoute
+  MessagesIdRoute: typeof MessagesIdRoute
   OrdersSessionIdRoute: typeof OrdersSessionIdRoute
   SupportCompleteRoute: typeof SupportCompleteRoute
   OrdersIndexRoute: typeof OrdersIndexRoute
@@ -265,6 +278,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CheckoutCompleteRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/messages/$id': {
+      id: '/messages/$id'
+      path: '/messages/$id'
+      fullPath: '/messages/$id'
+      preLoaderRoute: typeof MessagesIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/orders/': {
       id: '/orders/'
       path: '/orders'
@@ -306,6 +326,7 @@ const rootRouteChildren: RootRouteChildren = {
   ShopRoute: ShopRoute,
   SupportRoute: SupportRoute,
   CheckoutCompleteRoute: CheckoutCompleteRoute,
+  MessagesIdRoute: MessagesIdRoute,
   OrdersSessionIdRoute: OrdersSessionIdRoute,
   SupportCompleteRoute: SupportCompleteRoute,
   OrdersIndexRoute: OrdersIndexRoute,

@@ -29,3 +29,14 @@ export function passwordMatches(input: string, expected: string): boolean {
   const b = createHash("sha256").update(expected, "utf8").digest();
   return timingSafeEqual(a, b);
 }
+
+/** HMAC token binding a reply link to exactly one contact submission. */
+export function signMessage(id: string, secret: string): string {
+  return createHmac("sha256", secret).update(`message:${id}`).digest("base64url");
+}
+
+export function verifyMessage(id: string, token: string, secret: string): boolean {
+  const a = createHash("sha256").update(signMessage(id, secret)).digest();
+  const b = createHash("sha256").update(token).digest();
+  return timingSafeEqual(a, b);
+}

@@ -12,8 +12,9 @@ export async function saveContact(input: z.output<typeof contactSchema>) {
   const id = data.id as string;
   try {
     const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
+    const { messageLink } = await import("@/lib/messages.server");
     await sendTemplateEmail("contact-notification", "Mounirsakho01@gmail.com", {
-      templateData: { kind: input.kind, name: input.name, email: input.email, message: input.message, context: input.context },
+      templateData: { replyUrl: await messageLink(id), kind: input.kind, name: input.name, email: input.email, message: input.message, context: input.context },
       idempotencyKey: `contact-notification-${id}`,
     });
   } catch (e) {
@@ -35,8 +36,10 @@ export async function saveUploaderReport(input: z.output<typeof uploaderReportSc
   const id = data.id as string;
   try {
     const { sendTemplateEmail } = await import("@/lib/email-templates/send-email");
+    const { messageLink } = await import("@/lib/messages.server");
     await sendTemplateEmail("contact-notification", "Mounirsakho01@gmail.com", {
       templateData: {
+        replyUrl: input.email ? await messageLink(id) : undefined,
         kind: "uploader", email: input.email || undefined, message: input.description,
         context: `submission ${id}`,
         report: input.report.length > 60_000 ? `${input.report.slice(0, 60_000)}\n…[truncated — full report stored with submission ${id}]` : input.report,

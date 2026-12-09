@@ -14,6 +14,39 @@ export type Database = {
   }
   public: {
     Tables: {
+      contact_replies: {
+        Row: {
+          body: string
+          created_at: string
+          emailed: boolean
+          id: string
+          submission_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          emailed?: boolean
+          id?: string
+          submission_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          emailed?: boolean
+          id?: string
+          submission_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contact_replies_submission_id_fkey"
+            columns: ["submission_id"]
+            isOneToOne: false
+            referencedRelation: "contact_submissions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       contact_submissions: {
         Row: {
           context: string | null

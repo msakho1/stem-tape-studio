@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import { template as contactNotification } from './contact-notification'
+import { template as contactReply } from './contact-reply'
 import { template as orderConfirmation } from './order-confirmation'
 import { template as orderNotification } from './order-notification'
 import { template as orderShipped } from './order-shipped'
@@ -23,6 +24,7 @@ export interface TemplateEntry {
  */
 export const TEMPLATES: Record<string, TemplateEntry> = {
   'contact-notification': contactNotification,
+  'contact-reply': contactReply,
   'order-confirmation': orderConfirmation,
   'order-notification': orderNotification,
   'order-shipped': orderShipped,
