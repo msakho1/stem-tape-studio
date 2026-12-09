@@ -50,7 +50,7 @@ export function FirmwareDownload() {
     <section className="st-section w-full" aria-labelledby="fw-title">
       <p className="st-section__title">sp-1 firmware</p>
       <h1 id="fw-title" className="font-mono text-[26px] leading-[1.2] tracking-tight text-[var(--ink)] md:text-[34px]">
-        STEM TAPE Firmware
+        STEM TAPE. A DJ Deck In Your Pocket
       </h1>
       <div className="mt-4 grid max-w-[62ch] gap-3 font-mono text-[12.5px] leading-[1.85] text-[var(--ink-dim)]">
         <p className="m-0">
