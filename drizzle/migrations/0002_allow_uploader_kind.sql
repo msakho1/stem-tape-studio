@@ -1,0 +1,2 @@
+ALTER TABLE public.contact_submissions DROP CONSTRAINT contact_submissions_kind_check;
+ALTER TABLE public.contact_submissions ADD CONSTRAINT contact_submissions_kind_check CHECK (kind IN ('bug','contact','uploader'));

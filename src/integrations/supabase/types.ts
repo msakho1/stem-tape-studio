@@ -18,6 +18,7 @@ export type Database = {
         Row: {
           context: string | null
           created_at: string
+          diagnostic: Json | null
           email: string
           id: string
           kind: string
@@ -28,6 +29,7 @@ export type Database = {
         Insert: {
           context?: string | null
           created_at?: string
+          diagnostic?: Json | null
           email: string
           id?: string
           kind: string
@@ -37,6 +39,7 @@ export type Database = {
         Update: {
           context?: string | null
           created_at?: string
+          diagnostic?: Json | null
           email?: string
           id?: string
           kind?: string

@@ -29,6 +29,7 @@ import {
 import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
 import { SongLibraryPanel } from "@/device/SongLibraryPanel";
+import { UploaderIssueReport } from "@/device/UploaderIssueReport";
 import { UploadDiagnostics } from "@/device/UploadDiagnostics";
 import { PrepLifecycle, observeStorage, describeStall } from "@/device/prepLifecycle";
 import { LibraryClient, type LibraryLink } from "@/sp1/library/client";
@@ -884,8 +885,8 @@ function DevicePage() {
     );
   }, [log]);
 
-  const downloadReport = useCallback(() => {
-    const report = {
+  const buildReport = useCallback(() => {
+    return {
       generatedAt: new Date().toISOString(),
       platform: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
       mode: mockMode ? "mock" : "physical",
@@ -918,6 +919,10 @@ function DevicePage() {
       events: log,
       preparationLifecycle: lifecycle.snapshot(),
     };
+  }, [bulkCapable, capacity, lastLibraryUpload, lifecycle, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
+
+  const downloadReport = useCallback(() => {
+    const report = buildReport();
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }),
     );
@@ -926,7 +931,7 @@ function DevicePage() {
     a.download = `stem-tape-diagnostic-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [bulkCapable, capacity, lastLibraryUpload, lifecycle, log, manifest, mockMode, queryState, result, sectorsPerSong, timing, verdict]);
+  }, [buildReport]);
 
   const stemRows = useMemo(
     () => STEM_ORDER.map((name) => ({ name, file: files[name], buf: decoded[name] })),
@@ -1850,6 +1855,8 @@ function DevicePage() {
             </div>
           </div>
         </details>
+
+        <UploaderIssueReport buildReport={buildReport} />
 
       </main>
     </div>
