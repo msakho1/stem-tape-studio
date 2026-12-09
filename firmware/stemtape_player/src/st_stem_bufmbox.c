@@ -17,6 +17,7 @@ void st_stem_mbox_init(st_stem_mbox_t *mb, uint32_t initial_sector)
 	for (i = 0; i < ST_STEM_MBOX_SLOTS; i++) {
 		st_atomic_set(&mb->slot_sector[i], ST_STEM_MBOX_NO_SECTOR);
 	}
+	st_atomic_set(&mb->gen_base, 0);
 	st_atomic_set(&mb->slot_sector[held_slot], (int32_t)initial_sector);
 	st_atomic_set(&mb->requested_sector, (int32_t)initial_sector);
 	st_atomic_set(&mb->held_sector, (int32_t)initial_sector);
@@ -112,7 +113,7 @@ bool st_stem_mbox_producer_next_fill(const st_stem_mbox_t *mb, uint32_t sector_c
 		if (slot == forbidden_slot) {
 			continue;
 		}
-		if ((uint32_t)st_atomic_get(&mb->slot_sector[slot]) == sector) {
+		if (st_atomic_get(&mb->slot_sector[slot]) == st_stem_mbox_key(mb, sector)) {
 			continue;                  /* already resident */
 		}
 
@@ -244,7 +245,7 @@ bool st_stem_mbox_producer_next_run(const st_stem_mbox_t *mb, uint32_t sector_co
 		if (sl == forbidden_slot) {
 			break;
 		}
-		if ((uint32_t)st_atomic_get(&mb->slot_sector[sl]) == s) {
+		if (st_atomic_get(&mb->slot_sector[sl]) == st_stem_mbox_key(mb, s)) {
 			break;
 		}
 	}
@@ -295,7 +296,34 @@ void st_stem_mbox_publish_ready(st_stem_mbox_t *mb, uint32_t sector_index, uint3
 	 * consumer whose acquire load of this SAME atomic observes the
 	 * value stored here -- see st_stem_bufmbox.h's own "VISIBILITY
 	 * GUARANTEE" section. */
-	st_atomic_set(&mb->slot_sector[slot], (int32_t)sector_index);
+	st_atomic_set(&mb->slot_sector[slot], st_stem_mbox_key(mb, sector_index));
+}
+
+uint32_t st_stem_mbox_generation(const st_stem_mbox_t *mb)
+{
+	return (uint32_t)st_atomic_get(&mb->gen_base);
+}
+
+void st_stem_mbox_publish_ready_gen(st_stem_mbox_t *mb, uint32_t sector_index, uint32_t slot,
+				    uint32_t gen_base)
+{
+	/* The same RELEASE store as st_stem_mbox_publish_ready(), under the
+	 * generation the bytes were READ FOR. If the consumer has moved on,
+	 * this key names a sector of a source it no longer plays and nothing
+	 * will ever match it -- see "WHICH SONG IS THIS SECTOR FROM". */
+	st_atomic_set(&mb->slot_sector[slot], st_stem_mbox_key_of(sector_index, gen_base));
+}
+
+void st_stem_mbox_switch_source(st_stem_mbox_t *mb, uint32_t first_sector)
+{
+	const uint32_t gen = (uint32_t)st_atomic_get(&mb->gen_base) / ST_STEM_MBOX_GEN_SPAN;
+
+	/* Hold nothing first: the producer may then target any slot, and the
+	 * consumer is by definition reading none of them. */
+	st_atomic_set(&mb->held_sector, ST_STEM_MBOX_NO_SECTOR);
+	st_atomic_set_sc(&mb->gen_base,
+			 (int32_t)(((gen + 1u) % ST_STEM_MBOX_GENS) * ST_STEM_MBOX_GEN_SPAN));
+	st_atomic_set(&mb->requested_sector, (int32_t)first_sector);
 }
 
 bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32_t *out_slot)
@@ -308,9 +336,10 @@ bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32
 	 * Observing `needed_sector` in the slot that needed_sector itself
 	 * maps to IS the proof that this buffer holds that sector -- there
 	 * is no separate index/flag pair that could be seen half-updated. */
+	const int32_t key = st_stem_mbox_key(mb, needed_sector);
 	int32_t resident = st_atomic_get(&mb->slot_sector[slot]);
 
-	if (resident == ST_STEM_MBOX_NO_SECTOR || (uint32_t)resident != needed_sector) {
+	if (resident == ST_STEM_MBOX_NO_SECTOR || resident != key) {
 		return false;
 	}
 
@@ -326,7 +355,7 @@ bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32
 	 * previously held sector is not being read any more either (the
 	 * caller only acquires when it has moved on), so NO_SECTOR is simply
 	 * true. */
-	if (st_atomic_get_sc(&mb->slot_sector[slot]) != (int32_t)needed_sector) {
+	if (st_atomic_get_sc(&mb->slot_sector[slot]) != key) {
 		st_atomic_set(&mb->held_sector, ST_STEM_MBOX_NO_SECTOR);
 		return false;
 	}

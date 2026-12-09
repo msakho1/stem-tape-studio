@@ -227,7 +227,65 @@ typedef struct {
 	 * from (its slot is the producer's forbidden target), or
 	 * ST_STEM_MBOX_NO_SECTOR before the first acquire */
 	st_atomic32_t held_sector;
+	/* st83, consumer publishes: THE GENERATION OF THIS STEM'S SOURCE, as an
+	 * offset added to every sector index before it is stored in, or
+	 * compared against, slot_sector[]. See "WHICH SONG IS THIS SECTOR
+	 * FROM" below. Zero from st_stem_mbox_init() and for as long as the
+	 * stem's source never changes -- and at zero a key IS its sector
+	 * index, so nothing about the ring is different. */
+	st_atomic32_t gen_base;
 } st_stem_mbox_t;
+
+/*
+ * ======================================================================
+ * st83: WHICH SONG IS THIS SECTOR FROM
+ * ======================================================================
+ * Until st83 a stem read one song for as long as the ring existed, so
+ * "sector 40" named forty-first sector of THE song and nothing else. A
+ * stem-based transition re-points a stem at ANOTHER song while the streamer
+ * is free to be in the middle of a read for the old one, and the group
+ * header on storage carries a stem and a group index but NO song identity
+ * (st_planar.h) -- a group read for song A, published as "sector 40" a
+ * moment after the stem was switched to song B, would validate and would be
+ * played as song B's sector 40.
+ *
+ * So the identity travels WITH the index. What a slot holds is a KEY:
+ *
+ *     key = sector + gen_base
+ *
+ * The consumer owns gen_base and moves it by ST_STEM_MBOX_GEN_SPAN -- more
+ * than any song has sectors -- each time it switches the stem's source
+ * (st_stem_mbox_switch_source()). From that instant every key already in
+ * the ring belongs to no sector the consumer can ask for: it cannot acquire
+ * one, st_stem_mbox_peek() does not see one, and the producer's planner sees
+ * the slots as empty and refills them.
+ *
+ * THE PRODUCER NEVER PUBLISHES UNDER A GENERATION IT DID NOT READ FOR. It
+ * captures the generation BEFORE it decides what to read
+ * (st_stem_mbox_generation()) and publishes under exactly that one
+ * (st_stem_mbox_publish_ready_gen()). If the consumer switched in between,
+ * what lands in the slot is a key of the old generation: stale on arrival,
+ * invisible, and overwritten by the next fill. There is no window in which a
+ * check passes and the world then changes, because there is no check -- the
+ * key IS the identity.
+ *
+ * A generation is reused only after ST_STEM_MBOX_GENS switches of the same
+ * stem, and a stale slot survives at most until the ring has turned over
+ * once (ST_STEM_MBOX_SLOTS sectors of playback), so a reused generation can
+ * never meet one of its own leftovers.
+ */
+#define ST_STEM_MBOX_GEN_SPAN 0x00100000u   /* sectors; 2^20 * 510 frames is over three hours */
+#define ST_STEM_MBOX_GENS     1024u
+
+static inline int32_t st_stem_mbox_key_of(uint32_t sector_index, uint32_t gen_base)
+{
+	return (int32_t)(sector_index + gen_base);
+}
+
+static inline int32_t st_stem_mbox_key(const st_stem_mbox_t *mb, uint32_t sector_index)
+{
+	return st_stem_mbox_key_of(sector_index, (uint32_t)st_atomic_get(&mb->gen_base));
+}
 
 /* The slot a given sector index always maps to. Exposed because both
  * sides and the tests must agree on it, and because it is the whole
@@ -353,6 +411,23 @@ bool st_stem_mbox_producer_claim(st_stem_mbox_t *mb, uint32_t slot, uint32_t n);
  */
 void st_stem_mbox_publish_ready(st_stem_mbox_t *mb, uint32_t sector_index, uint32_t slot);
 
+/*
+ * st83. The generation the stem's source is at right now. The producer
+ * reads it BEFORE it snapshots the stem's geometry and decides what to
+ * fetch, and hands the same value back to
+ * st_stem_mbox_publish_ready_gen() -- see "WHICH SONG IS THIS SECTOR FROM".
+ */
+uint32_t st_stem_mbox_generation(const st_stem_mbox_t *mb);
+
+/*
+ * st83. As st_stem_mbox_publish_ready(), under the generation the read was
+ * made for rather than whatever the generation is by now. Publishing under
+ * a generation the consumer has left is harmless by construction: the key
+ * matches nothing.
+ */
+void st_stem_mbox_publish_ready_gen(st_stem_mbox_t *mb, uint32_t sector_index, uint32_t slot,
+				    uint32_t gen_base);
+
 /* ---- CONSUMER-side API (audio_thread only) ---- */
 
 /*
@@ -380,8 +455,18 @@ bool st_stem_mbox_try_acquire(st_stem_mbox_t *mb, uint32_t needed_sector, uint32
 static inline bool st_stem_mbox_peek(const st_stem_mbox_t *mb, uint32_t sector)
 {
 	return st_atomic_get(&mb->slot_sector[st_stem_mbox_slot_of(sector)]) ==
-	       (int32_t)sector;
+	       st_stem_mbox_key(mb, sector);
 }
+
+/*
+ * st83, CONSUMER: THIS STEM NOW READS A DIFFERENT SONG (or the same song
+ * again after another). Moves the generation on, lets go of whatever was
+ * held and asks for `first_sector` of the new source. Everything the ring
+ * held a moment ago is unreachable from the next instruction on; the
+ * caller's own notion of what is resident (st_stream_t.ready_sector, the
+ * resampler's carried frame) is the caller's to drop.
+ */
+void st_stem_mbox_switch_source(st_stem_mbox_t *mb, uint32_t first_sector);
 
 /*
  * Publishes "I am not reading any buffer right now" (held_sector becomes

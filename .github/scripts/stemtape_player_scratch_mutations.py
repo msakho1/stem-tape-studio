@@ -75,9 +75,9 @@ MUTATIONS = [
      "whole frame."),
 
     ("SM-6 a turn moves an independently reversed stem as well", XPORT,
-     "\tfor (k = 0u; k < ST_XPORT_STEMS; k++) {\n\t\tif (!st_xport_ordinary(&s[k])) {\n"
+     "\t\tif (!st_xport_ordinary(&s[k])) {\n"
      "\t\t\tcontinue;\n\t\t}\n\t\tst_stream_nudge(&s[k], npos);\n",
-     "\tfor (k = 0u; k < ST_XPORT_STEMS; k++) {\n\t\tst_stream_nudge(&s[k], npos);\n", [],
+     "\t\tst_stream_nudge(&s[k], npos);\n", [],
      "The reversed stem is dragged onto the master's position by every turn: "
      "its reverse is silently discarded as a place."),
 

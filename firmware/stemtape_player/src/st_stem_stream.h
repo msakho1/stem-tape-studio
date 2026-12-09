@@ -200,6 +200,14 @@ typedef struct {
 	 * requested_sector exactly as a forward head's is.
 	 */
 	bool reverse;
+	/* st83: THIS LANE IS PLAYING THE OTHER SONG of a stem-based transition:
+	 * its song_frame counts frames of a song that is not the transport's,
+	 * so nothing that compares it with the master, with a loop window or
+	 * with the master's song length may look at it. st_transport.h skips
+	 * such a lane everywhere; st_mash.h moves it instead. False from
+	 * st_stream_init() and for the whole life of a head when no transition
+	 * is in progress -- at which every transport rule is what it was. */
+	bool foreign;
 } st_stream_t;
 
 /*
@@ -515,5 +523,17 @@ void st_stream_mark_underrun(st_stream_t *st);
  * match again without a fresh acquire.
  */
 void st_stream_drop_sector(st_stream_t *st);
+
+/*
+ * st83: POINT THIS HEAD AT ANOTHER SONG, at `frame` of it, WITHOUT stopping
+ * the transport it belongs to. The geometry is checked exactly as
+ * st_stream_init() checks it, and `frame` must be inside the new song; on
+ * any failure nothing is touched and false is returned. On success the head
+ * holds nothing (the caller switches the ring's generation alongside --
+ * st_stem_mbox_switch_source()), keeps its direction and its STOPPED state
+ * if it was stopped, and is otherwise PLAYING.
+ */
+bool st_stream_resource(st_stream_t *st, uint32_t song_start_block, uint32_t song_block_count,
+			uint32_t frames, uint32_t sector_count, uint32_t frame);
 
 #endif /* STEMTAPE_PLAYER_STEM_STREAM_H_ */

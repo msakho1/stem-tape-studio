@@ -461,3 +461,28 @@ void st_stream_drop_sector(st_stream_t *st)
 {
 	st->ready_sector = ST_STREAM_NO_SECTOR;
 }
+
+bool st_stream_resource(st_stream_t *st, uint32_t song_start_block, uint32_t song_block_count,
+			uint32_t frames, uint32_t sector_count, uint32_t frame)
+{
+	if (frames == 0u || sector_count == 0u || frame >= frames) {
+		return false;
+	}
+	if ((uint64_t)sector_count !=
+	    ((uint64_t)frames + (ST11_FRAMES_PER_SECTOR - 1u)) / ST11_FRAMES_PER_SECTOR) {
+		return false;
+	}
+	if ((uint64_t)sector_count * ST11_BLOCKS_PER_SECTOR > (uint64_t)song_block_count) {
+		return false;
+	}
+	st->song_start_block = song_start_block;
+	st->song_block_count = song_block_count;
+	st->frames = frames;
+	st->sector_count = sector_count;
+	st->song_frame = frame;
+	st->ready_sector = ST_STREAM_NO_SECTOR;
+	if (st->state != ST_STREAM_STOPPED) {
+		st->state = ST_STREAM_PLAYING;
+	}
+	return true;
+}

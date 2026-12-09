@@ -733,4 +733,162 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_finish_g(const uint32_t frac[ST_PL_STEMS],
 	}
 }
 
+/*
+ * ======================================================================
+ * st83, MANY RATES: WHEN THE LANES ARE NOT PLAYING ONE SONG
+ * ======================================================================
+ * Everything above walks every lane at ONE rate, because until st83 every
+ * lane played the same song at the same speed. A stem-based transition puts
+ * two songs in the four lanes: the lanes of the incoming song run at the
+ * transport's rate times the fixed tempo ratio between the songs, from
+ * positions that have nothing to do with the outgoing song's. So the walk
+ * takes a rate PER LANE.
+ *
+ * It is a separate set of functions and not a parameter of the ones above
+ * for the reason this file exists: the unity, locked and grouped paths are
+ * proven bit-identical to their predecessors and compile to what they
+ * compiled to. None of them is touched, and none of them runs differently:
+ * stem_render_run() comes here only while a transition has put another
+ * song's lane on the mixer.
+ *
+ * THE SHARING IS THE SAME IDEA AS `group`, GENERALISED. Two songs in four
+ * lanes is, most of the time, two cursors -- every lane of one song stands at
+ * the same place and moves at the same rate. st_rs_cursor_part() finds, for
+ * each lane, the lowest lane whose whole cursor state AND rate are equal to
+ * its own; that lane walks once and the others take its result. The
+ * predicate is the same five conditions st_rs_cursor_locked() states, plus
+ * the rate, and for the same reasons. A lane that matches nobody leads
+ * itself, which is the independent walk exactly.
+ *
+ * Per output frame the order is the same contract as above:
+ *
+ *     st_rs_cursor_index_m()   st_rs_cursor_fetch_g()   st_rs_cursor_prime(.., false)
+ *     <blend>                  st_rs_cursor_advance_m()
+ *
+ * and st_rs_cursor_finish(.., false) once per run.
+ */
+ST_RS_CURSOR_INLINE void st_rs_cursor_part(const uint32_t frame_in_group[ST_PL_STEMS],
+					    const int8_t dirs[ST_PL_STEMS],
+					    const uint32_t src_avail[ST_PL_STEMS],
+					    const uint32_t frac[ST_PL_STEMS],
+					    const bool prev_valid[ST_PL_STEMS],
+					    const uint32_t rate[ST_PL_STEMS],
+					    uint8_t members[ST_PL_STEMS])
+{
+	uint32_t sp, lead;
+
+	for (sp = 0u; sp < ST_PL_STEMS; sp++) {
+		members[sp] = 0u;
+	}
+	for (sp = 0u; sp < ST_PL_STEMS; sp++) {
+		for (lead = 0u; lead < sp; lead++) {
+			if (members[lead] != 0u &&
+			    dirs[sp]           == dirs[lead]           &&
+			    frame_in_group[sp] == frame_in_group[lead] &&
+			    src_avail[sp]      == src_avail[lead]      &&
+			    frac[sp]           == frac[lead]           &&
+			    prev_valid[sp]     == prev_valid[lead]     &&
+			    rate[sp]           == rate[lead]) {
+				break;
+			}
+		}
+		/* lead == sp: nobody below matches, so this lane leads itself. */
+		members[lead] |= (uint8_t)(1u << sp);
+	}
+}
+
+ST_RS_CURSOR_INLINE void st_rs_cursor_index_m(const uint32_t frame_in_group[ST_PL_STEMS],
+					       const int8_t dirs[ST_PL_STEMS],
+					       const uint32_t src_avail[ST_PL_STEMS],
+					       const uint32_t cur[ST_PL_STEMS],
+					       uint32_t idx[ST_PL_STEMS],
+					       const uint8_t members[ST_PL_STEMS])
+{
+	uint32_t lead;
+
+	for (lead = 0u; lead < ST_PL_STEMS; lead++) {
+		uint32_t m = members[lead];
+
+		if (m == 0u) {
+			continue;
+		}
+		{
+			const uint32_t c = (cur[lead] >= src_avail[lead])
+					   ? (src_avail[lead] - 1u) : cur[lead];
+			const uint32_t il = (uint32_t)((int32_t)frame_in_group[lead] +
+							dirs[lead] * (int32_t)c);
+
+			for (; m != 0u; m &= m - 1u) {
+				idx[__builtin_ctz(m)] = il;
+			}
+		}
+	}
+}
+
+ST_RS_CURSOR_INLINE void st_rs_cursor_advance_m(const uint8_t *const grp[ST_PL_STEMS],
+						 const uint32_t frame_in_group[ST_PL_STEMS],
+						 const int8_t dirs[ST_PL_STEMS],
+						 const uint32_t src_avail[ST_PL_STEMS],
+						 const uint32_t idx[ST_PL_STEMS],
+						 const st11_audio_frame_t *nxt,
+						 const uint32_t rate[ST_PL_STEMS],
+						 uint32_t frac[ST_PL_STEMS],
+						 uint32_t cur[ST_PL_STEMS],
+						 st11_audio_frame_t *prev,
+						 const uint8_t members[ST_PL_STEMS])
+{
+	uint32_t lead;
+
+	for (lead = 0u; lead < ST_PL_STEMS; lead++) {
+		const uint32_t group = members[lead];
+		uint32_t f0, c0, m, sp;
+
+		if (group == 0u) {
+			continue;
+		}
+		f0 = frac[lead] + rate[lead];
+		c0 = cur[lead];
+		while (f0 >= ST_RS_ONE) {
+			f0 -= ST_RS_ONE;
+			c0++;
+			if (c0 >= src_avail[lead]) {
+				c0 = src_avail[lead];
+				for (m = group; m != 0u; m &= m - 1u) {
+					sp = (uint32_t)__builtin_ctz(m);
+					prev->stem_l[sp] = nxt->stem_l[sp];
+					prev->stem_r[sp] = nxt->stem_r[sp];
+				}
+				f0 &= (ST_RS_ONE - 1u);
+				break;
+			}
+			{
+				uint32_t pc = c0 - 1u;
+				uint32_t pidx;
+
+				if (pc >= src_avail[lead]) {
+					pc = src_avail[lead] - 1u;
+				}
+				pidx = (uint32_t)((int32_t)frame_in_group[lead] +
+						   dirs[lead] * (int32_t)pc);
+				for (m = group; m != 0u; m &= m - 1u) {
+					sp = (uint32_t)__builtin_ctz(m);
+					if (idx[sp] == pidx) {
+						prev->stem_l[sp] = nxt->stem_l[sp];
+						prev->stem_r[sp] = nxt->stem_r[sp];
+					} else {
+						st_pl_decode_stem_inline(grp[sp], pidx,
+									 &prev->stem_l[sp],
+									 &prev->stem_r[sp]);
+					}
+				}
+			}
+		}
+		for (m = group; m != 0u; m &= m - 1u) {
+			sp = (uint32_t)__builtin_ctz(m);
+			frac[sp] = f0;
+			cur[sp]  = c0;
+		}
+	}
+}
+
 #endif /* ST_RS_CURSOR_H */

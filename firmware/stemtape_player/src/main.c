@@ -310,9 +310,9 @@
  * proof matrix and the hardware acceptance list this build has NOT been run
  * against. */
 #if ST_VOL_CAL
-#define ST_BUILD_TAG "st82-VOLCAL"
+#define ST_BUILD_TAG "st83-VOLCAL"
 #else
-#define ST_BUILD_TAG "st82"
+#define ST_BUILD_TAG "st83"
 #endif
 #include "st_pwr_idle.h"
 #include "st_track_hold.h"

@@ -386,6 +386,9 @@ ST_XPORT_INLINE uint32_t st_xport_runway(const st_stream_t *s, const st_stem_mbo
 		const uint32_t pos = st->song_frame;
 		uint32_t run, e;
 
+		if (st->foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (st->state != ST_STREAM_PLAYING && st->state != ST_STREAM_UNDERRUN) {
 			continue;       /* parked or stopped: it is reading nothing */
 		}
@@ -697,6 +700,9 @@ ST_XPORT_INLINE void st_xport_converge(st_stream_t s[], uint32_t tr,
 		return;
 	}
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (s[k].foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (k == tr || !st_xport_ordinary(&s[k])) {
 			continue;
 		}
@@ -905,6 +911,9 @@ ST_XPORT_INLINE st_xport_verdict_t st_xport_policy(st_xport_policy_t *p,
 	bool live;
 
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (s[k].foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (!st_xport_ordinary(&s[k])) {
 			continue;
 		}
@@ -1091,6 +1100,9 @@ ST_XPORT_INLINE void st_xport_resize_rev(st_stream_t s[], uint32_t lp_lo, uint32
 		return;
 	}
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (s[k].foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (st_xport_ordinary(&s[k]) || s[k].song_frame < lp_hi) {
 			continue;
 		}
@@ -1181,6 +1193,9 @@ ST_XPORT_INLINE bool st_xport_wrap_jump(st_stream_t s[], uint32_t tr, uint32_t t
 
 	st_seam_force_due(seam);
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (s[k].foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (!st_xport_ordinary(&s[k])) {
 			continue;
 		}
@@ -1279,6 +1294,9 @@ ST_XPORT_INLINE uint32_t st_xport_bounds(const st_stream_t s[], uint32_t tr,
 		const uint32_t pos_k = s[k].song_frame;
 		uint32_t rk;
 
+		if (s[k].foreign) {
+			continue;       /* st83: st_mash_lane_bounds() fills this lane */
+		}
 		if (group && st_xport_ordinary(&s[k])) {
 			fis[k]   = fis_tr;
 			dirs[k]  = g_dir;
@@ -1379,6 +1397,9 @@ ST_XPORT_INLINE bool st_xport_commit(st_stream_t s[], uint32_t tr,
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
 		st_stream_tick_t tk;
 
+		if (s[k].foreign) {
+			continue;       /* st83: st_mash_lane_commit() moves this lane */
+		}
 		if (group && st_xport_ordinary(&s[k])) {
 			if (used[k] != g_used) {
 				d->used_mismatch++;
@@ -1447,6 +1468,9 @@ ST_XPORT_INLINE bool st_xport_backstop(st_stream_t s[], uint32_t tr, uint8_t pen
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
 		bool wrapped = false;
 
+		if (s[k].foreign) {
+			continue;       /* st83: st_mash_lane_backstop() */
+		}
 		if (!st_xport_ordinary(&s[k])) {
 			/* st82: THE WINDOW'S last frame, lp_hi - 1. Until st82
 			 * this was lp_end - 1, the end of the period the MASTER
@@ -1554,6 +1578,9 @@ ST_XPORT_INLINE void st_xport_turn(st_stream_t s[], uint32_t tr, uint32_t frac[]
 		}
 	}
 	for (k = 0u; k < ST_XPORT_STEMS; k++) {
+		if (s[k].foreign) {
+			continue;       /* st83: another song's lane -- st_mash.h */
+		}
 		if (!st_xport_ordinary(&s[k])) {
 			continue;
 		}
