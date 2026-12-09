@@ -27,15 +27,15 @@ measured and listened to before any of it can be called validated.
 | | |
 |---|---|
 | Build tag | `st83` (boot banner `STEMTAPE BUILD st83`) |
-| Commit | @@COMMIT@@ |
-| CI | @@CI@@ |
-| Binary | @@BINARY@@ |
-| RAM | @@RAM@@ |
+| Commit | `48f952660869f9525135ec55db6ec4e11ad19bf3` |
+| CI | run 48251385880 — all four jobs green (`build`, `stemtape-m0`, `stemtape-player`, `release-report`) |
+| Binary | 175,892 B, SHA-256 `a0d922862e2bde2b938be726cf34a34d5eea0197dd05b019bc4e10cdb8f454dd` — `stemtape_player.bin` in the `stemtape-player-audit` artifact of CI run 48251385880 (st82 + 13,260 B; 19.3 % of the 892 KB flash region) |
+| RAM | 228,226 B used of 262,144; **33,918 B free**, 1,150 B above the 32,768 B floor (st82: 227,586 used, 34,558 free; st83 adds 640 B) |
 | Baseline | `st82` — commit `b541b9d7e7fd73b07c87e6307866ecf55f3443f9` (docs `dcd015e`), 162,632 B, SHA-256 `7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50` |
 | Branch | `claude/stemtape-m0-safety-audit-1vg9pq` |
 
 **Recovering st82.** st82 is untouched: check out `b541b9d` (or take the
-`stemtape_player` artifact of CI run 48212550677) and flash it as before. No
+`stemtape_player.bin` of the `stemtape-player-audit` artifact of CI run 48212550677) and flash it as before. No
 st83 commit rewrites history, and st83 changes nothing on the card — the song
 format, the library and the selection block are what they were, so a device
 flashed back to st82 plays the same library.
@@ -131,7 +131,7 @@ overlay's. In either case neither *arm* nor *cancel* exists. So:
 | When | Track LEDs |
 |---|---|
 | Arm accepted | T1 + T4, then T2 + T3 (240 ms) |
-| Arm refused | all four, five quick blinks (the existing "failed" pattern) |
+| Arm refused | all four, three quick flashes in 250 ms (the existing "failed" pattern) |
 | Cancelled | T2 + T3, then T1 + T4 (240 ms) |
 | Completed | the existing "next song" chase T1 → T4 |
 | While armed | a stem playing the **incoming** song blips its Track LED for 60 ms once a second; a stem **part way across** (filter moving, or silent at the middle) blips four times as often. The blip inverts the LED — a lit one goes dark, a dark one lights — and for the rest of the time the LED is whatever every other layer made it. |
@@ -359,8 +359,13 @@ All on the existing diagnostics output; nothing has to be enabled.
     stems that is a brief stall of everything (as in st82); for incoming stems
     it is a brief silence of those stems. In the model this is under 1 % of a
     passage of 400 random strokes; the real figure depends on the card.
-12. **RAM.** See section 1. The transition adds no buffer; its state is a few
-    hundred bytes.
+12. **RAM headroom is thin.** The transition adds no audio buffer — its state
+    is 640 B — but st82 was already close to the floor: st83 has 33,918 B free
+    against the required 32,768, so **1,150 B** of headroom is left for
+    anything that follows. The floor itself is unchanged and CI enforces it
+    (`stemtape` RAM category: 3,015 B of its 4,096 B cap). Stack use on the
+    device is not measured; the audio block's frame is 452 B and the
+    renderer's 276 B in the linked image.
 
 ---
 
@@ -451,7 +456,7 @@ For each: ordinary playback; armed with nothing across; two-and-two; three-and-o
 | LED acceptance matrix | 17 cases, 597 checks. New case: every frame with a transition armed is compared with the frame the same inputs give without one — the side row and the other stems' LEDs never differ, a stem's own LED differs only inside its 60 ms and is inverted there, nothing shows when stopped, and ARM / CANCEL are drawn whole. Four new mutants in the LED suite (42 in all), all red |
 | Regression | every host command and mutation suite that existed at st82 |
 | Wiring check | a new item pins `main.c`'s transition hooks against the gate's audio block, call by call; six existing pins updated where st83 changed pinned text, each with its reason |
-| CI | @@CI@@ |
+| CI | run 48251385880 — all four jobs green (`build`, `stemtape-m0`, `stemtape-player`, `release-report`) |
 | Compilers | Firmware: `arm-zephyr-eabi-gcc` 12.2.0 (Zephyr SDK 0.17.4), as st82. Host gates in CI: gcc 15.2.0 (the `ubuntu-26.04` runner); locally also gcc 13.3 |
 
 **A host-compiler note.** The first st83 CI runs failed one check of the new
