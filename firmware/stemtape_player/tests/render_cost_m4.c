@@ -94,7 +94,7 @@ static void render(int path, const uint32_t fig[4], const int8_t dirs[4], const 
 			st11_audio_frame_t nxt;
 
 			st_rs_cursor_pair_fetch(&pp, grp, &nxt);
-			st_rs_cursor_prime(&nxt, &PREV, PV, false);
+			if (k == 0u) st_rs_cursor_prime(&nxt, &PREV, PV, false);
 			for (sp = 0; sp < 4; sp++) {
 				const int32_t pl = PREV.stem_l[sp], pr = PREV.stem_r[sp];
 				const int32_t fr = (int32_t)st_rs_cursor_pair_frac(&pp, sp);

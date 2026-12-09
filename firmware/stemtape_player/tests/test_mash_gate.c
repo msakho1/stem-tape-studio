@@ -597,7 +597,12 @@ static void render_run(const uint8_t *const grp[NS], const uint32_t fig[NS], uin
 				c_rate[sp] = pp.rate[pp.set[sp]];
 				c_dir[sp] = (int)pp.dir[pp.set[sp]];
 			}
-			st_rs_cursor_prime(&nxt, &PREV, PV, false);
+#ifndef MG_PAIR_NEVER_PRIMES     /* mutation: a run begins blending from whatever was carried */
+			if (k == 0u) {
+				/* main.c: once a run, not once a frame */
+				st_rs_cursor_prime(&nxt, &PREV, PV, false);
+			}
+#endif
 			for (sp = 0; sp < NS; sp++) {
 				const int32_t pl = PREV.stem_l[sp];
 				const int32_t pr = PREV.stem_r[sp];
@@ -2990,9 +2995,11 @@ static void test_pair_walk(void)
 			st_rs_cursor_index_m(fig, dirs, avail, cur, idx, members);
 			st_rs_cursor_fetch_g(grp, idx, &na);
 			st_rs_cursor_prime(&na, &prev_a, pv_a, false);
-			/* the two-cursor walk */
+			/* the two-cursor walk, primed once a run as main.c primes it */
 			st_rs_cursor_pair_fetch(&pp, grp, &nb);
-			st_rs_cursor_prime(&nb, &prev_b, pv_b, false);
+			if (k == 0u) {
+				st_rs_cursor_prime(&nb, &prev_b, pv_b, false);
+			}
 			for (sp = 0; sp < NS; sp++) {
 				const int32_t fa = (int32_t)frac_a[sp];
 				const int32_t fb = (int32_t)st_rs_cursor_pair_frac(&pp, sp);

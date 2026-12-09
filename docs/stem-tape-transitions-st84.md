@@ -43,7 +43,7 @@ removed.
 
 | Reported (HARDWARE, st83) | Found | Evidence | Changed in st84 |
 |---|---|---|---|
-| Crackling during transitions, and in a sustained intermediate mashup | The two-song render path is the most expensive the firmware has ever run — more per output frame than the four-independent-cursor path that st65 measured overrunning the audio block. It runs on every frame of a mashup, at any pitch. | EMULATED (section 3) + SOURCE (st65/st68 history) | A two-cursor walk: the same samples at about 65 % of the cost |
+| Crackling during transitions, and in a sustained intermediate mashup | The two-song render path is the most expensive the firmware has ever run — more per output frame than the four-independent-cursor path that st65 measured overrunning the audio block. It runs on every frame of a mashup, at any pitch. | EMULATED (section 3) + SOURCE (st65/st68 history) | A two-cursor walk: the same samples at about 60 % of the cost |
 | Incoming stems not clear or distinct | A stem left part way through its crossing stays filtered — by design of the envelope, and the rocker only stopped *exactly* on a stem's boundary by luck. Let go at 85 % the drums sit behind a 4 kHz low-pass indefinitely. Completed stems themselves were never attenuated. | SOURCE + MODEL | The stem in flight always finishes its crossing |
 | Playback stopped in an intermediate mashup; PLAY needed | The outgoing song reaching its last frame ended playback, whatever the incoming song was doing — and left two songs on the lanes, so the PLAY that followed rewound both. A transition made near the end of a song runs straight into this. | SOURCE + MODEL (st83's own test asserted it) | The other song takes the clock and plays on; a true end leaves one song |
 | After a completed transition the song could be pitched down but not back up | The +2.5 semitone ceiling was applied to the performer's rate; the matched multiplier was applied underneath it. A song matched 4 semitones down topped out at −1.5. | SOURCE + MODEL | The pitch is the song's effective rate; range and grid are its own |
@@ -77,7 +77,8 @@ Two things that were looked for and **not** found:
 
 `tests/render_cost_m4.c` compiles the production cursor, decode, mix and
 transition-filter code for Cortex-M4 and counts instructions per 256-frame
-block in QEMU. **These are instruction counts, not microseconds**: the device's
+block in QEMU (arm-none-eabi-gcc 13.2, `-Os`, the render function at `-O2` as
+in the firmware). **These are instruction counts, not microseconds**: the device's
 cycle cost depends on the flash, the cache and the rest of the audio block. The
 *ratios* are what matter, because two of the rows are paths the device has
 already answered for.
@@ -85,19 +86,19 @@ already answered for.
 | Render path | Instructions per output frame | Known on hardware |
 |---|---|---|
 | Unity (ordinary playback, pitch at zero) | 49 | clean |
-| Locked walk (any pitch, one song) | 216 – 239 | clean across the pitch range (st68 →) |
-| Grouped walk (one stem reversed, pitched) | 461 – 469 | clean at +2.5 st (st68) — the most expensive path that is |
-| Four independent walks | 491 – 497 | **overran the block at +2 st and above** (st65) |
-| **st83 mashup** | **537 – 570**; 586 with a stem crossing | crackled |
-| **st84 mashup** | **345 – 370**; 390 with a stem crossing | not tested |
-| Mashup with a stem reversed (general walk, both builds) | 606 | not tested |
+| Locked walk (any pitch, one song) | 219 – 243 | clean across the pitch range (st68 →) |
+| Grouped walk (one stem reversed, pitched) | 464 – 472 | clean at +2.5 st (st68) — the most expensive path that is |
+| Four independent walks | 494 – 500 | **overran the block at +2 st and above** (st65) |
+| **st83 mashup** | **540 – 573**; 589 with a stem crossing | crackled |
+| **st84 mashup** | **321 – 346**; 366 with a stem crossing | not tested |
+| Mashup with a stem reversed (general walk, both builds) | 609 | not tested |
 
 st83's mashup cost more than a path the device is known not to afford at high
 pitch, and it paid that at *every* pitch — a mashup never takes the unity path.
 st84's is below the grouped walk, which the device does afford.
 
 What this does not establish: that the processor *was* the cause (no `over=`
-figure exists), or that 355 instructions fit — the rest of the audio block (FX
+figure exists), or that 330 instructions fit — the rest of the audio block (FX
 rack, mixer, I²S, bookkeeping for about three runs a block against one and a
 half) is not in the count. `MASH2 us=` and `over=` are the measurement.
 
@@ -216,7 +217,7 @@ Everything else in `docs/stem-tape-transitions-st83.md` §3 stands.
 | | |
 |---|---|
 | Transitions gate | `tests/test_mash_gate.c` — **22 cases, 926 checks** (st83: 19, 762) |
-| Its mutation suite | **55 mutations**, all turn the gate red (st83: 36). Four of the new ones are the st83 behaviours themselves |
+| Its mutation suite | **56 mutations**, all turn the gate red (st83: 36). Four of the new ones are the st83 behaviours themselves |
 | Regression | every host command and all 19 mutation suites; the source gates; the wiring check with a new item pinning st84's `main.c` wiring against the gate's |
 
 By the request's list:
@@ -310,7 +311,7 @@ within two seconds.
 
 1. **No cause is confirmed on hardware.** The processor explanation rests on
    instruction counts and the st65/st68 history, not on an `over=` reading.
-2. **The count is not the cost.** 355 instructions a frame is the render loop
+2. **The count is not the cost.** 330 instructions a frame is the render loop
    alone, on an emulator; the device may still not have room. If T2 shows
    `over>0` the next step is in the audio block around the loop, and the
    reading says how far there is to go.

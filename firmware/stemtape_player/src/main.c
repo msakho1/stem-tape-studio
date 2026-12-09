@@ -4159,7 +4159,14 @@ static void stem_render_run(const uint8_t *const grp[ST_PL_STEMS],
 			st11_audio_frame_t nxt;
 
 			st_rs_cursor_pair_fetch(&pp, grp, &nxt);
-			st_rs_cursor_prime(&nxt, &s_rs_prev, s_rs_prev_valid, false);
+			if (k == 0u) {
+				/* ONCE A RUN, not once a frame: priming marks
+				 * every lane's carried frame valid, and nothing
+				 * in this loop un-marks one, so every later call
+				 * would test four flags and do nothing -- 48,000
+				 * times a second. The gate walks both ways. */
+				st_rs_cursor_prime(&nxt, &s_rs_prev, s_rs_prev_valid, false);
+			}
 			for (sp = 0; sp < ST11_STEM_COUNT; sp++) {
 				const int32_t pl = s_rs_prev.stem_l[sp];
 				const int32_t pr = s_rs_prev.stem_r[sp];

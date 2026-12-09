@@ -921,8 +921,12 @@ ST_RS_CURSOR_INLINE void st_rs_cursor_advance_m(const uint8_t *const grp[ST_PL_S
  * walk, unchanged.
  *
  * Per run:    st_rs_cursor_part()   st_rs_cursor_pair_begin()
- * Per frame:  st_rs_cursor_pair_fetch()   st_rs_cursor_prime(.., false)
+ * Per frame:  st_rs_cursor_pair_fetch()   st_rs_cursor_prime(.., false) [first frame]
  *             <blend, with st_rs_cursor_pair_frac()>   st_rs_cursor_pair_advance()
+ *
+ * (Priming on the first frame only is the same as priming on every frame:
+ * it marks every lane's carried frame valid, and nothing in the loop
+ * un-marks one. The gate primes one walk every frame and this one once.)
  * Once:       st_rs_cursor_pair_finish()
  */
 typedef struct {

@@ -221,6 +221,10 @@ MUTATIONS = [
      "\t\tif (s == 2u) {\n\t\t\treturn false;\n\t\t}\n",
      "\t\tif (s == 2u) {\n\t\t\ts = 1u;\n\t\t}\n", [],
      "A reversed stem in a mashup is rendered from another lane's cursor."),
+    ("MA-56 a two-cursor run is never primed", None, "", "",
+     ["-DMG_PAIR_NEVER_PRIMES"],
+     "After a seek, a switch or a wrap the first frames of the run are blended "
+     "from a frame of somewhere else. (main.c primes once a run; pinned.)"),
     # ---- st84: a song runs out in a mashup --------------------------------
     ("MA-43 the clock's song ending ends playback (st83)", None, "", "",
      ["-DMG_CLOCK_END_IS_THE_END"],

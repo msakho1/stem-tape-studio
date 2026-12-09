@@ -3191,7 +3191,7 @@ jobs:
           done
           python3 .github/scripts/stemtape_player_mash_mutations.py \
             audit/mash-mutations.md | tee audit/mash-mut.txt
-          grep -q 'All 55 mutations compile and turn the gate red' audit/mash-mutations.md
+          grep -q 'All 56 mutations compile and turn the gate red' audit/mash-mutations.md
           {
             echo '### Stem Tape stem-based transitions (st83)'
             echo '```text'
@@ -4989,8 +4989,13 @@ jobs:
           # that linked the gesture but not the grid would move a number
           # nothing plays.
           check st_pitch_ratio_q16
-          check st_pitch_click
-          check st_pitch_tick
+          # st84: the firmware steps the pitch through the context-taking
+          # forms (st_pitch.h, "A SONG ALREADY OFF ITS OWN TEMPO"). The plain
+          # st_pitch_click()/st_pitch_tick() are those with no context; with
+          # no caller left in the image the linker discards them, and their
+          # absence says nothing. THESE are the gesture.
+          check st_pitch_click_x
+          check st_pitch_tick_x
           # FX+PLAY SLOW PLAYBACK. The glide is the only non-inline part of
           # the slow path (st_pitch_effective_q16 is a static inline and has
           # no symbol -- the rocker step above proves its use by source grep),
