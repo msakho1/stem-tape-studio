@@ -438,12 +438,26 @@ For each: ordinary playback; armed with nothing across; two-and-two; three-and-o
 
 | | |
 |---|---|
-| New host gate | `tests/test_mash_gate.c` — 18 cases, 604 checks. Every rendered sample names its song, stem and frame. |
-| Its mutation suite | `stemtape_player_mash_mutations.py` — 32 mutations of production source, all turn the gate red |
+| New host gate | `tests/test_mash_gate.c` — 18 cases, 606 checks. Every rendered sample names its song, stem and frame. |
+| Its mutation suite | `stemtape_player_mash_mutations.py` — 33 mutations of production source, all turn the gate red |
 | Song-navigation gate | 19 cases, 125 checks (tap / hold / arm / cancel added) |
 | Regression | every host command and mutation suite that existed at st82 |
 | Wiring check | a new item pins `main.c`'s transition hooks against the gate's audio block, call by call; six existing pins updated where st83 changed pinned text, each with its reason |
 | CI | @@CI@@ |
+| Compilers | Firmware: `arm-zephyr-eabi-gcc` 12.2.0 (Zephyr SDK 0.17.4), as st82. Host gates in CI: gcc 15.2.0 (the `ubuntu-26.04` runner); locally also gcc 13.3 |
+
+**A host-compiler note.** The first st83 CI runs failed one check of the new
+gate ("silent at its middle") on the runner only. The cause is gcc 15.2's
+optimiser, not the firmware source: the test loop that walks the envelope —
+forty lines of unsigned arithmetic — is compiled wrongly by gcc 15.2 at `-O2`
+(it reports an opening other than 0 and then prints 0), and the same loop with
+no project header goes wrong the same way, while gcc 13, clang 18, gcc 15.2 at
+`-O1`, and the address and undefined-behaviour sanitizers all agree on the
+right answer. The check now takes each point through a call the compiler
+cannot fold, and the gate, the 33 mutants and every other host command pass
+under gcc 15.2 as well as gcc 13.3. The firmware image is built by a different
+compiler (arm gcc 12.2, unchanged since st82), so this says nothing either way
+about the image.
 
 What the gate covers, by the request's own list: song identity and source
 frame for every rendered stem; forward and backward progression; sustained

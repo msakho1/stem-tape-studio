@@ -1388,6 +1388,28 @@ static void test_map(void)
 	      "and one after it to its end");
 }
 
+/*
+ * ONE POINT OF THE ENVELOPE, THROUGH A CALL THE COMPILER CANNOT SEE THROUGH.
+ *
+ * gcc 15.2 (the host compiler of the ubuntu-26.04 runner) compiles the loop
+ * below wrongly at -O2 when these three helpers are inlined into it: it
+ * reports "opening != 0" at phase 128 while the opening it then prints is 0.
+ * The same forty lines of unsigned arithmetic, with no project header, go
+ * wrong the same way; gcc 13, clang 18 and gcc 15 at -O1 or with
+ * -fno-tree-pre all compute them correctly, and so do the sanitizers. That
+ * is the host compiler, not st_mash.h -- and not the firmware, which
+ * arm-zephyr-eabi-gcc 12.2 builds. The helpers are the production ones
+ * either way; only where they are evaluated moves.
+ */
+static __attribute__((noinline, noclone)) void env_point(uint32_t pos, uint32_t lane, uint32_t *ph,
+							 uint32_t *op, int32_t *gain, bool *incoming)
+{
+	*ph = st_mash_phase(pos, lane);
+	*op = st_mash_phase_open(*ph);
+	*gain = st_mash_gain_q15(*op);
+	*incoming = st_mash_phase_incoming(*ph);
+}
+
 static void test_envelope(void)
 {
 	static const uint8_t order[4] = ST_MASH_ORDER_INIT;
@@ -1409,25 +1431,27 @@ static void test_envelope(void)
 		uint32_t moving = 0u;
 
 		for (k = 0; k < 4u; k++) {
-			const uint32_t ph = st_mash_phase(p, k);
-			const uint32_t op = st_mash_phase_open(ph);
+			uint32_t ph, op;
+			int32_t gain;
+			bool incoming;
 
+			env_point(p, k, &ph, &op, &gain, &incoming);
 			if (ph != 0u && ph != ST_MASH_POS_ONE) {
 				moving++;
 			}
 			if ((ph == 0u || ph == ST_MASH_POS_ONE) && op != ST_MASH_OPEN_FULL) {
 				bad_end++;
 			}
-			if (ph == ST_MASH_POS_ONE / 2u && (op != 0u || st_mash_gain_q15(op) != 0)) {
+			if (ph == ST_MASH_POS_ONE / 2u && (op != 0u || gain != 0)) {
 				if (bad_mid == 0u) {
 					first_p = p;
 					first_k = k;
 					first_op = op;
-					first_gain = st_mash_gain_q15(op);
+					first_gain = gain;
 				}
 				bad_mid++;
 			}
-			if (st_mash_phase_incoming(ph) != (ph >= ST_MASH_POS_ONE / 2u)) {
+			if (incoming != (ph >= ST_MASH_POS_ONE / 2u)) {
 				bad_side++;
 			}
 		}
