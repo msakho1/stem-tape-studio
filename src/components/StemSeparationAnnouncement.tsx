@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 const STEMS = ["VOCALS", "DRUMS", "BASS", "INSTRUMENTS"] as const;
 const DESCRIPTION = "Separate any song into vocals, drums, bass and instruments directly in your browser. Preview and download individual stems or seamlessly prepare them for your SP-1.";
@@ -18,24 +18,18 @@ function waveform(x0: number, x1: number, y: number, phase: number, kind: number
 }
 
 function SeparationVisualization() {
-  const [playing, setPlaying] = useState(false);
   const paths = useRef<(SVGPathElement | null)[]>([]);
   const phase = useRef(0);
 
   useEffect(() => {
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => setPlaying(!preference.matches);
-    sync();
-    preference.addEventListener("change", sync);
-    return () => preference.removeEventListener("change", sync);
-  }, []);
-
-  useEffect(() => {
-    if (!playing) return;
+    let speed = preference.matches ? 0.5 : 1;
+    const onMotionChange = () => { speed = preference.matches ? 0.5 : 1; };
+    preference.addEventListener("change", onMotionChange);
     let frameId = 0;
     let previous: number | undefined;
     const frame = (now: number) => {
-      if (previous !== undefined) phase.current += Math.min(now - previous, 80) / 1000;
+      if (previous !== undefined) phase.current += (Math.min(now - previous, 80) / 1000) * speed;
       previous = now;
       paths.current.forEach((path, i) => {
         path?.setAttribute("d", i === 0
@@ -45,11 +39,14 @@ function SeparationVisualization() {
       frameId = requestAnimationFrame(frame);
     };
     frameId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(frameId);
-  }, [playing]);
+    return () => {
+      cancelAnimationFrame(frameId);
+      preference.removeEventListener("change", onMotionChange);
+    };
+  }, []);
 
   return (
-    <div className="mt-6 bg-[var(--bench)] px-3 pb-3 pt-4 md:px-5">
+    <div className="mt-6 bg-[var(--bench)] px-3 py-4 md:px-5">
       <svg viewBox="0 0 640 260" className="block w-full text-[var(--ink)]" role="img" aria-label="One recording separates into four independent waveforms: vocals, drums, bass and instruments." data-testid="separation-announcement-waveform">
         <g fill="currentColor" fontFamily="ui-monospace, Menlo, monospace" fontSize="14" letterSpacing="1.5">
           <text x="12" y="77">ONE RECORDING</text>
@@ -63,11 +60,6 @@ function SeparationVisualization() {
           </g>
         ))}
       </svg>
-      <div className="flex justify-end">
-        <button type="button" className="st-btn st-btn--quiet" onClick={() => setPlaying((value) => !value)}>
-          {playing ? "Pause animation" : "Play animation"}
-        </button>
-      </div>
     </div>
   );
 }
