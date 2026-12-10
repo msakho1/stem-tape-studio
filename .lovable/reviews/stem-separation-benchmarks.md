@@ -10,7 +10,7 @@ Nothing is published. MacBook speed and listening-quality validation, followed b
 
 Four MIT Open-Unmix HQ float32 graphs, 35,626,000 bytes each (142,504,000 total), from the package's export script. Prior export checks against Open-Unmix 1.3.0 originals passed all 16 dynamic-frame tests (maximum relative error 2.94e-6; tolerance 1e-4). Each graph is hash-verified before initialization. Export fidelity and finite outputs do not prove subjective separation quality.
 
-## Final running-app check
+## Earlier public-file running-app check (before externalization)
 
 The actual uploader interface processed the owner's DRIFT.wav: stereo, 44,100 Hz, 6,334,400 frames, 143.637188 seconds. Headless Chromium 158 on the shared Linux sandbox, eight reported logical CPUs; no hardware WebGPU available. This is a cached-model run, not a first-download or MacBook benchmark.
 
@@ -29,7 +29,7 @@ Tests: 11 files passed, 72 tests passed
 Preview build: build OK
 ```
 
-Raw timing and workflow evidence is in `open-unmix-preview-validation.json` beside this report. Earlier direct-worker baseline completed in 33.016 seconds including decode and model loading, but bypassed the interface and provider calibration; it is not interchangeable with the final uploader measurement. An intermediate uploader run took 55.089 seconds with blocked threaded-runtime requests; that startup failure was fixed, not hidden by changing ETA.
+The latest externalized-runtime timing and workflow evidence is in `open-unmix-preview-validation.json` beside this report; it reflects the final run below, not the earlier public-file run. Earlier direct-worker baseline completed in 33.016 seconds including decode and model loading, but bypassed the interface and provider calibration; it is not interchangeable with the final uploader measurement. An intermediate uploader run took 55.089 seconds with blocked threaded-runtime requests; that startup failure was fixed, not hidden by changing ETA.
 
 ## Workflow checks passed
 
@@ -60,3 +60,9 @@ Public-URL end-to-end recheck passed: DRIFT.wav decode 4.984 s; separation inclu
 The intact runtime is 14.85 MB, above the repository's 10 MB per-file limit. The binary was therefore externalized using Lovable Assets rather than split or re-encoded. Its versioned pointer is `public/wasm/ort-runtime-1.31.1.asset.json`; `threadedRuntime.ts` uses the same-origin asset URL recorded in this pointer, without importing a binary or public JSON module; a regression test checks the URL against the pointer. The served CDN binary is byte-identical to the installed runtime (the SHA-256 above), with HTTP 200 and `application/wasm`. The raw public binary is no longer in the repository. This supersedes the direct-static-file delivery described above.
 
 The first externalized-runtime workflow recheck failed because OJ serves public JSON as JSON, not as an importable JavaScript module. The worker now uses the verified URL directly; the manifest test prevents URL drift. The failed run is not counted as a successful validation.
+
+## Final externalized-runtime workflow validation
+
+The corrected implementation completed the real uploader workflow using the immutable asset URL, with no binary or public-JSON module import. DRIFT.wav decode: 5.006 seconds; separation including provider calibration: 46.134 seconds; combined: 51.139 seconds. On this shared-sandbox run the measured three-second warm trial was 589.080 ms for one WASM thread and 1059.220 ms for four; the runner correctly selected one thread rather than assuming more threads were faster. Four-thread calibration also completed successfully, proving it is available. The selected full pipeline took 32.400 seconds over six segments; initialization was 1273.985 ms. Shared-machine timing varies; this is not a MacBook guarantee.
+
+All four waveform/playback previews, cancellation then retry, four individual 24-bit stereo WAVs, byte-identical four-entry ZIP, automatic SP-1 preparation without hardware, and firmware/uploader/support isolation boundaries passed again. Audio uploads, failed requests and page errors were zero. Final tests: 11 files, 72 passed; preview build OK. No source WASM imports remain and nothing was published. Owner MacBook speed/listening and publishing approval remain pending.

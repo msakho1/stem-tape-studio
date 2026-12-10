@@ -29,5 +29,6 @@ describe("isolated WASM pthread runtime", () => {
     expect(runtimeAsset.content_type).toBe("application/wasm");
     expect(runtimeAsset.url).toMatch(/^\/__l5e\/assets-v1\/.+\/ort-wasm-simd-threaded-1\.31\.1\.wasm$/);
     expect(readFileSync("src/separation/threadedRuntime.ts", "utf8")).not.toMatch(/import\s+.*["'][^"']*\.wasm/);
+    expect(readFileSync("src/separation/threadedRuntime.ts", "utf8")).not.toMatch(/^\s*import.*public\/wasm/m);
   });
 });

@@ -1,6 +1,6 @@
 {
-  "decodeSeconds": 4.984199943999556,
-  "separationSecondsIncludingCalibration": 21.96932834600011,
+  "decodeSeconds": 5.005823684999996,
+  "separationSecondsIncludingCalibration": 46.133557137000025,
   "waveforms": [
     {
       "width": 352,
@@ -68,15 +68,15 @@
         "backend": "wasm",
         "threads": 1,
         "sampleSeconds": 3,
-        "warmMs": 607.5800000000745,
-        "coldMs": 645.355000000447
+        "warmMs": 589.0800000000745,
+        "coldMs": 1103.570000000298
       },
       {
         "backend": "wasm",
         "threads": 4,
         "sampleSeconds": 3,
-        "warmMs": 393.24500000011176,
-        "coldMs": 418.9449999993667
+        "warmMs": 1059.2199999997392,
+        "coldMs": 1075.1299999998882
       }
     ],
     "report": {
@@ -94,72 +94,72 @@
         "crossOriginIsolated": true
       },
       "adapter": null,
-      "downloadMs": 196.47000000067055,
-      "integrityMs": 163.4300000006333,
+      "downloadMs": 3116.170000000857,
+      "integrityMs": 1042.5849999999627,
       "decodeMs": null,
       "inputCopyMs": null,
       "outputCopyMs": null,
-      "workerElapsedMs": 16650.020000000484,
+      "workerElapsedMs": 32400.054999999702,
       "attempts": [
         {
           "backend": "wasm",
           "sessionBackend": "wasm",
-          "initializationMs": 385.9699999988079,
-          "pipelineMs": 16649.695000000298,
+          "initializationMs": 1273.9850000003353,
+          "pipelineMs": 32399.735000000335,
           "beforeFirstSegmentMs": null,
           "totalSegments": 6,
           "segments": [
             {
               "index": 1,
-              "preprocessingMs": 173.32500000018626,
-              "inferenceMs": 1031.7500000018626,
-              "reconstructionMs": 2349.3449999997392,
-              "totalMs": 3554.6650000000373,
+              "preprocessingMs": 1175.0999999996275,
+              "inferenceMs": 3107.410000000149,
+              "reconstructionMs": 2867.5449999999255,
+              "totalMs": 7150.299999999814,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 2,
-              "preprocessingMs": 167.12999999988824,
-              "inferenceMs": 1027.6450000004843,
-              "reconstructionMs": 1797.7949999999255,
-              "totalMs": 2992.6749999998137,
+              "preprocessingMs": 165.67499999981374,
+              "inferenceMs": 3070.045000001788,
+              "reconstructionMs": 3613.109999999404,
+              "totalMs": 6848.9199999999255,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 3,
-              "preprocessingMs": 179.37000000011176,
-              "inferenceMs": 1078.9449999993667,
-              "reconstructionMs": 1750.6000000005588,
-              "totalMs": 3009.070000000298,
+              "preprocessingMs": 877.5650000004098,
+              "inferenceMs": 3113.355000000447,
+              "reconstructionMs": 1792.8300000000745,
+              "totalMs": 5783.910000000149,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 4,
-              "preprocessingMs": 163.18999999947846,
-              "inferenceMs": 1067.7750000013039,
-              "reconstructionMs": 1768.949999999255,
-              "totalMs": 2999.984999999404,
+              "preprocessingMs": 381.83499999996275,
+              "inferenceMs": 3723.4249999998137,
+              "reconstructionMs": 1841.8300000000745,
+              "totalMs": 5947.1850000005215,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 5,
-              "preprocessingMs": 164.61000000033528,
-              "inferenceMs": 1050.059999998659,
-              "reconstructionMs": 1729.0049999998882,
-              "totalMs": 2943.7900000000373,
+              "preprocessingMs": 180.15499999932945,
+              "inferenceMs": 3000.5849999990314,
+              "reconstructionMs": 1746.7750000003725,
+              "totalMs": 4927.589999999851,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 6,
-              "preprocessingMs": 22.595000000670552,
-              "inferenceMs": 150.6800000006333,
-              "reconstructionMs": 975.8499999996275,
-              "totalMs": 1149.1650000000373,
+              "preprocessingMs": 21.419999999925494,
+              "inferenceMs": 367.00500000081956,
+              "reconstructionMs": 1352.3499999996275,
+              "totalMs": 1740.8549999995157,
               "inputBytes": 10294176,
               "outputBytes": 10294176
             }
@@ -190,6 +190,7 @@
         "Open-Unmix HQ uses four float32 graphs. Pipeline timings include multichannel Wiener reconstruction, not only neural inference.",
         "Remaining-time projection uses completed segment boundaries only and excludes initialization and provider calibration."
       ]
-    }
+    },
+    "errors": []
   }
 }
