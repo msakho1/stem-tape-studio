@@ -21,7 +21,7 @@ const body = "mt-1.5 font-mono text-[12px] leading-[1.75] text-[var(--ink-dim)]"
 export function HowToGetStemsContent() {
   return (
     <div className="space-y-5">
-      <p className={body}>Preparing music for STEM TAPE is simple and can be done directly from your phone.</p>
+      <p className={body}>Preparing music for STEM TAPE is simple and can be done directly on the website.</p>
       <div>
         <p className={step}>01 — Get your audio</p>
         <p className={body}>Find the song on YouTube and screen record it. Alternatively, use an existing audio file.</p>
@@ -38,24 +38,28 @@ export function HowToGetStemsContent() {
       </div>
       <div>
         <p className={step}>03 — Separate your stems</p>
-        <p className={body}>Use either of the following apps:</p>
+        <p className={body}>Open the STEM TAPE uploader and select SEPARATE STEMS.</p>
         <ul className={`${body} list-disc pl-5`}>
-          <li><App href={APPS.bandlab}>BandLab</App> — use the Splitter tool.</li>
-          <li><App href={APPS.musiclab}>MusicLab</App> — use the stem separation tool.</li>
+          <li><App href={APPS.bandlab}>Import your audio file.</App></li>
+          <li>{"\n"}</li>
         </ul>
-        <p className={body}>Import your WAV file and separate the song into four stems:</p>
+        <p className={body}>{"\n"}</p>
         <ul className={`${body} list-disc pl-5`}>
-          <li>Vocals</li>
-          <li>Drums</li>
-          <li>Bass</li>
-          <li>Instruments</li>
+          <li></li>
+          <li></li>
+          <li></li>
+          <li></li>
         </ul>
-        <p className={body}>Export and save all four stems in WAV format.</p>
+        <p className={body}>{"\n"}</p>
       </div>
       <div>
-        <p className={step}>04 — Upload to STEM TAPE</p>
+        <p className={step}>04 — TRANSFER TO YOUR SP-1</p>
         <p className={body}>
-          Open the STEM TAPE uploader, import each stem into its corresponding track and transfer the song to your SP-1.
+          Prepare your separated stems directly within the STEM TAPE uploader.
+          <br /><br />
+          Connect your SP-1 via USB and transfer the prepared song to your device.
+          <br /><br />
+          If you already have separated stems, you can import them directly into their corresponding tracks.
         </p>
       </div>
       <p className={step}>You’re ready to play.</p>
