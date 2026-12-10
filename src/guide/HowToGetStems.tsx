@@ -80,3 +80,40 @@ export function HowToGetStemsLink() {
     </Dialog>
   );
 }
+
+/** WAV conversion lightbox for the stem separation drawer header. */
+export function HowToGetWavLink() {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          data-testid="separation-wav-help"
+          className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--ink-dim)] underline underline-offset-2 hover:text-[var(--ink)] text-left"
+        >
+          DON'T KNOW HOW TO GET A WAV.FILE?
+        </button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg overflow-y-auto rounded-none border-[var(--ink)] bg-[var(--bench,white)]">
+        <DialogTitle className="font-mono text-[16px] tracking-tight text-[var(--ink)]">HOW TO GET A WAV FILE</DialogTitle>
+        <DialogDescription className="sr-only">Steps for getting and converting audio to a WAV file.</DialogDescription>
+        <div className="space-y-5">
+          <div>
+            <p className={step}>01 — Get your audio</p>
+            <p className={body}>Find the song on YouTube and screen record it. Alternatively, use an existing audio file.</p>
+          </div>
+          <div>
+            <p className={step}>02 — Convert to WAV</p>
+            <p className={body}>Download <App href={APPS.mp3Converter}>MP3 Converter</App>.</p>
+            <ul className={`${body} list-disc pl-5`}>
+              <li>Import the screen recording from your photo album.</li>
+              <li>Select the imported recording.</li>
+              <li>Choose WAV as the output format.</li>
+              <li>Convert and save the audio file.</li>
+            </ul>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

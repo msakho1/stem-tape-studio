@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, Pause, Play, X } from "lucide-react";
 import { zipSync } from "fflate";
+import { HowToGetWavLink } from "@/guide/HowToGetStems";
 import { MODEL_STEMS, SEPARATION_MODEL, STEM_DISPLAY, STEM_TO_SLOT, type ModelStem } from "./models";
 import { estimateSeconds, fmtMinutes, fmtRange, safeguard, type DeviceInfo } from "./estimate";
 import { clearModels, decodeSong, detectDevice, explain, isModelCached, runSeparation, type Job, type Progress, type StemBuffers } from "./client";
@@ -236,21 +237,32 @@ export function SeparationDrawer({ onPrepare, disabled, openRequest = 0 }: { onP
 
   return (
     <section id="stem-separation" className="up-card scroll-mt-6" data-testid="separation">
-      <button
-        type="button"
-        className="up-card__head w-full text-left"
-        aria-expanded={open}
-        aria-controls="separation-body"
-        data-testid="separation-toggle"
-        onClick={() => setOpen((o) => !o)}
-      >
-        <span className="up-card__num">◐</span>
-        <span className="up-card__title">stem separation</span>
-        <span className="ml-auto flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
-          DON'T KNOW HOW TO GET A WAV.FILE?
-          <ChevronDown size={14} strokeWidth={1.5} className={open ? "rotate-180 transition-transform" : "transition-transform"} />
-        </span>
-      </button>
+      <div className="up-card__head flex-wrap sm:flex-nowrap">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-[14px] text-left"
+          aria-expanded={open}
+          aria-controls="separation-body"
+          data-testid="separation-toggle"
+          onClick={() => setOpen((o) => !o)}
+        >
+          <span className="up-card__num">◐</span>
+          <span className="up-card__title">stem separation</span>
+        </button>
+        <div className="ml-auto flex items-center gap-2">
+          <HowToGetWavLink />
+          <button
+            type="button"
+            className="text-[var(--ink-faint)] hover:text-[var(--ink)]"
+            aria-expanded={open}
+            aria-controls="separation-body"
+            aria-label={open ? "Collapse stem separation" : "Expand stem separation"}
+            onClick={() => setOpen((o) => !o)}
+          >
+            <ChevronDown size={14} strokeWidth={1.5} className={open ? "rotate-180 transition-transform" : "transition-transform"} />
+          </button>
+        </div>
+      </div>
 
       {open && (
         <div id="separation-body" className="mt-2 grid gap-4">
