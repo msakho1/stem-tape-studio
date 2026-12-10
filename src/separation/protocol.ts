@@ -1,5 +1,6 @@
 import type { ModelStem } from "./models";
 import type { Backend } from "./estimate";
+import type { SeparationDiagnostics } from "./diagnostics";
 
 export type ToWorker = {
   type: "run";
@@ -10,9 +11,11 @@ export type ToWorker = {
   backend: Backend;
   sampleRate: number;
   channels: Float32Array[];
+  profiling: boolean;
 };
 
 export type FromWorker =
+  | { type: "diagnostics"; report: SeparationDiagnostics }
   | { type: "download"; loaded: number; total: number }
   | { type: "loading"; backend: Backend }
   | { type: "fallback"; from: Backend; to: Backend; reason: string }

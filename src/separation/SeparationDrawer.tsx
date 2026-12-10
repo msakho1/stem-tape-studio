@@ -10,6 +10,7 @@ import { DEFAULT_MODE, MODEL_STEMS, SEPARATION_MODELS, STEM_DISPLAY, STEM_TO_SLO
 import { estimateSeconds, fmtMinutes, fmtRange, remainingSeconds, safeguard, type DeviceInfo } from "./estimate";
 import { clearModels, decodeSong, detectDevice, explain, isModelCached, runSeparation, type Job, type Progress, type StemBuffers } from "./client";
 import { encodeWav24, peaks } from "./wav";
+import { timingSummary, type SeparationDiagnostics } from "./diagnostics";
 import scnetLicense from "./licenses/SCNet-LICENSE.txt?raw";
 import neuralNotice from "./licenses/neural-separate-NOTICE.txt?raw";
 import ortLicense from "./licenses/onnxruntime-LICENSE.txt?raw";
@@ -74,6 +75,9 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const [stems, setStems] = useState<StemBuffers | null>(null);
   const [playing, setPlaying] = useState<ModelStem | null>(null);
   const [sent, setSent] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<SeparationDiagnostics | null>(null);
+  const [profiling, setProfiling] = useState(false);
+  const decodeMs = useRef<number | null>(null);
   const [showLicences, setShowLicences] = useState(false);
   const jobRef = useRef<Job | null>(null);
   const acRef = useRef<AudioContext | null>(null);
@@ -107,11 +111,13 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
     if (!f) return;
     jobRef.current?.cancel();
     stopPlayback();
-    setStems(null); setSong(null); setSent(false);
+    setStems(null); setSong(null); setSent(false); setDiagnostic(null); decodeMs.current = null;
     setFile(f);
     setPhase({ k: "decoding" });
     try {
+      const decodeStart = performance.now();
       const b = await decodeSong(f);
+      decodeMs.current = performance.now() - decodeStart;
       setSong(b);
       setPhase({ k: "ready" });
     } catch {
@@ -128,10 +134,10 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const start = useCallback(() => {
     if (!song || !device) return;
     stopPlayback();
-    setStems(null); setSent(false);
+    setStems(null); setSent(false); setDiagnostic(null);
     setPhase({ k: "running", p: null });
     if (typeof navigator !== "undefined" && navigator.storage?.persist) void navigator.storage.persist().catch(() => {});
-    const job = runSeparation(song, model, device.webgpu ? "webgpu" : "wasm", (p) => setPhase({ k: "running", p }));
+    const job = runSeparation(song, model, device.webgpu ? "webgpu" : "wasm", (p) => setPhase({ k: "running", p }), { profiling, decodeMs: decodeMs.current, onReport: setDiagnostic });
     jobRef.current = job;
     job.promise.then(
       (r) => {
@@ -148,12 +154,13 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
         void refreshCache();
       },
     );
-  }, [song, device, model, stopPlayback, refreshCache]);
+  }, [song, device, model, stopPlayback, refreshCache, profiling]);
 
   const cancel = useCallback(() => {
     const j = jobRef.current;
     jobRef.current = null;
     j?.cancel();
+    setDiagnostic(d => d ? { ...d, status: "cancelled" } : null);
     setPhase(song ? { k: "ready" } : { k: "empty" });
   }, [song]);
 
@@ -337,6 +344,22 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
               </button>
             )}
           </div>
+
+          <label className="flex items-center gap-2 font-mono text-[11px] text-[var(--ink-dim)]">
+            <input type="checkbox" data-testid="separation-profile" checked={profiling} disabled={running} onChange={e => setProfiling(e.target.checked)} />
+            Detailed GPU profiling (next run; adds measurement overhead)
+          </label>
+          {diagnostic && (
+            <details className="font-mono text-[11px] text-[var(--ink-dim)]" data-testid="separation-diagnostics">
+              <summary>Performance diagnostics · {diagnostic.attempts.at(-1)?.sessionBackend ?? "initializing"}</summary>
+              {diagnostic.attempts.some(a => a.error) && <p className="mt-2 text-[var(--signal)]">GPU attempt failed; see attempt errors and the active provider below.</p>}
+              <p className="my-2">Local report only. No audio or file names. Unknown timings are null, not zero.</p>
+              <button type="button" className="st-btn" data-testid="separation-diagnostic-download" onClick={() => saveBlob(new TextEncoder().encode(JSON.stringify({ ...diagnostic, summary: timingSummary(diagnostic) }, null, 2)), "stem-tape-separation-diagnostics.json", "application/json")}>
+                Download diagnostic report
+              </button>
+              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all" data-testid="separation-diagnostic-json">{JSON.stringify({ ...diagnostic, summary: timingSummary(diagnostic) }, null, 2)}</pre>
+            </details>
+          )}
 
           {running && (
             <div className="grid gap-2" data-testid="separation-progress" aria-live="polite">

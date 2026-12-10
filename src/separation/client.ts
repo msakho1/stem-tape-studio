@@ -6,6 +6,7 @@
 import { MODEL_CACHE, MODEL_STEMS, type ModelStem, type SeparationModel } from "./models";
 import type { Backend, DeviceInfo } from "./estimate";
 import type { FromWorker, SeparationErrorCode } from "./protocol";
+import type { SeparationDiagnostics } from "./diagnostics";
 
 export async function detectDevice(): Promise<DeviceInfo> {
   const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> }; deviceMemory?: number };
@@ -61,21 +62,29 @@ export function runSeparation(
   model: SeparationModel,
   backend: Backend,
   onProgress: (p: Progress) => void,
+  diagnostics?: { profiling: boolean; decodeMs: number | null; onReport: (report: SeparationDiagnostics) => void },
 ): Job {
   const worker = new Worker(new URL("./separation.worker.ts", import.meta.url), { type: "module" });
   let settle: ((e: SeparationError) => void) | null = null;
   const promise = new Promise<{ stems: StemBuffers; backend: Backend; fellBack: boolean }>((resolve, reject) => {
     settle = reject;
     // one copy of the input into transferable arrays; mono is duplicated
+    const copyStart = performance.now();
     const l = song.getChannelData(0);
     const r = song.numberOfChannels > 1 ? song.getChannelData(1) : l;
     const channels = [l.slice(), r.slice()];
+    const inputCopyMs = performance.now() - copyStart;
+    let lastReport: SeparationDiagnostics | null = null;
     let started = 0;
     let current: Backend = backend;
     let fellBack = false;
     worker.onmessage = (ev: MessageEvent<FromWorker>) => {
       const m = ev.data;
-      if (m.type === "download") onProgress({ phase: "download", loaded: m.loaded, total: m.total });
+      if (m.type === "diagnostics") {
+        lastReport = { ...m.report, decodeMs: diagnostics?.decodeMs ?? null, inputCopyMs };
+        diagnostics?.onReport(lastReport);
+      }
+      else if (m.type === "download") onProgress({ phase: "download", loaded: m.loaded, total: m.total });
       else if (m.type === "loading") { current = m.backend; started = performance.now(); onProgress({ phase: "loading", backend: m.backend }); }
       else if (m.type === "fallback") fellBack = true;
       else if (m.type === "segment") onProgress({ phase: "separating", done: m.done, total: m.total, elapsedS: (performance.now() - started) / 1000, backend: current });
@@ -83,6 +92,7 @@ export function runSeparation(
       else if (m.type === "result") {
         worker.terminate();
         // the worker's arrays become AudioBuffers once; the arrays are then dropped
+        const outputStart = performance.now();
         const stems = {} as StemBuffers;
         for (const k of MODEL_STEMS) {
           const chs = m.stems[k];
@@ -91,6 +101,7 @@ export function runSeparation(
           chs.forEach((c, i) => buf.copyToChannel(c as Float32Array<ArrayBuffer>, i));
           stems[k] = buf;
         }
+        if (lastReport) diagnostics?.onReport({ ...lastReport, outputCopyMs: performance.now() - outputStart });
         resolve({ stems, backend: m.backend, fellBack });
       }
     };
@@ -99,7 +110,7 @@ export function runSeparation(
       reject(new SeparationError("crash", e.message || "The separation process stopped unexpectedly."));
     };
     worker.postMessage(
-      { type: "run", url: model.url, sha256: model.sha256, sizeBytes: model.sizeBytes, preset: model.preset, backend, sampleRate: song.sampleRate, channels },
+      { type: "run", url: model.url, sha256: model.sha256, sizeBytes: model.sizeBytes, preset: model.preset, backend, profiling: diagnostics?.profiling ?? false, sampleRate: song.sampleRate, channels },
       channels.map((c) => c.buffer),
     );
   });
