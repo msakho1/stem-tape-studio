@@ -31,3 +31,6 @@
 - Sitemap is router-derived (src/lib/sitemap.ts + src/routes/sitemap[.]xml.ts, BASE_URL https://stemtape.com); every route declares staticData.sitemap. Why: new public pages join the sitemap by decision, private/checkout/order pages stay out.
 - Permanent product features live in src/firmware/features.ts (rendered by src/guide/FirmwareFeatures.tsx below the download); release notes stay per-release in release.ts. Why: future releases must not rewrite the features list.
 - Stem separation lives in src/separation/ (Open-Unmix HQ only via @audio/neural-separate in a Web Worker); models only from separation/models.ts, and results reach the SP-1 uploader only through adoptSeparated in device.tsx. Why: on-device only, one handoff seam.
+
+- Separation workers start through workerFactory.ts with a local module-Blob bootstrap and release its URL on termination. Why: inherit uploader COEP without requiring isolation headers on unrelated static assets or Stripe pages.
+- Multithreaded WASM uses threadedRuntime.ts to preserve the installed Emscripten glue in one Blob with its matching WASM URL. Why: pthreads need the unbundled factory and inherited COEP; each provider still competes on measured throughput.

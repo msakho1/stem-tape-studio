@@ -8,6 +8,7 @@ import type { Backend, DeviceInfo } from "./estimate";
 import type { FromWorker, SeparationErrorCode } from "./protocol";
 import { fastestProvider, hardwareAdapter, wasmThreads, type ProviderMeasurement } from "./provider";
 import { timingSummary, type SeparationDiagnostics } from "./diagnostics";
+import { createSeparationWorker } from "./workerFactory";
 
 export async function detectDevice(): Promise<DeviceInfo> {
   const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ info?: { isFallbackAdapter?: boolean; architecture?: string } } | null> }; deviceMemory?: number };
@@ -80,7 +81,7 @@ export function runSeparation(
   const invoke = (provider: Backend, type: "run" | "probe", channels: Float32Array[], threads: number, deadline?: number): Promise<FromWorker> => new Promise((resolve, reject) => {
     if (cancelled) { reject(new SeparationError("cancelled", "Separation cancelled.")); return; }
     const key = `${provider}/${threads}`;
-    const worker = workers.get(key) ?? new Worker(new URL("./separation.worker.ts", import.meta.url), { type: "module" });
+    const worker = workers.get(key) ?? createSeparationWorker();
     workers.set(key, worker);
     pending.add(reject);
     let timer: ReturnType<typeof setTimeout> | undefined;

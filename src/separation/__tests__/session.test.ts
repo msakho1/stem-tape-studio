@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSession } from "../session";
+vi.mock("../threadedRuntime", () => ({ threadedRuntimePaths: () => ({ mjs: "blob:runtime", wasm: "https://stemtape.com/runtime.wasm" }) }));
 
-const state = vi.hoisted(() => ({ disposed: 0, releases: 0, input: null as unknown, fail: false, options: null as unknown, env: { wasm: { numThreads: 0 } } }));
+const state = vi.hoisted(() => ({ disposed: 0, releases: 0, input: null as unknown, fail: false, options: null as unknown, env: { wasm: { numThreads: 0, wasmPaths: null as unknown } } }));
 vi.mock("onnxruntime-web/wasm", () => {
   class Tensor {
     constructor(public type: string, public data: Float32Array, public dims: number[]) {}
@@ -47,6 +48,7 @@ describe("inference tensor ownership", () => {
     await expect(session.run({ input: { type: "float32", data: new Float32Array([1]), dims: [1] } })).rejects.toThrow("failed run");
     expect(state.disposed).toBe(1);
     expect(state.env.wasm.numThreads).toBe(4);
+    expect(state.env.wasm.wasmPaths).toEqual({ mjs: "blob:runtime", wasm: "https://stemtape.com/runtime.wasm" });
     session.free();
   });
 });

@@ -76,6 +76,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const decodeMs = useRef<number | null>(null);
   const [showLicences, setShowLicences] = useState(false);
   const jobRef = useRef<Job | null>(null);
+  const decodeGeneration = useRef(0);
   const acRef = useRef<AudioContext | null>(null);
   const srcRef = useRef<AudioBufferSourceNode | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -98,6 +99,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
 
   // release everything on unmount
   useEffect(() => () => {
+    decodeGeneration.current++;
     jobRef.current?.cancel();
     try { srcRef.current?.stop(); } catch { /* noop */ }
     void acRef.current?.close();
@@ -105,7 +107,10 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
 
   const accept = useCallback(async (f: File | undefined) => {
     if (!f) return;
-    jobRef.current?.cancel();
+    const generation = ++decodeGeneration.current;
+    const previous = jobRef.current;
+    jobRef.current = null;
+    previous?.cancel();
     stopPlayback();
     setStems(null); setSong(null); setSent(false); decodeMs.current = null;
     setFile(f);
@@ -113,10 +118,12 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
     try {
       const decodeStart = performance.now();
       const b = await decodeSong(f);
+      if (generation !== decodeGeneration.current) return;
       decodeMs.current = performance.now() - decodeStart;
       setSong(b);
       setPhase({ k: "ready" });
     } catch {
+      if (generation !== decodeGeneration.current) return;
       setFile(null);
       setPhase({ k: "error", msg: `This file could not be read as audio. Try WAV, MP3, FLAC or AIFF.` });
     }

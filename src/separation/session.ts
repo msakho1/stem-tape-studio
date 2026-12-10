@@ -2,10 +2,12 @@
 import type { Session, Tensor } from "@audio/neural-runtime";
 import type { Backend } from "./estimate";
 import { wasmThreads } from "./provider";
+import { threadedRuntimePaths } from "./threadedRuntime";
 
 export async function loadSession(bytes: Uint8Array, backend: Backend, threads?: number): Promise<Session> {
   const ort = backend === "webgpu" ? await import("onnxruntime-web/webgpu") : await import("onnxruntime-web/wasm");
   ort.env.wasm.numThreads = Math.min(threads ?? 4, wasmThreads(self.crossOriginIsolated, navigator.hardwareConcurrency));
+  if (backend === "wasm" && ort.env.wasm.numThreads > 1) ort.env.wasm.wasmPaths = threadedRuntimePaths();
   ort.env.wasm.initTimeout = 15000;
   const raw = await ort.InferenceSession.create(bytes, {
     executionProviders: [backend], graphOptimizationLevel: "all",

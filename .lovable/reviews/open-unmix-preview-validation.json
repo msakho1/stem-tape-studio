@@ -1,0 +1,195 @@
+{
+  "decodeSeconds": 4.988379647999864,
+  "separationSecondsIncludingCalibration": 23.979797427999983,
+  "waveforms": [
+    {
+      "width": 352,
+      "height": 36,
+      "drawn": true
+    },
+    {
+      "width": 352,
+      "height": 36,
+      "drawn": true
+    },
+    {
+      "width": 352,
+      "height": 36,
+      "drawn": true
+    },
+    {
+      "width": 352,
+      "height": 36,
+      "drawn": true
+    }
+  ],
+  "wavs": {
+    "Vocals": {
+      "filename": "DRIFT \u2014 vocals.wav",
+      "size": 38006444,
+      "frames": 6334400,
+      "sampleRate": 44100,
+      "channels": 2,
+      "bits": 24
+    },
+    "Drums": {
+      "filename": "DRIFT \u2014 drums.wav",
+      "size": 38006444,
+      "frames": 6334400,
+      "sampleRate": 44100,
+      "channels": 2,
+      "bits": 24
+    },
+    "Bass": {
+      "filename": "DRIFT \u2014 bass.wav",
+      "size": 38006444,
+      "frames": 6334400,
+      "sampleRate": 44100,
+      "channels": 2,
+      "bits": 24
+    },
+    "Instruments": {
+      "filename": "DRIFT \u2014 instruments.wav",
+      "size": 38006444,
+      "frames": 6334400,
+      "sampleRate": 44100,
+      "channels": 2,
+      "bits": 24
+    }
+  },
+  "zipBytes": 152026266,
+  "preparation": "Audio processed",
+  "audioRequests": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "providerEvidence": {
+    "trials": [
+      {
+        "backend": "wasm",
+        "threads": 1,
+        "sampleSeconds": 3,
+        "warmMs": 596.9350000005215,
+        "coldMs": 628.6399999996647
+      },
+      {
+        "backend": "wasm",
+        "threads": 4,
+        "sampleSeconds": 3,
+        "warmMs": 406.4199999999255,
+        "coldMs": 467.3849999997765
+      }
+    ],
+    "report": {
+      "schema": 1,
+      "status": "completed",
+      "model": "umxhq",
+      "modelSha256": "bf4aae473c455b6dfe6d07480886401c3c68c206d1d463ab6fe99a815730d438:45c39d031fb86e8aaa15eadf5b14da40cea0bcf46c56dd8da310b0d4f9a2048a:9065b08398898010b01a4882b55fad4223d29558f7711790257aaf774ef169e1:b1287759a26fca078df7e363228968dfcf71271054e8898a94060ed7adb35c3a",
+      "sampleRate": 44100,
+      "durationS": 143.63718820861678,
+      "requestedBackend": "wasm",
+      "profiling": false,
+      "environment": {
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+        "hardwareConcurrency": 8,
+        "crossOriginIsolated": true
+      },
+      "adapter": null,
+      "downloadMs": 146.94999999925494,
+      "integrityMs": 161.09999999962747,
+      "decodeMs": null,
+      "inputCopyMs": null,
+      "outputCopyMs": null,
+      "workerElapsedMs": 18023.525000000373,
+      "attempts": [
+        {
+          "backend": "wasm",
+          "sessionBackend": "wasm",
+          "initializationMs": 390.0650000013411,
+          "pipelineMs": 18023.224999999627,
+          "beforeFirstSegmentMs": null,
+          "totalSegments": 6,
+          "segments": [
+            {
+              "index": 1,
+              "preprocessingMs": 172.06500000040978,
+              "inferenceMs": 1012.9399999994785,
+              "reconstructionMs": 3715.375,
+              "totalMs": 4900.5600000005215,
+              "inputBytes": 84713856,
+              "outputBytes": 84713856
+            },
+            {
+              "index": 2,
+              "preprocessingMs": 168.7299999995157,
+              "inferenceMs": 1000.0499999998137,
+              "reconstructionMs": 1808.0200000004843,
+              "totalMs": 2976.8849999997765,
+              "inputBytes": 84713856,
+              "outputBytes": 84713856
+            },
+            {
+              "index": 3,
+              "preprocessingMs": 176.36000000033528,
+              "inferenceMs": 1027.7649999996647,
+              "reconstructionMs": 1826.660000000149,
+              "totalMs": 3030.9199999999255,
+              "inputBytes": 84713856,
+              "outputBytes": 84713856
+            },
+            {
+              "index": 4,
+              "preprocessingMs": 168.86500000022352,
+              "inferenceMs": 1022.4600000008941,
+              "reconstructionMs": 1767.1149999992922,
+              "totalMs": 2958.5149999996647,
+              "inputBytes": 84713856,
+              "outputBytes": 84713856
+            },
+            {
+              "index": 5,
+              "preprocessingMs": 165.40000000037253,
+              "inferenceMs": 1024.8999999994412,
+              "reconstructionMs": 1824.0300000002608,
+              "totalMs": 3014.3950000004843,
+              "inputBytes": 84713856,
+              "outputBytes": 84713856
+            },
+            {
+              "index": 6,
+              "preprocessingMs": 21.399999999441206,
+              "inferenceMs": 130.80500000156462,
+              "reconstructionMs": 989.4499999992549,
+              "totalMs": 1141.6899999994785,
+              "inputBytes": 10294176,
+              "outputBytes": 10294176
+            }
+          ],
+          "error": null
+        }
+      ],
+      "gpu": {
+        "kernels": 0,
+        "kernelMs": 0,
+        "byProgram": {},
+        "shaderModuleCalls": 0,
+        "shaderModuleHostMs": 0,
+        "pipelineCalls": 0,
+        "pipelineHostMs": 0,
+        "writes": 0,
+        "writeHostMs": 0,
+        "maps": 0,
+        "mapWaitMs": 0
+      },
+      "limitations": [
+        "Selected session backend is not per-node provider placement. GPU kernel timestamps prove GPU work, not that every ONNX node runs on GPU.",
+        "Preprocessing = STFT + padding + tensor packing. Reconstruction = iSTFT + overlap-add; the final boundary also includes output finalization. These are wall-time buckets, not isolated FFT timings.",
+        "session.run includes CPU scheduling, CPU/GPU transfers and lazy shader compilation; it is not GPU-only compute time.",
+        "Shader-module and pipeline API host durations do not isolate driver compilation. First vs warm inference exposes combined cold-start cost, not compilation alone.",
+        "GPU timestamp profiling and API hooks are opt-in and add overhead. Missing timestamps are unknown, never zero GPU work.",
+        "writeBuffer host time is enqueue time, not upload completion. mapAsync wait includes synchronization and profiling readback, not pure audio download time. Internal CPU/GPU boundary copies are not individually exposed by ORT.",
+        "Open-Unmix HQ uses four float32 graphs. Pipeline timings include multichannel Wiener reconstruction, not only neural inference.",
+        "Remaining-time projection uses completed segment boundaries only and excludes initialization and provider calibration."
+      ]
+    }
+  }
+}
