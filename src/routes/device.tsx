@@ -12,6 +12,7 @@ import { formatSize } from "@/device/formatSize";
  * before; this pass changed presentation and preparation, not the protocol.
  */
 import { SiteHeader } from "@/components/SiteHeader";
+import { StemSeparationAnnouncement } from "@/components/StemSeparationAnnouncement";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -130,6 +131,7 @@ const fmtDur = (s: number) => {
 };
 
 function DevicePage() {
+  const [separationOpenRequest, setSeparationOpenRequest] = useState(0);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [connected, setConnected] = useState(false);
@@ -999,6 +1001,7 @@ function DevicePage() {
         )}
 
         {/* 1 — connection */}
+        <StemSeparationAnnouncement compact onOpen={() => setSeparationOpenRequest((request) => request + 1)} />
         <section className="up-card" data-testid="step-connect">
           <div className="up-card__head">
             <span className="up-card__num">1</span>
@@ -1341,7 +1344,7 @@ function DevicePage() {
           </>
         )}
 
-        <SeparationDrawer onPrepare={adoptSeparated} disabled={libraryBusy} />
+        <SeparationDrawer onPrepare={adoptSeparated} disabled={libraryBusy} openRequest={separationOpenRequest} />
 
         {/* 3 — upload stems */}
         <section

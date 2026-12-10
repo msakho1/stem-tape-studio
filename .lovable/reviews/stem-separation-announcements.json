@@ -1,0 +1,12 @@
+{
+  "desktop": true,
+  "mobile": true,
+  "bothEntriesOpen": true,
+  "copyExact": true,
+  "announcementLocations": [
+    "firmware",
+    "device"
+  ],
+  "pauseAndReducedMotion": true,
+  "pageErrors": []
+}

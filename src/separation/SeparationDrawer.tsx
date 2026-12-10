@@ -63,7 +63,7 @@ function Waveform({ buf }: { buf: AudioBuffer }) {
   return <canvas ref={ref} className="h-9 w-full text-[var(--ink)]" aria-hidden />;
 }
 
-export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: SlotBuffers, title: string) => void; disabled?: boolean }) {
+export function SeparationDrawer({ onPrepare, disabled, openRequest = 0 }: { onPrepare: (stems: SlotBuffers, title: string) => void; disabled?: boolean; openRequest?: number }) {
   const [open, setOpen] = useState(false);
   const [device, setDevice] = useState<DeviceInfo | null>(null);
   const [cached, setCached] = useState(false);
@@ -80,6 +80,18 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const acRef = useRef<AudioContext | null>(null);
   const srcRef = useRef<AudioBufferSourceNode | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (openRequest > 0 || window.location.hash === "#stem-separation") setOpen(true);
+  }, [openRequest]);
+
+  useEffect(() => {
+    if (open && (openRequest > 0 || window.location.hash === "#stem-separation")) {
+      const section = inputRef.current?.closest("section");
+      section?.scrollIntoView({ block: "start" });
+      section?.querySelector<HTMLButtonElement>('[data-testid="separation-choose"]')?.focus({ preventScroll: true });
+    }
+  }, [open, openRequest]);
 
   const refreshCache = useCallback(async () => {
     setCached(await isModelCached(SEPARATION_MODEL));
@@ -223,7 +235,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   }
 
   return (
-    <section className="up-card" data-testid="separation">
+    <section id="stem-separation" className="up-card scroll-mt-6" data-testid="separation">
       <button
         type="button"
         className="up-card__head w-full text-left"

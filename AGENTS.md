@@ -37,3 +37,5 @@
 - Runtime WASM binaries use versioned asset pointers under public/wasm and are loaded by worker-only URLs, never binary source imports. Why: keep oversized binaries out of Git and the server bundle while matching the installed runtime.
 
 - Public WASM pointer URLs are worker constants checked against the pointer in tests; do not import public JSON into the worker. Why: preview serves public JSON as data, not an ES module.
+
+- Browser separation announcements share StemSeparationAnnouncement, mounted only in Firmware and Uploader; firmware enters the existing drawer through a document-reloading hash link, and Uploader uses an open request. Why: keep copy consistent and preserve route-specific isolation without changing processing.
