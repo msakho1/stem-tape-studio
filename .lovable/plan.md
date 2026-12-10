@@ -1,109 +1,125 @@
-# Client-side stem separation — feasibility and plan
+# STEM SEPARATION drawer: SCNet / SCNet-large, fully on-device
 
-Tags: **[V]** verified (in this repo with file:line, or stated in a cited source; benchmarks are what their authors reported, not reproduced by us) · **[E]** estimate or calculation · **[A]** assumption.
+Tags: **[V]** verified this turn (package source, model card, repo) · **[E]** estimate · **[A]** assumption to confirm during the build.
 
-## 1. Verdict
-- Four-stem separation fully inside the browser is technically feasible [V: several working open-source browser implementations exist].
-- **What blocks release is the model weights' licence, not the technology.** The Demucs code is MIT, but its author says the pretrained weights are outside MIT and for scientific use only [V: facebookresearch/demucs issue #327]. Converting them to ONNX grants no new rights [V].
-- The only clearly commercial-safe pretrained four-stem model found is **Open-Unmix UMX-HQ** (weights MIT [V: Zenodo 3370489]), which separates noticeably worse. UMX-L is non-commercial (CC BY-NC-SA) [V].
+## 1. Verified inputs
+- **Package:** `@audio/neural-separate@0.7.1` (MIT). Its dependencies are `@audio/neural-runtime@^0.2`, `fourier-transform` and `@audio/resample-sinc`. ONNX Runtime Web is an optional peer, so `onnxruntime-web` is added separately [V: `npm view`, package.json].
+- **Weights licence:** the SCNet author confirms in starrytong/SCNet#35 that the released SCNet and SCNet-large weights are MIT, ONNX exports included [V: quoted in the audiojs/scnet-large model card]. That clears the licence gate from the feasibility plan.
+- **One caveat to disclose:** the model card says the training data, MUSDB18-HQ, is "licensed for educational use; whether that reaches the weights no project has settled" [V].
 
-## 2. Recommended model and engine
-| Path | Quality, MUSDB SDR (vocals/drums/bass/other) | Download | Licence |
-|---|---|---|---|
-| A. HTDemucs (single model), ONNX Runtime Web on WebGPU, STFT/iSTFT done outside the model in WASM/JS | about 9.0 dB average [V, paper] | 92–166 MB fp16 / 172–316 MB fp32 [V, depending on the export] | **Needs written permission from Meta, or weights we train or license ourselves** |
-| B. UMX-HQ in custom WASM, ONNX on WebGPU tried later | 6.25 / 6.04 / 5.07 / 4.28 [V] | about 142 MB fp32 [E]; less if quantised [E] | MIT [V] |
-| RoFormer / UVR / Spleeter | no comparable four-stem result found | 75–669 MB [V] | Ambiguous for each checkpoint [V]; rejected |
+Model files [V: model cards and separate.js:395-396]:
 
-Recommendation: build the engine so the model can be swapped. Ship B if licence clearance for A is not obtained; adopt A (fp16, with an fp32 fallback) once licensing is cleared.
+| Mode | Model | File | Size | SHA-256 | Package-reported SDR (vocals · drums · bass · other) |
+|---|---|---|---|---|---|
+| FAST | `scnet` | `scnet.int8.onnx` | 12.9 MB | `9822893149…c50845` | 9.88 · 9.44 · 8.35 · 6.14 |
+| HIGH QUALITY | `scnet-large` | `scnet-large.int8.onnx` | 45.1 MB | `b2dc586a1e…cd72` | 10.96 · 10.26 · 8.20 · 6.92 |
 
-## 3. Findings
-**Speed** (author-reported, not reproduced; not directly comparable):
-- HTDemucs mixed precision on Intel Iris Xe: 2.4–2.8 s per 7.8 s segment [V].
-- Radeon RX 7600: about 8× realtime while keeping the page responsive [V].
-- Old CPU-only WASM: about 4–9 min for a 4–7 min song with 8 workers [V].
+**API** [V: index.d.ts]: `separate([L, R], { sampleRate, model, device, weights, wasmPaths, progress({chunk, totalChunks}) })` returns `{ stems: { vocals, drums, bass, other } }`.
+- Inference runs at 44.1 kHz and the stems come back at the input's sample rate.
+- **There is no cancel option, so cancelling stops the worker** (`worker.terminate()`).
 
-Projection for a 4-minute song [E]:
+**Speed and memory** (package README, headless Chromium on an M4 Max, upper bounds) [V]:
+- Time per second of audio: `scnet` 1.7 on WASM / 0.91 on WebGPU; `scnet-large` 7.8 on WASM / 5.0 on WebGPU.
+- Peak browser memory: `scnet` 3.0 GB on WASM / 2.1 GB on WebGPU; `scnet-large` 4.6 / 2.4 GB.
 
-| Device | Time |
-|---|---|
-| Desktop with a dedicated GPU | 0.5–2 min |
-| Integrated GPU or Apple M-series | 1.5–4 min |
-| CPU fallback | 5–20 min |
-| Recent phone | 3–10 min, unreliable |
+Estimated time for a 4-minute song [E, scaled from those figures]:
 
-**Browsers that can use the GPU path** (versions are when WebGPU shipped [V]):
-- Chrome/Edge 113+ on desktop.
-- Chrome 121+ on Android 12+, on supported GPUs.
-- Safari 26 on macOS and iOS.
-- Firefox 141 on Windows.
+| Mode | WebGPU | WASM |
+|---|---|---|
+| FAST | about 4 min | about 7 min |
+| HIGH QUALITY | about 20 min | about 31 min |
 
-Everyone else falls back to the slower CPU path. Half-precision models need the `shader-f16` GPU feature, checked at run time [V].
+**HIGH QUALITY is slow; the interface will say so.**
 
-**Memory:**
-- Audio buffers for a 5-minute song (input plus four stems as floats) take about 529 MB [E, arithmetic], plus model and working memory, estimated at 0.5–1.5 GB [E].
-- Mobile tab limits are unknown [V: no reliable figure exists].
-- Mitigation: hold one segment at a time and write finished output incrementally to on-device storage (OPFS).
-
-**Sample rate:** models run at 44.1 kHz [V]. The SP-1 pipeline already resamples to 48 kHz stereo (`src/sp1/song.ts:175-206`) [V], so the separated stems need no special handling.
-
-**Chunking:**
-- Demucs's own method: fixed 7.8 s segments, 25% overlap, triangular weights, normalised overlap-add [V: demucs/apply.py].
-- Done exactly that way, there are no audible seams [A, to be confirmed by the test set]. Overlap costs about 1.33× the compute [E].
-- Long songs: no limit in principle, since memory is bounded per segment [E].
-
-**Keeping the page responsive:**
-- All work runs in a dedicated Web Worker: decoding, STFT, inference and overlap-add.
-- Results come back as transferred buffers. Progress is reported per segment, and the job can be cancelled.
-- The repo already uses module workers this way (`src/audio/export/exportTake.ts:42`) [V].
-
-**Multi-threaded CPU path:**
-- It needs a stricter security setting on the pages that host it (the headers COOP `same-origin` + COEP `require-corp`). It is not present today [V: rg finds none].
-- It is scoped only to the separator route, because site-wide it could break Stripe and other embeds [A].
-- Without it: single-threaded SIMD, which is slower but works [V].
-
-**Model hosting and cost:**
-- Host on our existing Cloudflare R2 asset CDN, which charges no download traffic fees [V].
-- 100k first downloads of a 180 MB model ≈ 18 TB of transfer: $0 in transfer fees and about $0.04 in read operations [E, from the published prices].
-- Files have hash-addressed, immutable URLs and are checked by SHA-256 after download.
-- Cached in the browser's on-device storage (Cache API or OPFS), after checking free space with `navigator.storage.estimate()` and requesting persistent storage with `persist()`. A "Delete downloaded model" control is included.
-
-**Privacy:**
-- The model file is the only network download. No audio is ever sent.
-- The existing privacy promises and test still hold: `src/audio/__tests__/privacy.test.ts:81-88`, `src/sp1/prepare.ts:11` [V]. The test will be extended to cover the separator.
-
-## 4. Codebase seams (verified)
-- SP-1 preparation already accepts four named `AudioBuffer`s: `prepareCanonicalSong(inputs)` with slots `vocal|drums|bass|instrument` (`src/sp1/song.ts:212-215`, `src/routes/device.tsx:604-612`). Separated stems go straight in, so nothing needs re-importing.
-- The browser instrument takes decoded audio directly through `engine.adoptBuffer(id, buffer, meta)` (`src/audio/engine.ts:752-766`). It has a confirmed role-mapping flow (`ProjectDrawer.tsx:119-137`) and a vocals→0 … instruments→3 track mapping (`ingest.ts:7-12`).
-- Caveat [V]: `/` redirects to `/firmware` (`src/routes/index.tsx:31`), so the instrument's import panel is not currently reachable by visitors.
-- Only the SP-1 uploader needs the drawer placed before its four-stem drop zone (`device.tsx:1341-1354`). The existing "HowToGetStems" guide points visitors to an external tool (`HowToGetStems.tsx:44`).
-- No ML runtime, WASM or SharedArrayBuffer is in the repo today [V].
-
-## 5. Architecture
+## 2. Scope (new files only)
 ```text
-[Import song] -> decode (AudioContext)
-   -> SeparationWorker
-        model loader (cache, then R2; SHA-256 check)
-        STFT -> ORT WebGPU | WASM -> iSTFT + waveform branch
-        7.8 s segments, 25% overlap-add -> OPFS scratch
-   -> 4 stereo AudioBuffers (vocal, drums, bass, instrument)
-        |-> Preview / download WAV / ZIP of all four
-        |-> prepareCanonicalSong()   (SP-1 pipeline, unchanged)
-        |-> engine.adoptBuffer()     (instrument, unchanged)
+src/separation/
+  models.ts         approved-model manifest: id, label, file, size, SHA-256, R2 URL, licence
+  capabilities.ts   WebGPU / shader / storage / deviceMemory detection, device gating
+  separation.worker.ts   decode result in -> separate() -> transferable Float32Arrays out
+  client.ts         worker lifecycle, progress/ETA, cancel = terminate + respawn, cleanup
+  wav.ts            32-bit float or 24-bit WAV encoder (reuse src/workers/wavWorker if it fits)
+  zip.ts            four-WAV ZIP (store-only, no compression; same approach as the firmware ZIP)
+  SeparationDrawer.tsx   UI
+  __tests__/        unit tests (below)
+src/routes/device.tsx    one insertion: <SeparationDrawer onPrepare={...}/> directly above the
+                         four-stem drop zone (device.tsx:1341-1354), handing off into the existing
+                         decoded/files state of the manual flow
+public/ or R2            onnxruntime-web .wasm files, served from our origin through `wasmPaths`
 ```
-New code goes in `src/separation/`, all of it new; no existing pipeline function changes:
-- `worker.ts`, `dsp.ts` (STFT/iSTFT), `overlapAdd.ts`, `modelCache.ts`, `models.ts` (an approved-model manifest following the same rule as `release.ts`), `SeparationDrawer.tsx`.
+Untouched: firmware, USB/`L`/stream protocol, song library, `prepareCanonicalSong`, AudioEngine, manual import.
 
-## 6. Implementation plan (after approval)
-1. **Licence gate (owner):** ask Meta for written permission to use the HTDemucs weights commercially, or accept UMX-HQ for launch. Record the decision in AGENTS.md and the attributions in the existing third-party notice.
-2. **Prototype in isolation:** a separate test route (not linked or listed in the sitemap) running the worker, DSP and model. Unit tests for STFT round-trip, overlap-add continuity and tensor shapes. Measure on 3 desktop and 2 phone devices.
-3. **Quality check:** compare SDR on a small reference set against the PyTorch output (parity within 0.2 dB [A]). Listen at segment boundaries.
-4. **STEM SEPARATION drawer:** in the uploader, above the four-stem drop zone, in the existing visual style. It covers import, progress and cancel, preview of each stem, WAV/ZIP download, and "Send to SP-1 preparation".
-5. **Instrument hand-off:** wire `adoptBuffer` through the same drawer once the instrument route is publicly reachable again.
-6. **Device gating:** check WebGPU and storage, then show an honest time estimate or the CPU-fallback warning. Block songs that exceed the device's memory estimate.
-7. **Privacy and regression:** extend the privacy test. Re-run the existing preparation, library and engine test suites unchanged.
+## 3. Model hosting and cache
+- Download both `.onnx` files from the pinned Hugging Face revisions and check the SHA-256 against the package presets.
+- Upload them with `lovable-assets` to our R2 CDN and pass `weights` and the model URL from the manifest. The SHA-256 is checked again after every download.
+- Caching: the runtime's Cache API store `audio-neural` [V], plus `navigator.storage.persist()` and a pre-check with `estimate()`.
+- A "Remove downloaded models" control clears the cache.
+- **First-use download progress** comes from the runtime's `progress({loaded,total})` callback. If `separate()` does not expose it, the model is pre-fetched with the runtime's `fetchModel(url, {progress})` into the same cache first [A].
 
-## 7. Limitations
-- Separation quality is below the best server-based tools, and B is clearly below A.
-- Phones are slow and may close the tab under memory pressure.
-- The first use costs a 90–170 MB download.
-- The CPU fallback can take 10+ minutes for a song.
+## 4. Drawer UX
+Layout follows the existing disclosure pattern, typography, red/black palette and `st-section` editorial style.
+
+1. **Import:** drag-and-drop or choose a file. Decoding uses the same AudioContext approach as the manual flow.
+2. **Mode:** FAST or HIGH QUALITY, with model size, an estimated time for this device and song length, and a note for each.
+3. **Model download bar** on first use, then "Separating — segment k of n", with time remaining from a rolling per-segment average.
+4. **Cancel** works at any stage. It stops the worker, frees the buffers, resets to "ready" and keeps the imported file.
+5. **Results:** four rows (vocals, drums, bass, instruments), each with a canvas waveform, play/pause and WAV download, plus "Download all (ZIP)".
+6. **PREPARE FOR SP-1:**
+   - Builds four `AudioBuffer`s and maps the stems: vocals→`vocal`, drums→`drums`, bass→`bass`, other→`instrument`.
+   - Fills the same state the manual drop zone fills, with files named `<song> — vocals.wav` etc.
+   - So timing analysis, preparation and upload run exactly as they do today.
+7. Privacy line, verbatim: "All audio is processed locally on your device. Your files never leave your browser. Free and unlimited."
+8. Attribution: "Stem separation by SCNet (Tong et al., ICASSP 2024), MIT © 2024 starrytong; ONNX export by audiojs (MIT); ONNX Runtime (MIT, Microsoft)". The full licence text is appended to the site's third-party notices.
+
+## 5. Reliability and safeguards
+- **No limits** on number, length or frequency of separations, and no accounts.
+- **Device safeguards** [E thresholds, tuned in the browser check]:
+  - No WebGPU: CPU mode, with a warning that it is slower.
+  - HIGH QUALITY is disabled when `navigator.deviceMemory` is under 8 or on iOS Safari, explaining why (peak memory 2.4–4.6 GB [V]).
+  - Songs whose estimated peak memory exceeds the device's estimate get a warning, not a block.
+- **Errors** caught and turned into actionable messages:
+  - model fetch failure or hash mismatch: retry;
+  - storage quota: free space or continue without caching;
+  - GPU device lost: retry on CPU;
+  - worker crash or out of memory: suggest FAST or a shorter file;
+  - decode failure: unsupported format.
+- **Cleanup:** object URLs are revoked, audio playback nodes stopped, buffers dropped when a new file arrives or the drawer unmounts, and one job at a time.
+- **Multi-threading:** none in this version. That needs the stricter security headers (COOP/COEP) on the page, which could break Stripe and other embeds [A]. So the CPU mode runs single-threaded SIMD, which works without them [V: ORT docs].
+
+## 6. Validation (before calling it done)
+**Unit tests (vitest):**
+- WAV header and sample round-trip.
+- ZIP entries equal the four WAVs byte for byte.
+- Stem-name mapping to SP-1 slots.
+- ETA arithmetic.
+- Capability gating.
+- The client terminates and respawns the worker on cancel.
+
+**Privacy test:** extend `src/audio/__tests__/privacy.test.ts` with an assertion that the separation module's only fetches are model URLs from the manifest.
+
+**Browser (Playwright, headless Chromium, 1280×1800), with a generated 20 s test mix whose four known sources are summed:**
+- Run FAST on WASM: four stems come back.
+- Each stem length equals the input length to the sample.
+- Stems are time-aligned: cross-correlation peak at lag 0.
+- The sum of the stems ≈ the mix within a set tolerance.
+- SDR is above 0 dB against the known sources [E threshold].
+- Playback starts.
+- WAV and ZIP downloads have the expected entries and sizes.
+- Cancel mid-run returns the drawer to a usable state, and a second run succeeds.
+- PREPARE FOR SP-1 fills all four slots and the existing "prepare" stage starts.
+- **Network log:** requests during separation include only model and runtime-wasm URLs, and no request body carries audio (`request.post_data` is empty on all of them).
+
+HIGH QUALITY and WebGPU need a real GPU, so they will be smoke-tested only if headless WebGPU is available. Otherwise they stay open for your hands-on test.
+
+## 7. Delivery
+- Preview only.
+- **No production publish until you confirm hands-on testing.**
+- The closing report covers the test outputs, network-log evidence and outstanding limitations.
+- AGENTS.md gets a rule: separation lives in `src/separation/` and only hands off through the manual-import state; models come only from `models.ts`.
+
+## 8. Known limitations
+- HIGH QUALITY takes about 20 min for a 4-minute song even on fast hardware [E].
+- Phones may run out of memory.
+- The first use downloads 13 MB (FAST) or 45 MB (HIGH QUALITY).
+- The training-data licence caveat above stays.
+- Separation quality was measured by the package author on MUSDB previews, not by us.
