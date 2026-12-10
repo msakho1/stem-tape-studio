@@ -34,3 +34,4 @@
 
 - Separation workers start through workerFactory.ts with a local module-Blob bootstrap and release its URL on termination. Why: inherit uploader COEP without requiring isolation headers on unrelated static assets or Stripe pages.
 - Multithreaded WASM uses threadedRuntime.ts to preserve the installed Emscripten glue in one Blob with its matching WASM URL. Why: pthreads need the unbundled factory and inherited COEP; each provider still competes on measured throughput.
+- Runtime WASM binaries use versioned asset pointers under public/wasm and are loaded by worker-only URLs, never binary source imports. Why: keep oversized binaries out of Git and the server bundle while matching the installed runtime.

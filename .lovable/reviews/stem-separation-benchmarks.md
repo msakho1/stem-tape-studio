@@ -15,17 +15,17 @@ Four MIT Open-Unmix HQ float32 graphs, 35,626,000 bytes each (142,504,000 total)
 The actual uploader interface processed the owner's DRIFT.wav: stereo, 44,100 Hz, 6,334,400 frames, 143.637188 seconds. Headless Chromium 158 on the shared Linux sandbox, eight reported logical CPUs; no hardware WebGPU available. This is a cached-model run, not a first-download or MacBook benchmark.
 
 ```text
-Decode: 4.988 s
-SEPARATE STEMS → four results, including provider trials/initialization/output copies: 23.980 s
-Combined decode + separation: 28.968 s
-Selected full pipeline: WASM, four threads; 18.023 s; six segments
-Provider trial, 3 s audio, warm pipeline: one thread 596.935 ms; four threads 406.420 ms
-Full job initialization: 390.065 ms; cached-model retrieval: 146.950 ms
+Decode: 4.984 s
+SEPARATE STEMS → four results, including provider trials/initialization/output copies: 21.969 s
+Combined decode + separation: 26.954 s
+Selected full pipeline: WASM, four threads; 16.650 s; six segments
+Provider trial, 3 s audio, warm pipeline: one thread 607.580 ms; four threads 393.245 ms
+Full job initialization: 385.970 ms; cached-model retrieval: 196.470 ms
 Worker crossOriginIsolated: true
 Audio request bodies: []
 Page errors: []
 Failed requests: []
-Tests: 11 files passed, 71 tests passed
+Tests: 11 files passed, 72 tests passed
 Preview build: build OK
 ```
 
@@ -48,3 +48,13 @@ The main module worker originally lacked the COEP response header required by th
 ## Remaining owner validation
 
 Listen to the four stems and test speed on the MacBook in preview. Hardware WebGPU provider performance, Safari downloads, and cold first-use download time remain unvalidated here. The three-minute/under-60-second objective is a target, not a universal guarantee.
+
+## Public WASM delivery correction
+
+A deployment compatibility check rejected importing `.wasm` from application source, despite the working preview. The source import is removed. The matching ONNX Runtime 1.31.1 binary is served as `public/wasm/ort-wasm-simd-threaded-1.31.1.wasm`, requested only by the separation worker after the user starts separation. The public, installed and HTTP-served binaries all have SHA-256 `4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d`, size 14,848,852 bytes. The HTTP response is 200 with `application/wasm`. A regression test checks byte identity and absence of the source import.
+
+Public-URL end-to-end recheck passed: DRIFT.wav decode 4.984 s; separation including provider calibration 21.969 s; all WAV/ZIP, cancellation, waveform/playback, SP-1 handoff and isolation checks passed; audio uploads, failed requests and page errors all zero. Final regression run: 72 tests passed. Nothing published.
+
+### Repository size limit resolution
+
+The intact runtime is 14.85 MB, above the repository's 10 MB per-file limit. The binary was therefore externalized using Lovable Assets rather than split or re-encoded. Its versioned pointer is `public/wasm/ort-runtime-1.31.1.asset.json`; `threadedRuntime.ts` imports only this small JSON pointer, not a WASM binary, and uses its same-origin asset URL. The served CDN binary is byte-identical to the installed runtime (the SHA-256 above), with HTTP 200 and `application/wasm`. The raw public binary is no longer in the repository. This supersedes the direct-static-file delivery described above.

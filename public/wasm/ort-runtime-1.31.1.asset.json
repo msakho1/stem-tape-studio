@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "asset_id": "b42e3149-bc2d-4ba5-892a-cf5fe91a4121",
+  "project_id": "8d712038-3bb5-48fe-bd49-527853c64977",
+  "url": "/__l5e/assets-v1/b42e3149-bc2d-4ba5-892a-cf5fe91a4121/ort-wasm-simd-threaded-1.31.1.wasm",
+  "r2_key": "a/v1/8d712038-3bb5-48fe-bd49-527853c64977/b42e3149-bc2d-4ba5-892a-cf5fe91a4121/ort-wasm-simd-threaded-1.31.1.wasm",
+  "original_filename": "ort-wasm-simd-threaded-1.31.1.wasm",
+  "size": 14848852,
+  "content_type": "application/wasm",
+  "created_at": "2026-12-10T23:10:02Z"
+}

@@ -1,6 +1,6 @@
 {
-  "decodeSeconds": 4.988379647999864,
-  "separationSecondsIncludingCalibration": 23.979797427999983,
+  "decodeSeconds": 4.984199943999556,
+  "separationSecondsIncludingCalibration": 21.96932834600011,
   "waveforms": [
     {
       "width": 352,
@@ -68,15 +68,15 @@
         "backend": "wasm",
         "threads": 1,
         "sampleSeconds": 3,
-        "warmMs": 596.9350000005215,
-        "coldMs": 628.6399999996647
+        "warmMs": 607.5800000000745,
+        "coldMs": 645.355000000447
       },
       {
         "backend": "wasm",
         "threads": 4,
         "sampleSeconds": 3,
-        "warmMs": 406.4199999999255,
-        "coldMs": 467.3849999997765
+        "warmMs": 393.24500000011176,
+        "coldMs": 418.9449999993667
       }
     ],
     "report": {
@@ -94,72 +94,72 @@
         "crossOriginIsolated": true
       },
       "adapter": null,
-      "downloadMs": 146.94999999925494,
-      "integrityMs": 161.09999999962747,
+      "downloadMs": 196.47000000067055,
+      "integrityMs": 163.4300000006333,
       "decodeMs": null,
       "inputCopyMs": null,
       "outputCopyMs": null,
-      "workerElapsedMs": 18023.525000000373,
+      "workerElapsedMs": 16650.020000000484,
       "attempts": [
         {
           "backend": "wasm",
           "sessionBackend": "wasm",
-          "initializationMs": 390.0650000013411,
-          "pipelineMs": 18023.224999999627,
+          "initializationMs": 385.9699999988079,
+          "pipelineMs": 16649.695000000298,
           "beforeFirstSegmentMs": null,
           "totalSegments": 6,
           "segments": [
             {
               "index": 1,
-              "preprocessingMs": 172.06500000040978,
-              "inferenceMs": 1012.9399999994785,
-              "reconstructionMs": 3715.375,
-              "totalMs": 4900.5600000005215,
+              "preprocessingMs": 173.32500000018626,
+              "inferenceMs": 1031.7500000018626,
+              "reconstructionMs": 2349.3449999997392,
+              "totalMs": 3554.6650000000373,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 2,
-              "preprocessingMs": 168.7299999995157,
-              "inferenceMs": 1000.0499999998137,
-              "reconstructionMs": 1808.0200000004843,
-              "totalMs": 2976.8849999997765,
+              "preprocessingMs": 167.12999999988824,
+              "inferenceMs": 1027.6450000004843,
+              "reconstructionMs": 1797.7949999999255,
+              "totalMs": 2992.6749999998137,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 3,
-              "preprocessingMs": 176.36000000033528,
-              "inferenceMs": 1027.7649999996647,
-              "reconstructionMs": 1826.660000000149,
-              "totalMs": 3030.9199999999255,
+              "preprocessingMs": 179.37000000011176,
+              "inferenceMs": 1078.9449999993667,
+              "reconstructionMs": 1750.6000000005588,
+              "totalMs": 3009.070000000298,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 4,
-              "preprocessingMs": 168.86500000022352,
-              "inferenceMs": 1022.4600000008941,
-              "reconstructionMs": 1767.1149999992922,
-              "totalMs": 2958.5149999996647,
+              "preprocessingMs": 163.18999999947846,
+              "inferenceMs": 1067.7750000013039,
+              "reconstructionMs": 1768.949999999255,
+              "totalMs": 2999.984999999404,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 5,
-              "preprocessingMs": 165.40000000037253,
-              "inferenceMs": 1024.8999999994412,
-              "reconstructionMs": 1824.0300000002608,
-              "totalMs": 3014.3950000004843,
+              "preprocessingMs": 164.61000000033528,
+              "inferenceMs": 1050.059999998659,
+              "reconstructionMs": 1729.0049999998882,
+              "totalMs": 2943.7900000000373,
               "inputBytes": 84713856,
               "outputBytes": 84713856
             },
             {
               "index": 6,
-              "preprocessingMs": 21.399999999441206,
-              "inferenceMs": 130.80500000156462,
-              "reconstructionMs": 989.4499999992549,
-              "totalMs": 1141.6899999994785,
+              "preprocessingMs": 22.595000000670552,
+              "inferenceMs": 150.6800000006333,
+              "reconstructionMs": 975.8499999996275,
+              "totalMs": 1149.1650000000373,
               "inputBytes": 10294176,
               "outputBytes": 10294176
             }
