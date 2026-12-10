@@ -1,36 +1,27 @@
-/**
- * Approved separation models. The only place a model URL may come from.
- * Files are the audiojs int8 ONNX exports of SCNet / SCNet-large (MIT weights,
- * starrytong/SCNet#35), re-hosted on our CDN and checked by SHA-256 on load.
- */
-import scnetAsset from "@/assets/separation/scnet.int8.onnx.asset.json";
+/** Sole approved model: MIT Open-Unmix HQ, four verified float32 ONNX graphs. */
+import vocals from "@/assets/separation/umxhq-vocals.onnx.asset.json";
+import drums from "@/assets/separation/umxhq-drums.onnx.asset.json";
+import bass from "@/assets/separation/umxhq-bass.onnx.asset.json";
+import other from "@/assets/separation/umxhq-other.onnx.asset.json";
 export interface ModelFile { stem: string; url: string; sizeBytes: number; sha256: string; }
-
 export interface SeparationModel {
   files: ModelFile[];
   label: string;
-  /** @audio/neural-separate preset name */
-  preset: "scnet";
-  url: string;
+  preset: "umxhq";
   sizeBytes: number;
-  sha256: string;
-  /**
-   * Seconds of processing per second of audio, as reported by the package
-   * author (onnxruntime-web 1.30, headless Chromium, M4 Max). Estimates only.
-   */
+  /** Package-author desktop pipeline measurements; not a hardware guarantee. */
   rtf: { webgpu: number; wasm: number };
-  /** Peak browser memory reported by the package author, GB. */
-  peakGB: { webgpu: number; wasm: number };
-  note: string;
 }
-
 export const SEPARATION_MODEL: SeparationModel = {
-  files: [{ stem: "all", url: scnetAsset.url, sizeBytes: scnetAsset.size, sha256: "98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845" }],
-  label: "Stem separation", preset: "scnet",
-  url: scnetAsset.url, sizeBytes: scnetAsset.size,
-  sha256: "98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845",
-  rtf: { webgpu: 0.91, wasm: 1.7 }, peakGB: { webgpu: 2.1, wasm: 3.0 },
-  note: "SCNet",
+  files: [
+    { stem: "vocals", url: vocals.url, sizeBytes: vocals.size, sha256: "bf4aae473c455b6dfe6d07480886401c3c68c206d1d463ab6fe99a815730d438" },
+    { stem: "drums", url: drums.url, sizeBytes: drums.size, sha256: "45c39d031fb86e8aaa15eadf5b14da40cea0bcf46c56dd8da310b0d4f9a2048a" },
+    { stem: "bass", url: bass.url, sizeBytes: bass.size, sha256: "9065b08398898010b01a4882b55fad4223d29558f7711790257aaf774ef169e1" },
+    { stem: "other", url: other.url, sizeBytes: other.size, sha256: "b1287759a26fca078df7e363228968dfcf71271054e8898a94060ed7adb35c3a" },
+  ],
+  label: "Stem separation", preset: "umxhq",
+  sizeBytes: vocals.size + drums.size + bass.size + other.size,
+  rtf: { webgpu: 0.29, wasm: 0.12 },
 };
 
 /** Model output order → SP-1 slot. "other" is the instrument stem. */

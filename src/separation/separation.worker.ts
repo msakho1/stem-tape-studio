@@ -64,10 +64,10 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         } as unknown as SeparateSession);
       }
       return separate(job.channels, {
-        sampleRate: job.sampleRate, model: job.preset === "umxhq" ? Object.fromEntries(job.files.map(f => [f.stem, new URL(f.url, self.location.origin).href])) : job.preset, step: 0.5,
+        sampleRate: job.sampleRate, model: Object.fromEntries(job.files.map(f => [f.stem, new URL(f.url, self.location.origin).href])),
         session: spec => {
-          const stem = job.files.find(f => new URL(f.url, self.location.origin).href === String(spec))?.stem ?? "all";
-          const session = wrappers.get(stem) ?? wrappers.get("all");
+          const stem = job.files.find(f => new URL(f.url, self.location.origin).href === String(spec))?.stem;
+          const session = stem ? wrappers.get(stem) : undefined;
           if (!session) throw new Error("Missing model graph");
           return session;
         },

@@ -55,8 +55,8 @@ export function createDiagnostics(model: string, modelSha256: string, sampleRate
       'Shader-module and pipeline API host durations do not isolate driver compilation. First vs warm inference exposes combined cold-start cost, not compilation alone.',
       'GPU timestamp profiling and API hooks are opt-in and add overhead. Missing timestamps are unknown, never zero GPU work.',
       'writeBuffer host time is enqueue time, not upload completion. mapAsync wait includes synchronization and profiling readback, not pure audio download time. Internal CPU/GPU boundary copies are not individually exposed by ORT.',
-      'Compact SCNet weights are stored mostly int8; package documentation describes float32 compute and weight Cast/scale folding at initialization. Small download size does not imply native int8 GPU arithmetic.',
-      'Existing displayed ETA starts at loading and uses a segment-start callback as if it were completion; estimates are unchanged in this diagnostic investigation.',
+      'Open-Unmix HQ uses four float32 graphs. Pipeline timings include multichannel Wiener reconstruction, not only neural inference.',
+      'Remaining-time projection uses completed segment boundaries only and excludes initialization and provider calibration.',
     ],
   };
 }

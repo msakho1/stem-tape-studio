@@ -10,7 +10,7 @@ import { MODEL_STEMS, SEPARATION_MODEL, STEM_DISPLAY, STEM_TO_SLOT, type ModelSt
 import { estimateSeconds, fmtMinutes, fmtRange, safeguard, type DeviceInfo } from "./estimate";
 import { clearModels, decodeSong, detectDevice, explain, isModelCached, runSeparation, type Job, type Progress, type StemBuffers } from "./client";
 import { encodeWav24, peaks } from "./wav";
-import scnetLicense from "./licenses/SCNet-LICENSE.txt?raw";
+import modelLicense from "./licenses/Open-Unmix-LICENSE.txt?raw";
 import neuralNotice from "./licenses/neural-separate-NOTICE.txt?raw";
 import ortLicense from "./licenses/onnxruntime-LICENSE.txt?raw";
 import fflateLicense from "./licenses/fflate-LICENSE.txt?raw";
@@ -353,14 +353,14 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
           )}
 
           <div className="border-t border-[var(--bench-line)] pt-3 font-mono text-[10px] leading-relaxed text-[var(--ink-faint)]">
-            Separation by SCNet and SCNet-large (Tong et al., ICASSP 2024), MIT License © 2024 starrytong · ONNX export and
+            Separation by Open-Unmix HQ, MIT License © 2019 Inria (Fabian-Robert Stöter, Antoine Liutkus) · ONNX export and
             pipeline by audiojs (@audio/neural-separate, MIT) · ONNX Runtime Web (MIT, © Microsoft) · fflate (MIT).{" "}
             <button type="button" className="underline" aria-expanded={showLicences} onClick={() => setShowLicences((s) => !s)}>
               {showLicences ? "Hide licences" : "Licences"}
             </button>
             {showLicences && (
               <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap" data-testid="separation-licences">
-                {`SCNet / SCNet-large\n\n${scnetLicense}\n\n@audio/neural-separate\n\n${neuralNotice}\n\nONNX Runtime\n\n${ortLicense}\n\nfflate\n\n${fflateLicense}`}
+                {`Open-Unmix HQ\n\n${modelLicense}\n\n@audio/neural-separate\n\n${neuralNotice}\n\nONNX Runtime\n\n${ortLicense}\n\nfflate\n\n${fflateLicense}`}
               </pre>
             )}
           </div>

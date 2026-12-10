@@ -5,7 +5,7 @@ import type { SeparationDiagnostics } from "./diagnostics";
 export type ToWorker = {
   type: "run" | "probe";
   files: ModelFile[];
-  preset: "scnet" | "umxhq";
+  preset: "umxhq";
   backend: Backend;
   threads: number;
   sampleRate: number;

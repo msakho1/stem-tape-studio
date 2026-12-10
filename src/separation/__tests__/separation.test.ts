@@ -8,10 +8,14 @@ const desktop: DeviceInfo = { webgpu: true, deviceMemoryGB: 8, ios: false, mobil
 
 describe("separation models", () => {
   it("exposes exactly one commercially permissible four-stem model", () => {
-    expect(SEPARATION_MODEL.preset).toBe("scnet");
-    expect(SEPARATION_MODEL.sha256).toBe("98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845");
-    expect(SEPARATION_MODEL.sizeBytes).toBe(12900277);
-    expect(SEPARATION_MODEL.url.startsWith("/__l5e/assets-v1/")).toBe(true);
+    expect(SEPARATION_MODEL.preset).toBe("umxhq");
+    expect(SEPARATION_MODEL.files.map(f => f.stem)).toEqual(MODEL_STEMS);
+    expect(SEPARATION_MODEL.sizeBytes).toBe(142504000);
+    for (const f of SEPARATION_MODEL.files) {
+      expect(f.url.startsWith("/__l5e/assets-v1/")).toBe(true);
+      expect(f.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(f.url).not.toMatch(/scnet/i);
+    }
   });
   it("maps every model stem onto a distinct SP-1 slot", () => {
     const slots = MODEL_STEMS.map((k) => STEM_TO_SLOT[k]);
@@ -23,8 +27,8 @@ describe("separation models", () => {
 describe("estimates", () => {
   it("scales with duration and the reported real-time factor", () => {
     const e = estimateSeconds(SEPARATION_MODEL, "webgpu", 240, false);
-    expect(e.low).toBeCloseTo(218.4);
-    expect(e.high).toBeCloseTo(655.2);
+    expect(e.low).toBeCloseTo(69.6);
+    expect(e.high).toBeCloseTo(208.8);
   });
   it("projects remaining time from measured segments", () => {
     expect(remainingSeconds(0, 10, 5)).toBeNull();

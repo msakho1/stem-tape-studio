@@ -47,9 +47,7 @@ export interface Safeguard {
  * Device safeguards. Only blocks where memory makes failure near-certain;
  * everything else is a warning. No limits on count, length or frequency.
  */
-export function safeguard(model: SeparationModel, dev: DeviceInfo, durationS: number | null): Safeguard {
-  const backend: Backend = dev.webgpu ? "webgpu" : "wasm";
-  const peak = model.peakGB[backend];
+export function safeguard(_model: SeparationModel, dev: DeviceInfo, durationS: number | null): Safeguard {
   const warnings: string[] = [];
   if (dev.mobile) warnings.push("On phones, keep this tab open and in front; the browser may stop it if memory runs low.");
   if (durationS !== null && durationS > 600) warnings.push("Long recording: expect a long run, and close other tabs first.");
