@@ -93,7 +93,7 @@ export function FirmwareDownload() {
             <dd className="m-0 min-w-0 break-all text-[var(--ink)]">{v}</dd>
           </div>
         ))}
-        <dt className="uppercase tracking-[0.12em] text-[var(--ink-faint)]">Release notes</dt>
+        <dt className="uppercase tracking-[0.12em] text-[var(--ink-faint)]">{rel ? `${rel.version} — Release notes` : "Release notes"}</dt>
         <dd className="m-0 min-w-0 text-[var(--ink)]">
           {rel ? (
             <ul className="m-0 list-none p-0">
