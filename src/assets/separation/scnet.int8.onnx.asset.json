@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "asset_id": "2aae8de5-bf95-44a0-bf75-3ceaaf57dc13",
+  "project_id": "8d712038-3bb5-48fe-bd49-527853c64977",
+  "url": "/__l5e/assets-v1/2aae8de5-bf95-44a0-bf75-3ceaaf57dc13/scnet.int8.onnx",
+  "r2_key": "a/v1/8d712038-3bb5-48fe-bd49-527853c64977/2aae8de5-bf95-44a0-bf75-3ceaaf57dc13/scnet.int8.onnx",
+  "original_filename": "scnet.int8.onnx",
+  "size": 12900277,
+  "content_type": "application/octet-stream",
+  "created_at": "2026-12-10T22:10:33Z"
+}

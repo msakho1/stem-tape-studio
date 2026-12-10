@@ -41,6 +41,7 @@ import { browserLibrary, browserDeviceCache, browserQueue, addPreparedSong } fro
 
 import { Sp1Transport, Sp1Session, BAUD_RATE, type SerialLikePort } from "@/sp1/protocol";
 import { STEM_ORDER, STEM_LABEL, type StemSlotName } from "@/sp1/prepare";
+import { SeparationDrawer, type SlotBuffers } from "@/separation/SeparationDrawer";
 import { prepareCanonicalSong, type CanonicalSong } from "@/sp1/song";
 import {
   parseCapabilities,
@@ -532,6 +533,26 @@ function DevicePage() {
     setManifest(null);
     setPrepState("idle");
   }, []);
+
+  /* separated stems from the STEM SEPARATION drawer: the same AudioBuffers are
+     adopted as decoded stems (no copy, no re-decode); the File entries are
+     zero-byte name holders for labels and the preparation fingerprint. */
+  const adoptSeparated = useCallback((stems: SlotBuffers, songTitle: string) => {
+    const stamp = Date.now();
+    const nextFiles: Files = {};
+    for (const role of STEM_ORDER) {
+      nextFiles[role] = new File([], `${songTitle} — ${STEM_LABEL[role].toLowerCase()}.wav`, { type: "audio/wav", lastModified: stamp });
+    }
+    setResult(null);
+    setSong(null);
+    setManifest(null);
+    setPrepState("idle");
+    setPending([]);
+    setFiles(nextFiles);
+    setDecoded({ ...stems });
+    if (!titleTouched) setTitle(songTitle);
+    say(`Separated stems loaded: ${songTitle}`);
+  }, [say, titleTouched]);
 
   const allFour = STEM_ORDER.every((n) => !!decoded[n] && !!files[n]);
 
@@ -1319,6 +1340,8 @@ function DevicePage() {
 
           </>
         )}
+
+        <SeparationDrawer onPrepare={adoptSeparated} disabled={libraryBusy} />
 
         {/* 3 — upload stems */}
         <section
