@@ -247,7 +247,7 @@ export function SeparationDrawer({ onPrepare, disabled, openRequest = 0 }: { onP
         <span className="up-card__num">◐</span>
         <span className="up-card__title">stem separation</span>
         <span className="ml-auto flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
-          only have the full song?
+          DON'T KNOW HOW TO GET A WAV.FILE?
           <ChevronDown size={14} strokeWidth={1.5} className={open ? "rotate-180 transition-transform" : "transition-transform"} />
         </span>
       </button>
