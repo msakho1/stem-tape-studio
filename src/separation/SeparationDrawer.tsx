@@ -6,11 +6,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, Pause, Play, X } from "lucide-react";
 import { zipSync } from "fflate";
-import { DEFAULT_MODE, MODEL_STEMS, SEPARATION_MODELS, STEM_DISPLAY, STEM_TO_SLOT, type ModelStem, type SeparationMode } from "./models";
-import { estimateSeconds, fmtMinutes, fmtRange, remainingSeconds, safeguard, type DeviceInfo } from "./estimate";
+import { MODEL_STEMS, SEPARATION_MODEL, STEM_DISPLAY, STEM_TO_SLOT, type ModelStem } from "./models";
+import { estimateSeconds, fmtMinutes, fmtRange, safeguard, type DeviceInfo } from "./estimate";
 import { clearModels, decodeSong, detectDevice, explain, isModelCached, runSeparation, type Job, type Progress, type StemBuffers } from "./client";
 import { encodeWav24, peaks } from "./wav";
-import { timingSummary, type SeparationDiagnostics } from "./diagnostics";
 import scnetLicense from "./licenses/SCNet-LICENSE.txt?raw";
 import neuralNotice from "./licenses/neural-separate-NOTICE.txt?raw";
 import ortLicense from "./licenses/onnxruntime-LICENSE.txt?raw";
@@ -66,17 +65,14 @@ function Waveform({ buf }: { buf: AudioBuffer }) {
 
 export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: SlotBuffers, title: string) => void; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<SeparationMode>(DEFAULT_MODE);
   const [device, setDevice] = useState<DeviceInfo | null>(null);
-  const [cached, setCached] = useState<Record<SeparationMode, boolean>>({ fast: false, hq: false });
+  const [cached, setCached] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [song, setSong] = useState<AudioBuffer | null>(null);
   const [phase, setPhase] = useState<Phase>({ k: "empty" });
   const [stems, setStems] = useState<StemBuffers | null>(null);
   const [playing, setPlaying] = useState<ModelStem | null>(null);
   const [sent, setSent] = useState(false);
-  const [diagnostic, setDiagnostic] = useState<SeparationDiagnostics | null>(null);
-  const [profiling, setProfiling] = useState(false);
   const decodeMs = useRef<number | null>(null);
   const [showLicences, setShowLicences] = useState(false);
   const jobRef = useRef<Job | null>(null);
@@ -85,7 +81,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const inputRef = useRef<HTMLInputElement>(null);
 
   const refreshCache = useCallback(async () => {
-    setCached({ fast: await isModelCached(SEPARATION_MODELS.fast), hq: await isModelCached(SEPARATION_MODELS.hq) });
+    setCached(await isModelCached(SEPARATION_MODEL));
   }, []);
 
   useEffect(() => {
@@ -111,7 +107,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
     if (!f) return;
     jobRef.current?.cancel();
     stopPlayback();
-    setStems(null); setSong(null); setSent(false); setDiagnostic(null); decodeMs.current = null;
+    setStems(null); setSong(null); setSent(false); decodeMs.current = null;
     setFile(f);
     setPhase({ k: "decoding" });
     try {
@@ -126,7 +122,7 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
     }
   }, [stopPlayback]);
 
-  const model = SEPARATION_MODELS[mode];
+  const model = SEPARATION_MODEL;
   const backend = device?.webgpu ? "webgpu" : "wasm";
   const guard = device ? safeguard(model, device, song?.duration ?? null) : { allowed: true, warning: null };
   const est = song && device ? estimateSeconds(model, backend, song.duration, device.mobile) : null;
@@ -134,10 +130,10 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   const start = useCallback(() => {
     if (!song || !device) return;
     stopPlayback();
-    setStems(null); setSent(false); setDiagnostic(null);
+    setStems(null); setSent(false);
     setPhase({ k: "running", p: null });
     if (typeof navigator !== "undefined" && navigator.storage?.persist) void navigator.storage.persist().catch(() => {});
-    const job = runSeparation(song, model, device.webgpu ? "webgpu" : "wasm", (p) => setPhase({ k: "running", p }), { profiling, decodeMs: decodeMs.current, onReport: setDiagnostic });
+    const job = runSeparation(song, model, device.webgpu ? "webgpu" : "wasm", (p) => setPhase({ k: "running", p }), { profiling: false, decodeMs: decodeMs.current, onReport: () => {} });
     jobRef.current = job;
     job.promise.then(
       (r) => {
@@ -154,13 +150,12 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
         void refreshCache();
       },
     );
-  }, [song, device, model, stopPlayback, refreshCache, profiling]);
+  }, [song, device, model, stopPlayback, refreshCache]);
 
   const cancel = useCallback(() => {
     const j = jobRef.current;
     jobRef.current = null;
     j?.cancel();
-    setDiagnostic(d => d ? { ...d, status: "cancelled" } : null);
     setPhase(song ? { k: "ready" } : { k: "empty" });
   }, [song]);
 
@@ -211,13 +206,13 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
   let fraction = 0;
   if (p?.phase === "download") {
     fraction = p.total ? p.loaded / p.total : 0;
-    progressText = `Downloading ${model.label.toLowerCase()} model · ${fmtMB(p.loaded)} of ${fmtMB(p.total)} (first use only)`;
+    progressText = `Downloading separation files · ${fmtMB(p.loaded)} of ${fmtMB(p.total)} (first use only)`;
   } else if (p?.phase === "loading") {
-    progressText = `Starting the model on the ${p.backend === "webgpu" ? "GPU" : "processor"}…`;
+    progressText = `Getting ready to separate…`;
   } else if (p?.phase === "separating") {
     fraction = p.done / p.total;
-    const rem = remainingSeconds(p.done, p.total, p.elapsedS);
-    progressText = `Separating · segment ${p.done} of ${p.total}${rem !== null ? ` · about ${fmtMinutes(rem)} left` : ""}`;
+    const rem = p.remainingS;
+    progressText = `Separating · ${Math.round(fraction * 100)}%${rem !== null ? ` · about ${fmtMinutes(rem)} left` : ""}`;
   }
 
   return (
@@ -275,41 +270,9 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
               />
             </div>
 
-            <div role="radiogroup" aria-label="Separation quality" className="grid gap-2 sm:grid-cols-2">
-              {(["fast", "hq"] as SeparationMode[]).map((m) => {
-                const md = SEPARATION_MODELS[m];
-                const g = device ? safeguard(md, device, song?.duration ?? null) : { allowed: true, warning: null };
-                const e = song && device ? estimateSeconds(md, backend, song.duration, device.mobile) : null;
-                const sel = mode === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    role="radio"
-                    aria-checked={sel}
-                    disabled={!g.allowed}
-                    data-testid={`separation-mode-${m}`}
-                    onClick={() => setMode(m)}
-                    className={`grid gap-1 border px-3 py-2 text-left font-mono text-[12px] ${sel ? "border-[var(--ink)]" : "border-[var(--bench-line)]"} disabled:opacity-50`}
-                  >
-                    <span className="flex items-center gap-2 uppercase tracking-[0.12em]">
-                      <span className={sel ? "text-[var(--signal)]" : "text-[var(--ink-faint)]"}>{sel ? "●" : "○"}</span>
-                      {md.label}
-                    </span>
-                    <span className="text-[var(--ink-dim)]">{md.note}</span>
-                    <span className="text-[var(--ink-faint)]">
-                      {cached[m] ? "model downloaded" : `${fmtMB(md.sizeBytes)} one-time download`}
-                      {e ? ` · est. ${fmtRange(e)}` : ""}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
             {song && device && est && (
               <p className="font-mono text-[12px] leading-relaxed text-[var(--ink)]" data-testid="separation-estimate">
-                Estimated time for this {fmtDur(song.duration)} song in {model.label} mode: <strong>{fmtRange(est)}</strong>
-                {" "}on the {backend === "webgpu" ? "GPU" : "processor"}. Fast desktops land near the low end. You can cancel at any time.
+                Estimated processing time: <strong>{fmtRange(est)}</strong>. The estimate updates while your song is processed.
               </p>
             )}
             {guard.warning && (
@@ -326,40 +289,24 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
                 disabled={disabled || !song || !device || !guard.allowed}
                 onClick={start}
               >
-                {stems ? "Separate again" : "Separate stems"}
+                SEPARATE STEMS
               </button>
             ) : (
               <button type="button" className="st-btn" data-testid="separation-cancel" onClick={cancel}>
                 <X size={14} strokeWidth={1.5} /> Cancel
               </button>
             )}
-            {(cached.fast || cached.hq) && !running && (
+            {cached && !running && (
               <button
                 type="button"
                 className="st-btn st-btn--quiet"
                 data-testid="separation-clear-models"
-                onClick={() => void clearModels([SEPARATION_MODELS.fast, SEPARATION_MODELS.hq]).then(refreshCache)}
+                onClick={() => void clearModels([SEPARATION_MODEL]).then(refreshCache)}
               >
-                Remove downloaded models
+                Clear downloaded files
               </button>
             )}
           </div>
-
-          <label className="flex items-center gap-2 font-mono text-[11px] text-[var(--ink-dim)]">
-            <input type="checkbox" data-testid="separation-profile" checked={profiling} disabled={running} onChange={e => setProfiling(e.target.checked)} />
-            Detailed GPU profiling (next run; adds measurement overhead)
-          </label>
-          {diagnostic && (
-            <details className="font-mono text-[11px] text-[var(--ink-dim)]" data-testid="separation-diagnostics">
-              <summary>Performance diagnostics · {diagnostic.attempts.at(-1)?.sessionBackend ?? "initializing"}</summary>
-              {diagnostic.attempts.some(a => a.error) && <p className="mt-2 text-[var(--signal)]">GPU attempt failed; see attempt errors and the active provider below.</p>}
-              <p className="my-2">Local report only. No audio or file names. Unknown timings are null, not zero.</p>
-              <button type="button" className="st-btn" data-testid="separation-diagnostic-download" onClick={() => saveBlob(new TextEncoder().encode(JSON.stringify({ ...diagnostic, summary: timingSummary(diagnostic) }, null, 2)), "stem-tape-separation-diagnostics.json", "application/json")}>
-                Download diagnostic report
-              </button>
-              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all" data-testid="separation-diagnostic-json">{JSON.stringify({ ...diagnostic, summary: timingSummary(diagnostic) }, null, 2)}</pre>
-            </details>
-          )}
 
           {running && (
             <div className="grid gap-2" data-testid="separation-progress" aria-live="polite">
@@ -376,9 +323,6 @@ export function SeparationDrawer({ onPrepare, disabled }: { onPrepare: (stems: S
 
           {stems && (
             <div className="grid gap-2" data-testid="separation-results">
-              {phase.k === "done" && phase.fellBack && (
-                <p className="font-mono text-[12px] text-[var(--ink-dim)]">GPU acceleration was unavailable, so this ran on the processor.</p>
-              )}
               {MODEL_STEMS.map((k, i) => (
                 <div key={k} className="up-row" data-testid={`separated-${k}`}>
                   <span className="up-row__n">{String(i + 1).padStart(2, "0")}</span>

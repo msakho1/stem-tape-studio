@@ -50,14 +50,7 @@ export interface Safeguard {
 export function safeguard(model: SeparationModel, dev: DeviceInfo, durationS: number | null): Safeguard {
   const backend: Backend = dev.webgpu ? "webgpu" : "wasm";
   const peak = model.peakGB[backend];
-  if (model.mode === "hq" && dev.ios) {
-    return { allowed: false, warning: "High quality needs more memory than iPhone and iPad browsers allow a page. Use Fast, or a computer." };
-  }
-  if (model.mode === "hq" && dev.deviceMemoryGB !== null && dev.deviceMemoryGB < 8) {
-    return { allowed: false, warning: `High quality needs about ${peak} GB of memory; this device reports ${dev.deviceMemoryGB} GB. Use Fast.` };
-  }
   const warnings: string[] = [];
-  if (!dev.webgpu) warnings.push("This browser has no GPU acceleration, so separation runs on the processor and is slower.");
   if (dev.mobile) warnings.push("On phones, keep this tab open and in front; the browser may stop it if memory runs low.");
   if (durationS !== null && durationS > 600) warnings.push("Long recording: expect a long run, and close other tabs first.");
   return { allowed: true, warning: warnings.length ? warnings.join(" ") : null };

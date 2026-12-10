@@ -4,6 +4,16 @@ import { createDiagnostics, SegmentRecorder, timingSummary, type AttemptTiming }
 const attempt = (): AttemptTiming => ({ backend: 'webgpu', sessionBackend: 'webgpu', initializationMs: 60000, pipelineMs: null, beforeFirstSegmentMs: null, totalSegments: 0, segments: [], error: null });
 
 describe('separation performance evidence', () => {
+  it('accumulates all four graph runs within a segment without counting them as preprocessing', () => {
+    const a = attempt(), recorder = new SegmentRecorder(a);
+    recorder.begin(1, 1, 0);
+    for (let i = 0; i < 4; i++) {
+      recorder.inferenceStart(10 + i * 100, 100);
+      recorder.inferenceEnd(10 + i * 100, 110 + i * 100, 200);
+    }
+    recorder.finish(450);
+    expect(a.segments[0]).toMatchObject({ preprocessingMs: 10, inferenceMs: 400, reconstructionMs: 40, totalMs: 450, inputBytes: 400, outputBytes: 800 });
+  });
   it('does not count a started or merely inferred segment as completed', () => {
     const a = attempt(), recorder = new SegmentRecorder(a);
     recorder.begin(1, 3, 60000);

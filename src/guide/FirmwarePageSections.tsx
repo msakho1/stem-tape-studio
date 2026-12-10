@@ -349,7 +349,7 @@ export function HardwareGuide() {
           </div>
           {s.id === "songs" && (
             <div className="mt-3">
-              <Link to="/device" className="st-btn st-btn--primary">
+              <Link to="/device" reloadDocument className="st-btn st-btn--primary">
                 Open STEM TAPE Companion
               </Link>
             </div>
@@ -370,7 +370,7 @@ export function CompanionSection() {
         a computer.
       </p>
       <div className="mt-4">
-        <Link to="/device" className="st-btn st-btn--primary">
+        <Link to="/device" reloadDocument className="st-btn st-btn--primary">
           Open STEM TAPE Companion
         </Link>
       </div>

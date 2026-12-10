@@ -1,20 +1,20 @@
-import type { ModelStem } from "./models";
+import type { ModelFile, ModelStem } from "./models";
 import type { Backend } from "./estimate";
 import type { SeparationDiagnostics } from "./diagnostics";
 
 export type ToWorker = {
-  type: "run";
-  url: string;
-  sha256: string;
-  sizeBytes: number;
-  preset: "scnet" | "scnet-large";
+  type: "run" | "probe";
+  files: ModelFile[];
+  preset: "scnet" | "umxhq";
   backend: Backend;
+  threads: number;
   sampleRate: number;
   channels: Float32Array[];
   profiling: boolean;
 };
 
 export type FromWorker =
+  | { type: "probe-result"; measurement: import("./provider").ProviderMeasurement; threads: number }
   | { type: "diagnostics"; report: SeparationDiagnostics }
   | { type: "download"; loaded: number; total: number }
   | { type: "loading"; backend: Backend }

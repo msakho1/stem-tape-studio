@@ -16,7 +16,7 @@ function SiteNav({ active, className }: { active: SiteTab; className: string }) 
           firmware
         </span>
       ) : (
-        <Link to="/firmware" className="st-tab">
+        <Link to="/firmware" reloadDocument={active === "uploader"} className="st-tab">
           firmware
         </Link>
       )}
@@ -25,7 +25,7 @@ function SiteNav({ active, className }: { active: SiteTab; className: string }) 
           uploader
         </span>
       ) : (
-        <Link to="/device" className="st-tab">
+        <Link to="/device" reloadDocument className="st-tab">
           uploader
         </Link>
       )}
@@ -34,7 +34,7 @@ function SiteNav({ active, className }: { active: SiteTab; className: string }) 
           buy an sp-1
         </span>
       ) : (
-        <Link to="/shop" className="st-tab">
+        <Link to="/shop" reloadDocument={active === "uploader"} className="st-tab">
           buy an sp-1
         </Link>
       )}
@@ -43,7 +43,7 @@ function SiteNav({ active, className }: { active: SiteTab; className: string }) 
           about
         </span>
       ) : (
-        <Link to="/about" className="st-tab">
+        <Link to="/about" reloadDocument={active === "uploader"} className="st-tab">
           about
         </Link>
       )}
@@ -74,12 +74,12 @@ export function SiteHeader({
         </p>
         <div className="flex shrink-0 items-center gap-4">
           <SiteNav active={active} className="hidden items-center gap-6 lg:flex" />
-          <SupportButton />
+          <SupportButton reloadDocument={active === "uploader"} />
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3 px-4 pb-3 pt-2 md:px-8 md:pb-4">
         <div className="flex items-center gap-3">
-          <Link to="/" aria-label="Stem Tape home">
+          <Link to="/" reloadDocument={active === "uploader"} aria-label="Stem Tape home">
             <img
               src={stemTapeLogo.url}
               alt="Stem Tape logo"

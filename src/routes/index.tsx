@@ -214,7 +214,7 @@ function LabPage() {
               <span className="st-tab" data-on>
                 instrument
               </span>
-              <Link to="/device" className="st-tab">
+              <Link to="/device" reloadDocument className="st-tab">
                 uploader
               </Link>
               <Link to="/firmware" className="st-tab">
@@ -274,7 +274,7 @@ function LabPage() {
             <span className="st-tab" data-on>
               instrument
             </span>
-            <Link to="/device" className="st-tab">
+            <Link to="/device" reloadDocument className="st-tab">
               uploader
             </Link>
             <Link to="/firmware" className="st-tab">

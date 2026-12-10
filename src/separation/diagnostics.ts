@@ -77,13 +77,13 @@ export class SegmentRecorder {
   }
   inferenceStart(now: number, bytes: number) {
     if (!this.current) return;
-    this.current.preprocessingMs = now - this.start;
-    this.current.inputBytes = bytes;
+    this.current.preprocessingMs ??= now - this.start;
+    this.current.inputBytes += bytes;
   }
   inferenceEnd(start: number, now: number, bytes: number) {
     if (!this.current) return;
-    this.current.inferenceMs = now - start;
-    this.current.outputBytes = bytes;
+    this.current.inferenceMs = (this.current.inferenceMs ?? 0) + now - start;
+    this.current.outputBytes += bytes;
     this.runEnd = now;
   }
   finish(now: number) {

@@ -1,23 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { encodeWav24, peaks } from "../wav";
 import { estimateSeconds, remainingSeconds, safeguard, type DeviceInfo } from "../estimate";
-import { DEFAULT_MODE, MODEL_STEMS, SEPARATION_MODELS, STEM_TO_SLOT } from "../models";
+import { MODEL_STEMS, SEPARATION_MODEL, STEM_TO_SLOT } from "../models";
 import { STEM_ORDER } from "@/sp1/prepare";
 
 const desktop: DeviceInfo = { webgpu: true, deviceMemoryGB: 8, ios: false, mobile: false };
 
 describe("separation models", () => {
-  it("defaults to Fast (SCNet)", () => {
-    expect(DEFAULT_MODE).toBe("fast");
-    expect(SEPARATION_MODELS.fast.preset).toBe("scnet");
-    expect(SEPARATION_MODELS.hq.preset).toBe("scnet-large");
-  });
-  it("pins the published SHA-256 and sizes", () => {
-    expect(SEPARATION_MODELS.fast.sha256).toBe("98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845");
-    expect(SEPARATION_MODELS.hq.sha256).toBe("b2dc586a1e0e6c0afe4915e9057ea29111397b7bbf589edc3d85de91de79cd72");
-    expect(SEPARATION_MODELS.fast.sizeBytes).toBe(12900277);
-    expect(SEPARATION_MODELS.hq.sizeBytes).toBe(45082486);
-    for (const m of Object.values(SEPARATION_MODELS)) expect(m.url.startsWith("/__l5e/assets-v1/")).toBe(true);
+  it("exposes exactly one commercially permissible four-stem model", () => {
+    expect(SEPARATION_MODEL.preset).toBe("scnet");
+    expect(SEPARATION_MODEL.sha256).toBe("98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845");
+    expect(SEPARATION_MODEL.sizeBytes).toBe(12900277);
+    expect(SEPARATION_MODEL.url.startsWith("/__l5e/assets-v1/")).toBe(true);
   });
   it("maps every model stem onto a distinct SP-1 slot", () => {
     const slots = MODEL_STEMS.map((k) => STEM_TO_SLOT[k]);
@@ -28,10 +22,9 @@ describe("separation models", () => {
 
 describe("estimates", () => {
   it("scales with duration and the reported real-time factor", () => {
-    const e = estimateSeconds(SEPARATION_MODELS.fast, "webgpu", 240, false);
+    const e = estimateSeconds(SEPARATION_MODEL, "webgpu", 240, false);
     expect(e.low).toBeCloseTo(218.4);
     expect(e.high).toBeCloseTo(655.2);
-    expect(estimateSeconds(SEPARATION_MODELS.hq, "wasm", 100, true).high).toBeCloseTo(3900);
   });
   it("projects remaining time from measured segments", () => {
     expect(remainingSeconds(0, 10, 5)).toBeNull();
@@ -41,20 +34,12 @@ describe("estimates", () => {
 });
 
 describe("device safeguards", () => {
-  it("never blocks Fast", () => {
+  it("does not impose artificial limits", () => {
     for (const d of [desktop, { ...desktop, ios: true, mobile: true }, { ...desktop, deviceMemoryGB: 2, webgpu: false }])
-      expect(safeguard(SEPARATION_MODELS.fast, d, 3600).allowed).toBe(true);
+      expect(safeguard(SEPARATION_MODEL, d, 3600).allowed).toBe(true);
   });
-  it("blocks High quality on iOS and on devices reporting under 8 GB", () => {
-    expect(safeguard(SEPARATION_MODELS.hq, { ...desktop, ios: true, mobile: true }, 200).allowed).toBe(false);
-    expect(safeguard(SEPARATION_MODELS.hq, { ...desktop, deviceMemoryGB: 4 }, 200).allowed).toBe(false);
-    expect(safeguard(SEPARATION_MODELS.hq, desktop, 200).allowed).toBe(true);
-    expect(safeguard(SEPARATION_MODELS.hq, { ...desktop, deviceMemoryGB: null }, 200).allowed).toBe(true);
-  });
-  it("warns without blocking when there is no GPU", () => {
-    const g = safeguard(SEPARATION_MODELS.fast, { ...desktop, webgpu: false }, 200);
-    expect(g.allowed).toBe(true);
-    expect(g.warning).toMatch(/slower/);
+  it("does not block local separation when GPU acceleration is absent", () => {
+    expect(safeguard(SEPARATION_MODEL, { ...desktop, webgpu: false }, 200).allowed).toBe(true);
   });
 });
 
@@ -94,6 +79,6 @@ describe("privacy: separation opens no network path for audio", () => {
     const worker = src.find(([f]) => f === "separation.worker.ts")?.[1] ?? "";
     expect(worker.match(/fetchModel\(/g)?.length).toBe(1);
     expect(worker).toMatch(/fetchModel\(url,/);
-    expect(worker).toMatch(/new URL\(job\.url/);
+    expect(worker).toMatch(/new URL\(file\.url/);
   });
 });

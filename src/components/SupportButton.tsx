@@ -15,7 +15,7 @@ function SupportMark() {
 }
 
 /** Support choices lead to on-site Stripe payment entry. */
-export function SupportButton() {
+export function SupportButton({ reloadDocument = false }: { reloadDocument?: boolean }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -45,6 +45,7 @@ export function SupportButton() {
               <Link
                 key={t.label}
                 to="/support"
+                reloadDocument={reloadDocument}
                 search={{amount:String(t.amount/100)}}
                 className="flex items-baseline justify-between gap-2 border border-[var(--bench-line)] px-2 py-1 text-left"
                 onClick={() => setOpen(false)}
@@ -53,7 +54,7 @@ export function SupportButton() {
                 <span className="font-mono text-[9px] text-[var(--ink-faint)]">{t.note}</span>
               </Link>
             ))}
-            <Link to="/support" search={{amount:""}} onClick={()=>setOpen(false)} className="border border-[var(--bench-line)] px-2 py-2 font-mono text-[10px]">custom amount</Link>
+            <Link to="/support" reloadDocument={reloadDocument} search={{amount:""}} onClick={()=>setOpen(false)} className="border border-[var(--bench-line)] px-2 py-2 font-mono text-[10px]">custom amount</Link>
           </div>
           <p className="mt-2 font-mono text-[9px] text-[var(--ink-faint)]">
             Secure on-site payment through Stripe. Voluntary project support, not a charitable donation.

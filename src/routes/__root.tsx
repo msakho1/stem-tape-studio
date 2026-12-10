@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
@@ -117,6 +118,7 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const onUploader = useRouterState({ select: (s) => s.location.pathname === "/device" });
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -124,7 +126,7 @@ function RootComponent() {
       <Outlet />
       <footer className="border-t border-[var(--bench-line)] bg-[var(--bench)] px-4 py-5 md:px-8">
         <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-[var(--ink-faint)]">
-          <Link to="/contact" className="st-link">report a bug / contact</Link>
+          <Link to="/contact" reloadDocument={onUploader} className="st-link">report a bug / contact</Link>
         </p>
       </footer>
     </QueryClientProvider>

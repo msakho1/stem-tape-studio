@@ -2,6 +2,12 @@ import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/r
 
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+import { isolateUploader } from "./separation/isolation";
+
+const separationIsolation = createMiddleware().server(async ({ request, next }) => {
+  const result = await next();
+  return { ...result, response: isolateUploader(request, result.response) };
+});
 
 const errorMiddleware = createMiddleware().server(async ({ request, next }) => {
   if (new URL(request.url).pathname.startsWith("/lovable/")) {
@@ -30,5 +36,5 @@ const csrfMiddleware = createCsrfMiddleware({
 
 export const startInstance = createStart(() => ({
   functionMiddleware: [attachSupabaseAuth],
-  requestMiddleware: [errorMiddleware, csrfMiddleware],
+  requestMiddleware: [separationIsolation, errorMiddleware, csrfMiddleware],
 }));
