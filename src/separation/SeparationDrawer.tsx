@@ -247,7 +247,7 @@ export function SeparationDrawer({ onPrepare, disabled, openRequest = 0 }: { onP
           onClick={() => setOpen((o) => !o)}
         >
           <span className="up-card__num">◐</span>
-          <span className="up-card__title">stem separation</span>
+          <span className="up-card__title">FREE STEM SEPARATION</span>
         </button>
         <div className="ml-auto flex items-center gap-2">
           <HowToGetWavLink />
