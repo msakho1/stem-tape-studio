@@ -30,7 +30,8 @@ export type HwSectionId =
   | "effects"
   | "scratching"
   | "songs"
-  | "device";
+  | "device"
+  | "transitions";
 
 export const HW_SECTIONS: { id: HwSectionId; n: string; title: string }[] = [
   { id: "getting-started", n: "01", title: "Getting started" },
@@ -41,6 +42,7 @@ export const HW_SECTIONS: { id: HwSectionId; n: string; title: string }[] = [
   { id: "scratching", n: "06", title: "Scratching & scrubbing" },
   { id: "songs", n: "07", title: "Song management" },
   { id: "device", n: "08", title: "Device management" },
+  { id: "transitions", n: "09", title: "Live song transitions & mashups" },
 ];
 
 export type HwStatus = "validated" | "implemented";
@@ -63,6 +65,8 @@ export interface HardwareLesson {
 }
 
 export const HW_FIRMWARE_BUILD = "st78";
+/** Live song transitions shipped in ST84; source: the ST84 release instructions. */
+export const HW_TRANSITIONS_BUILD = "st84";
 
 /* ---------- st78 song-navigation LED confirmations (Track row only) ---------- */
 /** Exact firmware frames, levels 0…255, from the st78 song-library documentation §8.2. */
@@ -1167,6 +1171,134 @@ const L: HardwareLesson[] = [
         { at: 500, press: ["track-1", "track-4"], caption: "hold Track 1 + 4" },
         { at: 1500, caption: "plug in USB — one Track light: bootloader" },
         { at: 3200, release: ["track-1", "track-4"] },
+      ],
+    },
+  },
+  /* ---------------- 09 Live song transitions & mashups ---------------- */
+  {
+    id: "transition-arm",
+    section: "transitions",
+    title: "Arm a transition",
+    gesture: "Hold VOL+ ~1 s, then hold FUNCTION until the Track lights cycle",
+    startState: "Playing",
+    controls: ["volume-plus", "function"],
+    copy: [
+      "Press and hold VOLUME UP for approximately one second.",
+      "While continuing to hold VOLUME UP, press and hold FUNCTION until the track LEDs cycle.",
+      "Release both buttons.",
+      "STEM TAPE automatically matches the tempo of the incoming song to the currently playing song.",
+    ],
+    firmwareRef: "ST84 · Arm a transition",
+    firmwareVersion: HW_TRANSITIONS_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 5200,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 400, press: ["volume-plus"], caption: "1 · hold VOL+" },
+        { at: 1400, press: ["function"], caption: "2 · keep holding VOL+, hold FUNCTION" },
+        { at: 2000, leds: { track: CHASE }, caption: "track lights cycle — transition armed" },
+        { at: 3200, release: ["volume-plus", "function"], leds: PLAYING, caption: "3 · release both — tempo matched" },
+      ],
+    },
+  },
+  {
+    id: "transition-perform",
+    section: "transitions",
+    title: "Perform a transition",
+    gesture: "Hold rocker UP / DOWN, release to settle",
+    startState: "Transition armed",
+    controls: ["rocker"],
+    copy: [
+      "Hold the rocker UP to progressively introduce stems from the incoming song.",
+      "Hold the rocker DOWN to progressively restore stems from the outgoing song.",
+      "Release the rocker to settle into a stable mashup.",
+      "Stems transition in the following order: drums, bass, instruments and vocals.",
+    ],
+    firmwareRef: "ST84 · Perform a transition",
+    firmwareVersion: HW_TRANSITIONS_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 6000,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 400, rocker: 1, caption: "hold UP — drums, then bass come in" },
+        { at: 2400, rocker: 0, caption: "release — stable mashup" },
+        { at: 3400, rocker: -1, caption: "hold DOWN — outgoing stems return" },
+        { at: 4600, rocker: 0, caption: "release — settle" },
+      ],
+    },
+  },
+  {
+    id: "transition-mashup",
+    section: "transitions",
+    title: "Perform a live mashup",
+    gesture: "Release the rocker mid-transition",
+    startState: "Transition in progress",
+    controls: ["rocker"],
+    copy: [
+      "Release the rocker before completing the transition to perform with stems from both songs simultaneously. Individual volume control, scratching, reversal, looping and live effects remain available.",
+    ],
+    firmwareRef: "ST84 · Perform a live mashup",
+    firmwareVersion: HW_TRANSITIONS_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 4000,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 400, rocker: 1, caption: "hold UP" },
+        { at: 1600, rocker: 0, caption: "release early — both songs play together" },
+      ],
+    },
+  },
+  {
+    id: "transition-complete",
+    section: "transitions",
+    title: "Complete a transition",
+    gesture: "Hold rocker UP until all four stems have moved",
+    startState: "Transition armed or in progress",
+    controls: ["rocker"],
+    copy: [
+      "Hold the rocker UP until all four stems have transitioned to the incoming song. The incoming song retains its matched tempo, which can then be adjusted using the standard pitch controls.",
+    ],
+    firmwareRef: "ST84 · Complete a transition",
+    firmwareVersion: HW_TRANSITIONS_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 5600,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 400, rocker: 1, caption: "hold UP — drums" },
+        { at: 1400, caption: "bass" },
+        { at: 2400, caption: "instruments" },
+        { at: 3400, caption: "vocals — transition complete" },
+        { at: 4000, rocker: 0, caption: "release — incoming song at matched tempo" },
+      ],
+    },
+  },
+  {
+    id: "transition-cancel",
+    section: "transitions",
+    title: "Cancel a transition",
+    gesture: "Hold VOL− ~1 s, then hold FUNCTION",
+    startState: "Transition armed or in progress",
+    controls: ["volume-minus", "function"],
+    copy: [
+      "Press and hold VOLUME DOWN for approximately one second.",
+      "While continuing to hold VOLUME DOWN, press and hold FUNCTION to initiate cancellation.",
+      "Release both buttons.",
+      "STEM TAPE progressively restores the original song.",
+    ],
+    firmwareRef: "ST84 · Cancel a transition",
+    firmwareVersion: HW_TRANSITIONS_BUILD,
+    status: "implemented",
+    timeline: {
+      duration: 4800,
+      initialLeds: PLAYING,
+      steps: [
+        { at: 400, press: ["volume-minus"], caption: "1 · hold VOL−" },
+        { at: 1400, press: ["function"], caption: "2 · keep holding VOL−, hold FUNCTION — cancelling" },
+        { at: 2800, release: ["volume-minus", "function"], caption: "3 · release both — original song restored" },
       ],
     },
   },

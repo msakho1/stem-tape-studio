@@ -9,8 +9,8 @@ import { formatSize } from "@/device/formatSize";
  * Builds still in hardware validation are listed with status "validation" and
  * are never offered for download.
  */
-import st82Asset from "@/assets/STEM_TAPE_ST82.bin.asset.json";
-import st82ZipAsset from "@/assets/STEM_TAPE_ST82.zip.asset.json";
+import st84Asset from "@/assets/STEM_TAPE_ST84.bin.asset.json";
+import st84ZipAsset from "@/assets/STEM_TAPE_ST84.zip.asset.json";
 
 export type FirmwareStatus = "approved" | "validation";
 
@@ -33,19 +33,19 @@ export interface FirmwareRelease {
 
 export const FIRMWARE_RELEASES: readonly FirmwareRelease[] = [
   {
-    version: "ST82",
-    buildTag: "st82",
+    version: "ST84",
+    buildTag: "st84",
     status: "approved",
-    releaseDate: "2026-12-09",
-    fileName: "STEM_TAPE_ST82.bin",
-    url: st82Asset.url,
-    sizeBytes: 162632,
-    sha256: "7e472c49e46e26965ab90d3081366bd7cff87a535483bb90063acc838a107a50",
+    releaseDate: "2026-12-10",
+    fileName: "STEM_TAPE_ST84.bin",
+    url: st84Asset.url,
+    sizeBytes: 178568,
+    sha256: "60cca8f5d0a1312e1f13759fb60ee9f3d0fa357ad52ec1bee397c1a00c637ead",
     archive: {
-      fileName: "STEM_TAPE_ST82.zip",
-      url: st82ZipAsset.url,
-      sizeBytes: st82ZipAsset.size,
-      sha256: "9cfc408ec775e2bce7eda333ac1b5276371fcb15bc4192218e3e362c97bf6d51",
+      fileName: "STEM_TAPE_ST84.zip",
+      url: st84ZipAsset.url,
+      sizeBytes: st84ZipAsset.size,
+      sha256: "8f05031ef9feb3046fbad89d3e5cef73f7e8144eced8669bd8056f60a2ad6467",
     },
     device: "SP-1",
     notes: [

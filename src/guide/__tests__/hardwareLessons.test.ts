@@ -17,11 +17,11 @@ describe("hardware lesson definitions", () => {
     for (const l of HARDWARE_LESSONS) {
       expect(HW_SECTIONS.map((s) => s.id)).toContain(l.section);
       expect(l.firmwareRef.length).toBeGreaterThan(0);
-      expect(l.firmwareVersion).toBe("st78");
+      expect(l.firmwareVersion).toBe(l.section === "transitions" ? "st84" : "st78");
       expect(l.copy.length).toBeGreaterThan(0);
     }
   });
-  it("all eight sections have lessons", () => {
+  it("every section has lessons", () => {
     for (const s of HW_SECTIONS) expect(HARDWARE_LESSONS.some((l) => l.section === s.id)).toBe(true);
   });
   it("excludes Web-only, inherited and planned features", () => {

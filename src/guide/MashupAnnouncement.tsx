@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 /**
- * Announcement for the upcoming live transitions / mashups firmware feature.
+ * Announcement for the live transitions / mashups firmware feature.
  * Canvas animation: two songs (4 stems each) converge into 4 output lanes.
  * Output lanes swap source stem by stem: drums, bass, instruments, vocals.
  */
@@ -187,9 +187,9 @@ export function MashupAnnouncement() {
 
   return (
     <section className="st-section mb-8 w-full" aria-labelledby="mashup-title" data-testid="mashup-announcement">
-      <p className="st-section__title" style={{ color: "var(--signal)" }}>next firmware update</p>
+      <p className="st-section__title" style={{ color: "var(--signal)" }}>now available · ST84</p>
       <h2 id="mashup-title" className="font-mono text-[18px] uppercase leading-tight tracking-tight text-[var(--ink)] md:text-[22px]">
-        Coming Soon — Live Song Transitions &amp; Mashups
+        Live Song Transitions &amp; Mashups
       </h2>
       <p className="mt-2 font-mono text-[13px] text-[var(--ink)]">Two songs. Four stems. Endless combinations.</p>
 
@@ -214,7 +214,6 @@ export function MashupAnnouncement() {
         </p>
         <p className="m-0">All running natively on the original SP-1 hardware.</p>
         <p className="m-0 text-[var(--ink)]">A pocket-sized DJ deck, reimagined.</p>
-        <p className="m-0 text-[10px] uppercase tracking-[0.16em] text-[var(--ink-faint)]">Coming in soon the next firmware update.</p>
       </div>
     </section>
   );
