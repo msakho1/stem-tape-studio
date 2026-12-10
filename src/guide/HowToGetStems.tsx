@@ -69,7 +69,7 @@ export function HowToGetStemsLink() {
     <Dialog>
       <DialogTrigger asChild>
         <button type="button" className="ml-auto font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--ink-dim)] underline underline-offset-2 hover:text-[var(--ink)]">
-          {"\n"}
+          Don’t know how to get stems? Click here
         </button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg overflow-y-auto rounded-none border-[var(--ink)] bg-[var(--bench,white)]">
