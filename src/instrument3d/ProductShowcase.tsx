@@ -128,7 +128,7 @@ export function ProductShowcase() {
             <section key={chapter.title} className={i === 0 && !failed ? "st-story__chapter st-story__chapter--intro" : "st-story__chapter"} aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
               <div className="st-story__copy">
                 <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / {String(SHOWCASE_CHAPTERS.length).padStart(2, "0")}</span>{chapter.label}</p>
-                {i === 0 ? <h1 id={`chapter-${i}`}>{chapter.title}<span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}
+                {i === 0 ? <h1 id={`chapter-${i}`}><span className="st-story__name">{chapter.title}</span><span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}
                 <p className="st-story__body">{chapter.body}</p>
               </div>
             </section>
