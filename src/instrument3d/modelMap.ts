@@ -184,3 +184,45 @@ export function springStep(
   }
   return true;
 }
+
+// ------------------------------------------------------------ tutorials ----
+
+/** One moment of a gesture demonstration, as the model should show it. */
+export interface TutorialFrame {
+  /** Buttons and rocker halves held down. */
+  pressed: readonly Control[];
+  /** Controls to tint so a sub-millimetre press reads at card size. */
+  highlight: readonly Control[];
+  /** Fader positions 0..1. */
+  faders: readonly number[];
+  /** Eight LED levels 0..1 in PHYSICAL_LED_MAP order (track 1-4, side 1-4). */
+  leds: readonly number[];
+  /** Marker for a held stem volume (soft takeover). */
+  ghost?: { i: number; pos: number } | null;
+}
+
+export interface ViewFocus {
+  controls: readonly { control: Control; weight: number }[];
+  /** The demonstration is read from the side LEDs on the PLAY rail. */
+  sideLeds?: boolean;
+}
+
+/** The instrument's playing angle: camera direction from the body centre. */
+export const PLAY_VIEW: Vec3 = [0.06, 1, -0.2];
+
+/**
+ * Default camera direction for a tutorial: lean toward whichever edge carries
+ * the controls being taught. PLAY/FUNCTION and the side LEDs are on +x, the
+ * rocker on -x, VOL on -z; track buttons and faders are on the top face.
+ */
+export function viewDirFor(focus: ViewFocus): Vec3 {
+  let x = PLAY_VIEW[0];
+  let z = PLAY_VIEW[2];
+  for (const { control, weight } of focus.controls) {
+    if (control === "play" || control === "function") x += 0.5 * weight;
+    else if (control === "rocker-fwd" || control === "rocker-rwd") x -= 0.6 * weight;
+    else if (control === "volume-minus" || control === "volume-plus") z -= 0.5 * weight;
+  }
+  if (focus.sideLeds) x += 0.3;
+  return [Math.max(-0.62, Math.min(0.62, x)), 1, Math.max(-0.7, Math.min(-0.2, z))];
+}

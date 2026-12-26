@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { InstrumentSurface } from "@/instrument3d/InstrumentSurface";
 import { KeyboardPanel } from "@/device/KeyboardPanel";
 import { ControlsGuide, LESSONS } from "@/device/ControlsGuide";
-import { Sp1GuideIllustration } from "@/device/Sp1GuideIllustration";
+import { GuideIllustration3D } from "@/instrument3d/TutorialIllustrations";
 import { HeadsStatus } from "@/device/HeadsStatus";
 import { Sp1DiagnosticDrawer } from "@/device/Sp1DiagnosticDrawer";
 import { SupportButton } from "@/components/SupportButton";
@@ -456,7 +456,7 @@ export function LabPage() {
                 open={openLessons.has(l.id)}
                 onToggle={() => setOpenLessons((cur) => toggleLesson(cur, l.id))}
               >
-                <Sp1GuideIllustration highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
+                <GuideIllustration3D highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
                 <p className="mt-2 font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">{l.body}</p>
               </LessonDrawer>
             ))}

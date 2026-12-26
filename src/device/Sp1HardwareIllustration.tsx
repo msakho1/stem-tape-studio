@@ -21,9 +21,12 @@ const REST_MS = 900;
 export const Sp1HardwareIllustration = memo(function Sp1HardwareIllustration({
   timeline,
   label,
+  showCaption = true,
 }: {
   timeline: HwTimeline;
   label: string;
+  /** False when a parent draws the caption (3D tutorial fallback). */
+  showCaption?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [t, setT] = useState(0);
@@ -103,12 +106,14 @@ export const Sp1HardwareIllustration = memo(function Sp1HardwareIllustration({
           )}
         </svg>
       </div>
-      <figcaption className="mt-2 min-h-[2.4em] text-center font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--ink-dim)]">
-        {f.caption || "\u00a0"}
-        {timeline.timingNote && (
-          <span className="mt-1 block normal-case tracking-normal text-[var(--ink-faint)]">({timeline.timingNote})</span>
-        )}
-      </figcaption>
+      {showCaption && (
+        <figcaption className="mt-2 min-h-[2.4em] text-center font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--ink-dim)]">
+          {f.caption || "\u00a0"}
+          {timeline.timingNote && (
+            <span className="mt-1 block normal-case tracking-normal text-[var(--ink-faint)]">({timeline.timingNote})</span>
+          )}
+        </figcaption>
+      )}
     </figure>
   );
 });

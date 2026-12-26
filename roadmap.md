@@ -19,3 +19,8 @@
 - [x] Layout: maximise instrument area on desktop and mobile; minimal chrome; inspect toggle.
 - [x] Tests + browser check on desktop and mobile.
 - [ ] Owner hands-on review; written licence confirmation from Tape Looper maintainers before publishing (waits on owner).
+
+## 3D tutorial cards
+- [x] Web lessons and hardware guide cards use the rotatable 3D model with gesture, fader, rocker and LED animation, default angle per lesson and reset view.
+- [x] Lazy on expand, suspended off-screen, isolated from the instrument; flat illustrations kept as fallback.
+- [ ] Owner hands-on check on a real phone and laptop (waits on owner).

@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { LessonDrawer } from "@/components/LessonDrawer";
-import { Sp1GuideIllustration, type MiniMotion } from "@/device/Sp1GuideIllustration";
+import type { MiniMotion } from "@/device/guideFrames";
+import { GuideIllustration3D } from "@/instrument3d/TutorialIllustrations";
 import { MidiDrawer } from "@/device/MidiDrawer";
 import {
   FX_BANK_CARDS,
@@ -72,7 +73,7 @@ export function ControlsGuide({
               >
                 <div className="grid gap-2 md:grid-cols-[1fr_240px]">
                   <p className="font-mono text-[11px] leading-relaxed text-[var(--ink-dim)]">{l.body}</p>
-                  <Sp1GuideIllustration highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
+                  <GuideIllustration3D highlight={l.highlight} motion={l.motion} held={l.held ?? []} />
                 </div>
               </LessonDrawer>
             ))}

@@ -15,6 +15,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Control } from "@/device/geometry";
 import {
   CONTROL_NODE,
+  FADER_X_MM,
   FRAME_MAX,
   FRAME_MIN,
   HIT_BOXES,
@@ -29,6 +30,8 @@ import {
   ledLevel,
   planeToUserSpace,
   springStep,
+  type TutorialFrame,
+  type Vec3,
 } from "./modelMap";
 
 export interface LedSample {
@@ -37,12 +40,33 @@ export interface LedSample {
 }
 
 export interface Sp1RendererOptions {
+  /**
+   * "instrument": the playable surface, fixed playing view, rotation on request.
+   * "tutorial": a demonstration driven by frames, always rotatable, no zoom.
+   */
+  mode?: "instrument" | "tutorial";
   coarsePointer: boolean;
   reducedMotion: boolean;
   onContextLost: () => void;
 }
 
 const LED_IDS = Object.keys(LED_NODE);
+const HIGHLIGHT_GAIN = 0.62;
+
+/** One download of the model, shared by the instrument and every tutorial. */
+const modelBytes = new Map<string, Promise<ArrayBuffer>>();
+function fetchModel(url: string): Promise<ArrayBuffer> {
+  let p = modelBytes.get(url);
+  if (!p) {
+    p = fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`SP-1 model download failed (${r.status})`);
+      return r.arrayBuffer();
+    });
+    p.catch(() => modelBytes.delete(url));
+    modelBytes.set(url, p);
+  }
+  return p;
+}
 const BUTTONS = Object.keys(PRESS) as Control[];
 /**
  * Looking down at the desk, leaning toward the VOL edge and the PLAY rail so the
@@ -136,6 +160,14 @@ export class Sp1Renderer {
   private ledSample: (() => LedSample) | null = null;
   private lights: "full" | "dim" = "full";
   private orbit: OrbitControls | null = null;
+  private readonly viewDir = VIEW_DIR.clone();
+  private readonly target = new THREE.Vector3();
+  private userMoved = false;
+  private source: ((now: number) => TutorialFrame) | null = null;
+  private running = true;
+  private tutorialLeds: readonly number[] | null = null;
+  private tint = new Map<string, { materials: THREE.MeshStandardMaterial[]; x: number; target: number }>();
+  private ghost: THREE.Mesh | null = null;
   private raf = 0;
   private last = 0;
   private shadowDirty = true;
@@ -172,7 +204,8 @@ export class Sp1Renderer {
     this.key.position.set(-62, 150, -44);
     this.key.castShadow = true;
     const s = this.key.shadow;
-    s.mapSize.set(2048, 2048);
+    const map = opts.mode === "tutorial" ? 1024 : 2048;
+    s.mapSize.set(map, map);
     s.camera.left = -52;
     s.camera.right = 52;
     s.camera.top = 56;
@@ -221,7 +254,7 @@ export class Sp1Renderer {
   async load(url: string): Promise<void> {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
-    const gltf = await loader.loadAsync(url);
+    const gltf = await loader.parseAsync(await fetchModel(url), "");
     if (this.disposed) return;
     const root = gltf.scene;
     root.updateMatrixWorld(true);
@@ -290,6 +323,18 @@ export class Sp1Renderer {
       this.base.set(name, node.position.clone());
     }
     for (const c of BUTTONS) this.press.set(c, { x: 0, v: 0, target: 0 });
+    // Each control owns its materials so a tutorial can tint just that part.
+    for (const name of new Set(Object.values(CONTROL_NODE))) {
+      const materials: THREE.MeshStandardMaterial[] = [];
+      this.nodes.get(name)?.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const own = (mesh.material as THREE.MeshStandardMaterial).clone();
+        mesh.material = own;
+        materials.push(own);
+      });
+      this.tint.set(name, { materials, x: 0, target: 0 });
+    }
 
     this.rig.add(root);
     this.rig.updateMatrixWorld(true);
@@ -327,8 +372,28 @@ export class Sp1Renderer {
       this.disposables.push(material, glow);
     }
 
+    if (this.opts.mode === "tutorial") this.makeOrbit(false);
     this.shadowDirty = true;
     this.invalidate();
+  }
+
+  private makeOrbit(zoom: boolean): void {
+    const o = new OrbitControls(this.camera, this.canvas);
+    o.enablePan = false;
+    o.enableZoom = zoom;
+    o.enableDamping = true;
+    o.dampingFactor = 0.09;
+    o.minDistance = 70;
+    o.maxDistance = 420;
+    o.target.copy(this.target);
+    o.addEventListener("change", () => this.invalidate());
+    o.addEventListener("start", () => {
+      this.userMoved = true;
+    });
+    // In a scrolling list a vertical swipe must still scroll the page.
+    if (!zoom && this.opts.coarsePointer) this.canvas.style.touchAction = "pan-y";
+    o.update();
+    this.orbit = o;
   }
 
   /** Real-world finishes: bead-blasted anodised shell, matte moulded rail. */
@@ -399,22 +464,91 @@ export class Sp1Renderer {
 
   /** Free rotation for looking at the hardware; playing is off while it is on. */
   setInspect(on: boolean): void {
+    if (this.opts.mode === "tutorial") return;
     if (on && !this.orbit) {
-      const o = new OrbitControls(this.camera, this.canvas);
-      o.enablePan = false;
-      o.enableDamping = true;
-      o.dampingFactor = 0.09;
-      o.minDistance = 70;
-      o.maxDistance = 420;
-      o.addEventListener("change", () => this.invalidate());
-      this.orbit = o;
+      this.makeOrbit(true);
     } else if (!on && this.orbit) {
       this.orbit.dispose();
       this.orbit = null;
+      this.userMoved = false;
       this.camera.up.set(0, 0, -1);
       this.fit();
     }
     this.invalidate();
+  }
+
+  // --------------------------------------------------------- tutorials ----
+
+  /** Default camera direction (from the body toward the camera). */
+  setViewDirection(dir: Vec3): void {
+    this.viewDir.set(dir[0], dir[1], dir[2]).normalize();
+    this.resetView();
+  }
+
+  /** Back to the default angle after the user has rotated the model. */
+  resetView(): void {
+    this.userMoved = false;
+    this.camera.up.set(0, 0, -1);
+    this.fit();
+  }
+
+  /** Frames for a looping demonstration; called once per drawn frame. */
+  setFrameSource(source: ((now: number) => TutorialFrame) | null): void {
+    this.source = source;
+    this.invalidate();
+  }
+
+  /** Suspend or resume drawing (collapsed, off-screen). */
+  setRunning(running: boolean): void {
+    this.running = running;
+    if (running) this.invalidate();
+  }
+
+  /** A still of the current frame, shown while the live model is suspended. */
+  snapshot(): string | null {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      return this.canvas.toDataURL("image/webp", 0.9);
+    } catch {
+      return null;
+    }
+  }
+
+  private applyTutorial(f: TutorialFrame): void {
+    for (const [c, st] of this.press) st.target = f.pressed.includes(c) ? 1 : 0;
+    this.rocker.target = f.pressed.includes("rocker-fwd") ? -1 : f.pressed.includes("rocker-rwd") ? 1 : 0;
+    for (let i = 0; i < 4; i++) {
+      const v = f.faders[i];
+      if (v !== undefined) this.setFader(i, v);
+    }
+    for (const t of this.tint.values()) t.target = 0;
+    for (const c of f.highlight) {
+      const t = this.tint.get(CONTROL_NODE[c]);
+      if (t) t.target = 1;
+    }
+    this.tutorialLeds = f.leds;
+    const g = f.ghost;
+    if (!g) {
+      if (this.ghost) this.ghost.visible = false;
+    } else {
+      if (!this.ghost) {
+        this.ghost = new THREE.Mesh(
+          new THREE.BoxGeometry(6.4, 0.1, 0.42),
+          new THREE.MeshBasicMaterial({ color: 0xe5484d, toneMapped: false }),
+        );
+        this.scene.add(this.ghost);
+      }
+      this.ghost.visible = true;
+      this.ghost.position.set(FADER_X_MM[g.i] ?? 0, 4.62, faderValueToZmm(g.pos));
+    }
+  }
+
+  private light(i: number, level: number): void {
+    const led = this.leds[i];
+    if (!led || level === led.level) return;
+    led.level = level;
+    led.material.emissiveIntensity = Math.pow(level, 1.5) * 6;
+    led.glow.opacity = Math.pow(level, 1.4) * 0.9;
   }
 
   // ----------------------------------------------------------- queries ----
@@ -461,7 +595,7 @@ export class Sp1Renderer {
   // ------------------------------------------------------------ camera ----
 
   private fit(): void {
-    if (this.disposed || this.orbit) return;
+    if (this.disposed) return;
     const w = Math.max(1, this.host.clientWidth);
     const h = Math.max(1, this.host.clientHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, this.opts.coarsePointer ? 2 : 2.5);
@@ -469,6 +603,11 @@ export class Sp1Renderer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    // A model the user has turned keeps its angle through a resize.
+    if (this.orbit && (this.opts.mode !== "tutorial" || this.userMoved)) {
+      this.invalidate();
+      return;
+    }
 
     const corners: THREE.Vector3[] = [];
     for (const x of [FRAME_MIN[0], FRAME_MAX[0]])
@@ -491,7 +630,7 @@ export class Sp1Renderer {
       return { minX, maxX, minY, maxY };
     };
     const place = (d: number) => {
-      this.camera.position.copy(target).addScaledVector(VIEW_DIR, d);
+      this.camera.position.copy(target).addScaledVector(this.viewDir, d);
       this.camera.lookAt(target);
       this.camera.updateMatrixWorld(true);
     };
@@ -519,6 +658,11 @@ export class Sp1Renderer {
       target.addScaledVector(up, ((e.minY + e.maxY) / 2) * half);
     }
     place(d);
+    this.target.copy(target);
+    if (this.orbit) {
+      this.orbit.target.copy(target);
+      this.orbit.update();
+    }
     this.invalidate();
   }
 
@@ -535,6 +679,11 @@ export class Sp1Renderer {
     this.last = t;
     let active = false;
     const snap = this.opts.reducedMotion;
+
+    if (this.source && this.running) {
+      this.applyTutorial(this.source(t));
+      active = true;
+    }
 
     for (const [control, s] of this.press) {
       const before = s.x;
@@ -575,16 +724,19 @@ export class Sp1Renderer {
 
     const sample = this.ledSample?.();
     if (sample) {
-      for (let i = 0; i < this.leds.length; i++) {
-        const led = this.leds[i];
-        if (!led) continue;
-        const level = ledLevel(sample.values[i] ?? 0, this.lights);
-        if (level === led.level) continue;
-        led.level = level;
-        led.material.emissiveIntensity = Math.pow(level, 1.5) * 6;
-        led.glow.opacity = Math.pow(level, 1.4) * 0.9;
-      }
+      for (let i = 0; i < this.leds.length; i++) this.light(i, ledLevel(sample.values[i] ?? 0, this.lights));
       if (sample.animated) active = true;
+    } else if (this.tutorialLeds) {
+      for (let i = 0; i < this.leds.length; i++) this.light(i, Math.max(0, Math.min(1, this.tutorialLeds[i] ?? 0)));
+    }
+
+    for (const tn of this.tint.values()) {
+      if (tn.x === tn.target) continue;
+      const next = snap ? tn.target : tn.x + (tn.target - tn.x) * Math.min(1, dt * 22);
+      tn.x = Math.abs(tn.target - next) < 0.01 ? tn.target : next;
+      if (tn.x !== tn.target) active = true;
+      const k = tn.x * HIGHLIGHT_GAIN;
+      for (const m of tn.materials) m.emissive.setRGB(0.92 * k, 0.1 * k, 0.14 * k);
     }
 
     if (this.orbit) {
@@ -595,7 +747,7 @@ export class Sp1Renderer {
       this.shadowDirty = false;
     }
     this.renderer.render(this.scene, this.camera);
-    if (active) this.invalidate();
+    if (active && this.running) this.invalidate();
     else this.last = 0;
   };
 

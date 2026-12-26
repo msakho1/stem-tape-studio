@@ -15,7 +15,7 @@
  */
 
 import type { Control } from "@/device/geometry";
-import type { MiniMotion } from "@/device/Sp1GuideIllustration";
+import type { MiniMotion } from "@/device/guideFrames";
 import { BANKS } from "@/machine/fx12";
 import { keyboardBindings, type KeyBinding } from "@/device/keyboardMap";
 

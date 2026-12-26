@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "@tanstack/react-router";
 import { HowToGetStemsContent } from "@/guide/HowToGetStems";
 import { LessonDrawer } from "@/components/LessonDrawer";
-import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
+import { HardwareIllustration3D } from "@/instrument3d/TutorialIllustrations";
 import { currentRelease, formatBytes } from "@/firmware/release";
 import {
   HARDWARE_LESSONS,
@@ -250,7 +250,7 @@ function LessonBody({ lesson }: { lesson: HardwareLesson }) {
       </div>
       {lesson.timeline && (
         <div className="order-first sm:order-none">
-          <Sp1HardwareIllustration timeline={lesson.timeline} label={`${lesson.title}: ${lesson.gesture}`} />
+          <HardwareIllustration3D timeline={lesson.timeline} label={`${lesson.title}: ${lesson.gesture}`} />
         </div>
       )}
     </div>

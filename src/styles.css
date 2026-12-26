@@ -254,6 +254,63 @@
   color: var(--ink-dim);
 }
 
+/* ---------- tutorial model (rotatable 3D, flat illustration underneath) ---------- */
+
+.st-tutorial {
+  position: relative;
+  width: 100%;
+  max-width: 280px;
+  margin-inline: auto;
+  aspect-ratio: 900 / 1120;
+}
+
+.st-tutorial__flat,
+.st-tutorial__still,
+.st-tutorial__gl {
+  position: absolute;
+  inset: 0;
+}
+
+.st-tutorial__still {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.st-tutorial__gl {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.st-tutorial__gl[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.st-tutorial__gl[data-visible="true"]:active {
+  cursor: grabbing;
+}
+
+.st-tutorial__reset {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 4px 2px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.st-tutorial__reset:hover {
+  color: var(--signal);
+}
+
 .st-zones rect {
   fill: transparent;
   stroke: none;
