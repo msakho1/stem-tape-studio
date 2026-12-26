@@ -1,5 +1,12 @@
 # Roadmap
 
+## 3D uploader illustration (preview only)
+- [x] Replace uploader device artwork with the shared rotatable renderer and retain SVG fallback.
+- [x] Adapt existing connection timing and confirmed upload progress without touching transfer logic.
+- [x] Check desktop/mobile, fallback, simulated connection and upload, rotation/reset and renderer budget.
+- [x] Complete focused 3D, uploader and protocol regression tests: 193 passed (exhaustive interruption sweep excluded).
+- [ ] Owner hardware transfer stability and visual review before publishing (waits on owner).
+
 ## Open-Unmix HQ integration (preview only)
 - [x] Retain Open-Unmix HQ only; remove app-owned SCNet assets, controls and attribution. Further SCNet benchmarking waived by owner.
 - [x] Select provider by measured performance, route-specific threading, and reuse calibrated sessions.

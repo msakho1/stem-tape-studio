@@ -27,8 +27,7 @@ import {
   Usb,
   X,
 } from "lucide-react";
-import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
-import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
+import { Sp1UploaderModel } from "@/instrument3d/Sp1UploaderModel";
 import { SongLibraryPanel } from "@/device/SongLibraryPanel";
 import { UploaderIssueReport } from "@/device/UploaderIssueReport";
 import { UploadDiagnostics } from "@/device/UploadDiagnostics";
@@ -1123,13 +1122,11 @@ function DevicePage() {
               )}
             </div>
             <div className="relative hidden w-full sm:block">
-              <img
-                src={sp1Outline}
-                alt="Line illustration of the SP-1"
-                className="w-full select-none"
-                draggable={false}
+              <Sp1UploaderModel
+                connected={connection.status === "ready" || libActive}
+                busy={uploading || libraryBusy || connecting || readingDevice || settingUp || prepState === "working" || !!busyPhase}
+                fraction={uploading ? progress?.fraction ?? null : null}
               />
-              <Sp1ConnectLeds connected={connection.status === "ready"} />
             </div>
           </div>
         </section>

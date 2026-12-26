@@ -351,6 +351,11 @@ export class Sp1Renderer {
       material.emissive = new THREE.Color(1, 0.955, 0.84);
       material.emissiveIntensity = 0;
       material.roughness = 0.35;
+      // LED faces share the shell's plane: win the depth test without moving
+      // any geometry or changing the shared finish/lighting.
+      material.polygonOffset = true;
+      material.polygonOffsetFactor = -1;
+      material.polygonOffsetUnits = -1;
       node.material = material;
       node.castShadow = false;
       bounds.setFromObject(node).getCenter(centre);
