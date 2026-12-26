@@ -39,18 +39,7 @@ export function HowToGetStemsContent() {
       <div>
         <p className={step}>03 — Separate your stems</p>
         <p className={body}>Open the STEM TAPE uploader and select SEPARATE STEMS.</p>
-        <ul className={`${body} list-disc pl-5`}>
-          <li><App href={APPS.bandlab}>Import your audio file.</App></li>
-          <li>{"\n"}</li>
-        </ul>
-        <p className={body}>{"\n"}</p>
-        <ul className={`${body} list-disc pl-5`}>
-          <li></li>
-          <li></li>
-          <li></li>
-          <li></li>
-        </ul>
-        <p className={body}>{"\n"}</p>
+        <p className={body}>upload a screen recording, video, or audio file</p>
       </div>
       <div>
         <p className={step}>04 — TRANSFER TO YOUR SP-1</p>
