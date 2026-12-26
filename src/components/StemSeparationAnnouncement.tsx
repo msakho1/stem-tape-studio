@@ -68,7 +68,7 @@ export function StemSeparationAnnouncement({ compact = false, onOpen }: { compac
   return (
     <section className={compact ? "border-t-2 border-[var(--signal)] py-5" : "st-section mb-8 w-full border-t-2 border-[var(--signal)] pt-6"} aria-label="Browser-based stem separation announcement" data-testid="stem-separation-announcement">
       <p className="font-mono text-[11px] uppercase leading-relaxed tracking-[0.14em] text-[var(--signal)]">NEW — BROWSER-BASED STEM SEPARATION</p>
-      <h2 className={`mt-3 font-mono leading-tight tracking-tight text-[var(--ink)] ${compact ? "text-[21px]" : "text-[28px] md:text-[38px]"}`}>One song. Four stems. No limits.</h2>
+      <h2 className={`mt-3 font-mono leading-tight tracking-tight text-[var(--ink)] ${compact ? "text-[21px]" : "text-[28px] md:text-[38px]"}`}>One song. Four stems. FREE. Unlimited splits.</h2>
       {!compact && <SeparationVisualization />}
       <div className={`mt-4 grid gap-3 font-mono leading-[1.8] text-[var(--ink-dim)] ${compact ? "text-[11px]" : "max-w-[72ch] text-[12.5px]"}`}>
         <p>{DESCRIPTION}</p>
