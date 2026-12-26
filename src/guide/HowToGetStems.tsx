@@ -1,20 +1,5 @@
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-/** App links: owner-confirmed App Store listings. */
-const APPS = {
-  mp3Converter: "https://apps.apple.com/app/id1305099161",
-  bandlab: "https://apps.apple.com/app/id968585775",
-  musiclab: "https://apps.apple.com/app/id6479388279",
-};
-
-function App({ href, children }: { href: string; children: string }) {
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="text-[var(--ink)] underline underline-offset-2">
-      {children}
-    </a>
-  );
-}
-
 const step = "font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--ink)]";
 const body = "mt-1.5 font-mono text-[12px] leading-[1.75] text-[var(--ink-dim)]";
 
@@ -27,19 +12,12 @@ export function HowToGetStemsContent() {
         <p className={body}>Find the song on YouTube and screen record it. Alternatively, use an existing audio file.</p>
       </div>
       <div>
-        <p className={step}>02 — Convert to WAV</p>
-        <p className={body}>Download <App href={APPS.mp3Converter}>MP3 Converter</App>.</p>
-        <ul className={`${body} list-disc pl-5`}>
-          <li>Import the screen recording from your photo album.</li>
-          <li>Select the imported recording.</li>
-          <li>Choose WAV as the output format.</li>
-          <li>Convert and save the audio file.</li>
-        </ul>
+        <p className={step}>02 — Upload your file</p>
+        <p className={body}>Open the STEM TAPE uploader and upload a screen recording, video, or audio file in the stem splitter. You don’t need to convert it to WAV first.</p>
       </div>
       <div>
         <p className={step}>03 — Separate your stems</p>
-        <p className={body}>Open the STEM TAPE uploader and select SEPARATE STEMS.</p>
-        <p className={body}>upload a screen recording, video, or audio file</p>
+        <p className={body}>Select SEPARATE STEMS to split your recording into four independent tracks. Everything is processed locally in your browser.</p>
       </div>
       <div>
         <p className={step}>04 — TRANSFER TO YOUR SP-1</p>
@@ -74,7 +52,7 @@ export function HowToGetStemsLink() {
   );
 }
 
-/** WAV conversion lightbox for the stem separation drawer header. */
+/** File preparation help for the stem separation drawer header. */
 export function HowToGetWavLink() {
   return (
     <Dialog>
@@ -84,28 +62,13 @@ export function HowToGetWavLink() {
           data-testid="separation-wav-help"
           className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--ink-dim)] underline underline-offset-2 hover:text-[var(--ink)] text-left"
         >
-          DON'T KNOW HOW TO GET A WAV.FILE?
+          HOW TO GET STEMS
         </button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg overflow-y-auto rounded-none border-[var(--ink)] bg-[var(--bench,white)]">
-        <DialogTitle className="font-mono text-[16px] tracking-tight text-[var(--ink)]">HOW TO GET A WAV FILE</DialogTitle>
-        <DialogDescription className="sr-only">Steps for getting and converting audio to a WAV file.</DialogDescription>
-        <div className="space-y-5">
-          <div>
-            <p className={step}>01 — Get your audio</p>
-            <p className={body}>Find the song on YouTube and screen record it. Alternatively, use an existing audio file.</p>
-          </div>
-          <div>
-            <p className={step}>02 — Convert to WAV</p>
-            <p className={body}>Download <App href={APPS.mp3Converter}>MP3 Converter</App>.</p>
-            <ul className={`${body} list-disc pl-5`}>
-              <li>Import the screen recording from your photo album.</li>
-              <li>Select the imported recording.</li>
-              <li>Choose WAV as the output format.</li>
-              <li>Convert and save the audio file.</li>
-            </ul>
-          </div>
-        </div>
+        <DialogTitle className="font-mono text-[16px] tracking-tight text-[var(--ink)]">HOW TO GET STEMS</DialogTitle>
+        <DialogDescription className="sr-only">Steps for uploading a recording, separating stems, and transferring them to your SP-1.</DialogDescription>
+        <HowToGetStemsContent />
       </DialogContent>
     </Dialog>
   );
