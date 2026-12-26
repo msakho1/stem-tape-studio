@@ -1,5 +1,12 @@
 # Roadmap
 
+## Cinematic waveform enhancement (preview only)
+- [x] Embed pooled four-color waveform ribbons and particles in the shared showcase scene; keep model and cameras unchanged.
+- [x] Add reversible separation, scratch/pitch, shrinking captured loops, and two-song merging in drums/bass/instruments/vocals order.
+- [x] Separate fading chapter text on mobile and retain neutral styling and reduced-motion mode.
+- [x] Verify waveform transition/loop tests, desktop/mobile framing, isolated headlines, reversible scroll, reduced motion, fallback and links; 88 regression tests and scene budget audit passed.
+- [ ] Owner real-device visual and smoothness review before publishing (waits on owner).
+
 ## Homepage product showcase (preview only)
 - [x] Replace the homepage redirect with a six-chapter native-scroll reveal and the shared header.
 - [x] Reuse one persistent SP-1 canvas; interpolate camera, controls and LEDs without audio or input dispatch.

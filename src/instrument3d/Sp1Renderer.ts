@@ -13,6 +13,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Control } from "@/device/geometry";
+import { ShowcaseWaveforms } from "./ShowcaseWaveforms";
 import {
   CONTROL_NODE,
   FADER_X_MM,
@@ -163,6 +164,9 @@ export class Sp1Renderer {
   private readonly viewDir = VIEW_DIR.clone();
   private readonly target = new THREE.Vector3();
   private showcasePose: { direction: Vec3; target: Vec3; zoom: number } | null = null;
+  private showcaseWaves: ShowcaseWaveforms | null = null;
+  private waveProgress = 0;
+  private waveReduced = false;
   private userMoved = false;
   private source: ((now: number) => TutorialFrame) | null = null;
   private running = true;
@@ -519,6 +523,22 @@ export class Sp1Renderer {
     this.invalidate();
   }
 
+  setShowcaseWaveforms(progress: number, reduced: boolean): void {
+    if (this.opts.mode !== "showcase") return;
+    if (!this.showcaseWaves) {
+      const style = getComputedStyle(this.host);
+      const colors = ["vocals", "drums", "bass", "instruments"].map((stem) => style.getPropertyValue(`--wave-${stem}`).trim());
+      // Convert CSS oklch tokens through the browser's color parser for three.js.
+      const context = document.createElement("canvas").getContext("2d");
+      const rgb = colors.map((color) => { if (!context) return "#e5484d"; context.fillStyle = color; context.fillRect(0, 0, 1, 1); const pixel = context.getImageData(0, 0, 1, 1).data; return `rgb(${pixel[0]},${pixel[1]},${pixel[2]})`; });
+      this.showcaseWaves = new ShowcaseWaveforms(rgb);
+      this.scene.add(this.showcaseWaves.group);
+    }
+    this.waveProgress = progress;
+    this.waveReduced = reduced;
+    this.invalidate();
+  }
+
   private placeShowcase(): void {
     const pose = this.showcasePose;
     if (!pose) return;
@@ -784,8 +804,12 @@ export class Sp1Renderer {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
     }
+    this.showcaseWaves?.update(this.waveProgress, this.waveReduced, this.camera, this.target);
     this.renderer.render(this.scene, this.camera);
-    if (this.opts.mode === "showcase") this.canvas.dataset["showcasePose"] = JSON.stringify(this.showcasePose);
+    if (this.opts.mode === "showcase") {
+      this.canvas.dataset["showcasePose"] = JSON.stringify(this.showcasePose);
+      this.canvas.dataset["waveProgress"] = this.waveProgress.toFixed(4);
+    }
     if (active && this.running) this.invalidate();
     else this.last = 0;
   };
@@ -800,6 +824,7 @@ export class Sp1Renderer {
     this.disposed = true;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.resize.disconnect();
+    this.showcaseWaves?.dispose();
     this.orbit?.dispose();
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
     this.scene.traverse((o) => {

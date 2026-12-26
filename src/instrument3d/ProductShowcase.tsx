@@ -35,12 +35,18 @@ export function ProductShowcase() {
       progressRef.current = progress;
       stage.style.setProperty("--story-progress", String(progress / 5));
       story.dataset["progress"] = progress.toFixed(4);
+      for (const [i, chapter] of Array.from(story.querySelectorAll<HTMLElement>(".st-story__chapter")).entries()) {
+        const distance = progress - i;
+        chapter.style.setProperty("--copy-opacity", String(Math.max(0, 1 - Math.abs(distance) * 1.8)));
+        chapter.style.setProperty("--copy-shift", `${-distance * 24}px`);
+      }
       const sample = showcaseSample(progress, motion.matches);
       if (renderer && visible) {
         renderer.setRunning(true);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
         renderer.setDemonstrationFrame(sample.frame);
         renderer.setRocker(sample.rocker, true);
+        renderer.setShowcaseWaveforms(progress, motion.matches);
       }
     };
     const schedule = () => { if (!raf && !cancelled) raf = requestAnimationFrame(draw); };
@@ -70,6 +76,7 @@ export function ProductShowcase() {
         });
         const sample = showcaseSample(progressRef.current, motion.matches);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
+        renderer.setShowcaseWaveforms(progressRef.current, motion.matches);
         await renderer.load(modelAsset.url);
         if (cancelled) return;
         rendererRef.current = renderer;
