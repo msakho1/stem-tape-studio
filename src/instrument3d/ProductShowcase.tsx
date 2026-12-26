@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { SiteHeader } from "@/components/SiteHeader";
 import modelAsset from "@/assets/instrument3d/sp1-stemtape-v1.glb.asset.json";
-import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import type { Sp1Renderer } from "./Sp1Renderer";
 import { SHOWCASE_CHAPTERS, clampProgress, showcaseSample } from "./showcaseTimeline";
 
@@ -97,7 +96,7 @@ export function ProductShowcase() {
       } catch (error) {
         renderer?.dispose();
         renderer = null;
-        if (!cancelled) { setFailed(true); console.warn("STEM TAPE showcase: using SVG fallback", error); }
+        if (!cancelled) { setFailed(true); console.warn("STEM TAPE showcase: 3D unavailable", error); }
       }
     })();
     return () => {
@@ -119,7 +118,7 @@ export function ProductShowcase() {
         <div ref={storyRef} className="st-story" data-testid="product-story" data-progress="0">
           <div ref={stageRef} className="st-story__stage" data-testid="product-stage" data-scene-ready={live || failed ? "true" : undefined}>
             <div className="st-story__visual" role="img" aria-label="SP-1 product reveal. Scroll to explore the instrument.">
-              {!live && <img src={sp1Outline} alt="" className="st-story__fallback" draggable={false} />}
+              {failed && <p className="st-model-unavailable" role="status">3D view unavailable in this browser.</p>}
               <div ref={glRef} className="st-story__gl" data-live={live} data-testid="showcase-model" />
             </div>
             <div className="st-story__rail" aria-hidden="true"><span>SP-1 / STEM TAPE</span><span>SCROLL TO EXPLORE ↓</span></div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import modelAsset from "@/assets/instrument3d/sp1-stemtape-v1.glb.asset.json";
 import { viewDirFor, type TutorialFrame, type ViewFocus } from "./modelMap";
 import type { Sp1Renderer } from "./Sp1Renderer";
@@ -6,7 +6,7 @@ import type { Sp1Renderer } from "./Sp1Renderer";
 /**
  * Browsers allow only a handful of live 3D canvases. Cards take a slot while
  * they are on screen and hand it back when they leave; a card without a slot
- * shows its still or its flat illustration until one frees up.
+ * shows its captured 3D still or neutral space until one frees up.
  */
 let liveCount = 0;
 const waiting: (() => void)[] = [];
@@ -38,8 +38,6 @@ export interface Sp1TutorialModelProps {
   focus: ViewFocus;
   /** The frame to show at performance.now() = `now`. */
   frameAt: (now: number) => TutorialFrame;
-  /** Flat illustration shown until the 3D model is live, and if it cannot start. */
-  fallback: ReactNode;
 }
 
 /**
@@ -47,7 +45,7 @@ export interface Sp1TutorialModelProps {
  * forwards a pointer to the instrument, so it cannot press a real control,
  * reach the audio engine or change the instrument's state.
  */
-export function Sp1TutorialModel({ label, focus, frameAt, fallback }: Sp1TutorialModelProps) {
+export function Sp1TutorialModel({ label, focus, frameAt }: Sp1TutorialModelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const glRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<Sp1Renderer | null>(null);
@@ -83,7 +81,7 @@ export function Sp1TutorialModel({ label, focus, frameAt, fallback }: Sp1Tutoria
     let renderer: Sp1Renderer | null = null;
     let release: (() => void) | null = null;
     const fail = () => {
-      if (!cancelled) setFailed(true);
+      if (!cancelled) { setFailed(true); setLive(false); }
     };
     // A card flicked past while scrolling never starts a renderer.
     const timer = window.setTimeout(() => {
@@ -105,7 +103,7 @@ export function Sp1TutorialModel({ label, focus, frameAt, fallback }: Sp1Tutoria
             rendererRef.current = renderer;
             setLive(true);
           } catch (err) {
-            console.warn("[stem tape] 3D tutorial unavailable, using the flat illustration", err);
+            console.warn("[stem tape] 3D tutorial unavailable", err);
             fail();
           }
         })();
@@ -133,7 +131,8 @@ export function Sp1TutorialModel({ label, focus, frameAt, fallback }: Sp1Tutoria
 
   return (
     <div ref={hostRef} className="st-tutorial" data-live={live} data-testid="sp1-tutorial">
-      {!live && (still ? <img src={still} alt="" className="st-tutorial__still" /> : <div className="st-tutorial__flat">{fallback}</div>)}
+      {!live && still && <img src={still} alt="" className="st-tutorial__still" />}
+      {!live && !still && failed && <p className="st-model-unavailable" role="status">3D demonstration unavailable in this browser.</p>}
       <div ref={glRef} className="st-tutorial__gl" data-visible={live} role="img" aria-label={`${label}. Drag to rotate.`} />
       {live && (
         <button type="button" className="st-tutorial__reset" onClick={() => rendererRef.current?.resetView()}>

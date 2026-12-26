@@ -77,7 +77,7 @@ export function Sp1Surface3D(props: Sp1Surface3DProps) {
         host.dataset["sceneReady"] = "true";
         p.onReady();
       } catch (err) {
-        console.warn("[stem tape] 3D surface unavailable, using the 2D surface", err);
+        console.warn("[stem tape] 3D surface unavailable", err);
         fail();
       }
     })();

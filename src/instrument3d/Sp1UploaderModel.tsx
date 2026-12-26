@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import modelAsset from "@/assets/instrument3d/sp1-stemtape-v1.glb.asset.json";
-import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
-import { Sp1ConnectLeds } from "@/device/Sp1ConnectLeds";
 import type { Sp1Renderer } from "./Sp1Renderer";
 import { uploaderLedLevels, uploaderVisualInterval, type UploaderVisualState } from "./uploaderLeds";
 
@@ -37,7 +35,7 @@ export function Sp1UploaderModel(state: UploaderVisualState) {
     let renderer: Sp1Renderer | null = null;
     let timer = 0;
     let lastLevels = "";
-    const fail = () => { if (!cancelled) setFailed(true); };
+    const fail = () => { if (!cancelled) { setFailed(true); setLive(false); } };
     const tick = () => {
       if (cancelled || !renderer) return;
       if (!document.hidden) {
@@ -92,14 +90,9 @@ export function Sp1UploaderModel(state: UploaderVisualState) {
   }, [visible, failed]);
 
   return (
-    <div ref={hostRef} data-testid="sp1-uploader-model" data-surface={live ? "3d" : "svg"} data-busy={state.busy}>
+    <div ref={hostRef} data-testid="sp1-uploader-model" data-surface={live ? "3d" : failed ? "failed" : "loading"} data-busy={state.busy}>
       <div className="st-tutorial">
-        {!live && (
-          <div className="st-tutorial__flat">
-            <img src={sp1Outline} alt="Line illustration of the SP-1" className="w-full select-none" draggable={false} />
-            <Sp1ConnectLeds connected={state.connected} />
-          </div>
-        )}
+        {failed && <p className="st-model-unavailable" role="status">3D view unavailable in this browser.</p>}
         <div ref={glRef} className="st-tutorial__gl" data-visible={live} role="img" aria-label="SP-1 uploader model. Drag to rotate." />
         {live && <button type="button" className="st-tutorial__reset" onClick={() => rendererRef.current?.resetView()}>reset view</button>}
       </div>

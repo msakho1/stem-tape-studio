@@ -177,7 +177,6 @@
 .st-story__gl { position: absolute; inset: 0; opacity: 0; }
 .st-story__gl[data-live="true"] { opacity: 1; }
 .st-story__gl canvas { pointer-events: none; }
-.st-story__fallback { width: 100%; height: 100%; object-fit: contain; opacity: 0.65; }
 .st-story__chapter { position: relative; height: 115svh; pointer-events: none; }
 .st-story__chapter--intro { height: calc(115svh + var(--intro-scroll)); }
 .st-story__copy { position: sticky; top: 30svh; width: 43%; max-width: 650px; padding: 0 0 0 clamp(24px, 5vw, 88px); opacity: var(--copy-opacity, 1); transform: translateY(var(--copy-shift, 0px)); }
@@ -305,7 +304,22 @@
   color: var(--ink-dim);
 }
 
-/* ---------- tutorial model (rotatable 3D, flat illustration underneath) ---------- */
+/* ---------- 3D model loading and unavailable states ---------- */
+
+.st-model-unavailable {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 24px;
+  text-align: center;
+  font: 11px/1.7 var(--mono);
+  color: var(--ink-dim);
+}
+
+/* ---------- tutorial model (rotatable 3D, captured 3D still underneath) ---------- */
 
 .st-tutorial {
   position: relative;
@@ -315,7 +329,6 @@
   aspect-ratio: 900 / 1120;
 }
 
-.st-tutorial__flat,
 .st-tutorial__still,
 .st-tutorial__gl {
   position: absolute;

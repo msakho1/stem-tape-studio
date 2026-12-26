@@ -1,8 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Control } from "@/device/geometry";
 import type { MiniMotion } from "@/device/guideFrames";
-import { Sp1GuideIllustration } from "@/device/Sp1GuideIllustration";
-import { Sp1HardwareIllustration } from "@/device/Sp1HardwareIllustration";
 import { evaluateTimeline, hwGuideTimelineMs, type HwTimeline } from "@/guide/hardwareTimeline";
 import { Sp1TutorialModel } from "./Sp1TutorialModel";
 import { hardwareLessonTimeline, webLessonTimeline } from "./tutorialFrames";
@@ -35,7 +33,6 @@ export const GuideIllustration3D = memo(function GuideIllustration3D({
       label="SP-1 control demonstration"
       focus={timeline.focus}
       frameAt={(t) => timeline.frameAt(t - start.current)}
-      fallback={<Sp1GuideIllustration highlight={highlight} motion={motion} held={held} />}
     />
   );
 });
@@ -70,7 +67,6 @@ export const HardwareIllustration3D = memo(function HardwareIllustration3D({
         label={label}
         focus={demo.focus}
         frameAt={(t) => demo.frameAt(at(t))}
-        fallback={<Sp1HardwareIllustration timeline={timeline} label={label} showCaption={false} />}
       />
       <figcaption className="mt-2 min-h-[2.4em] text-center font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--ink-dim)]">
         {caption || "\u00a0"}
