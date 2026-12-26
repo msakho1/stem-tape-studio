@@ -187,6 +187,73 @@
   pointer-events: none;
 }
 
+/* ---------- instrument stage (3D surface, SVG fallback inside) ---------- */
+
+.st-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 50 / 64;
+  max-height: 82svh;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Phones: the instrument runs edge to edge; the section's 16px gutters are given back. */
+@media (max-width: 767px) {
+  .st-stage {
+    width: calc(100% + 32px);
+    margin-inline: -16px;
+    max-height: 86svh;
+  }
+}
+
+.st-stage .st-surface {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+
+.st-stage__gl {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms linear;
+}
+
+.st-stage__gl[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.st-stage__gl[data-inspect="true"] {
+  cursor: grab;
+}
+
+.st-stage__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.st-stage__credit {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  text-align: right;
+}
+
+.st-stage__credit:hover {
+  color: var(--ink-dim);
+}
+
 .st-zones rect {
   fill: transparent;
   stroke: none;

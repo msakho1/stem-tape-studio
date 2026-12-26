@@ -1,0 +1,606 @@
+{
+ "source": "chattock/sp1-tape-looper web/assets/sp1.glb",
+ "removed": [
+  "Print.RearTELogo0",
+  "Print.RearTELogo1",
+  "Print.RearCredits",
+  "Print.RearModel"
+ ],
+ "names": [
+  "Button.Function",
+  "Button.Play",
+  "Button.Track1",
+  "Button.Track2",
+  "Button.Track3",
+  "Button.Track4",
+  "Button.VolumeMinus",
+  "Button.VolumePlus",
+  "Fader1",
+  "Fader1.Cap",
+  "Fader1.Carrier",
+  "Fader1.EndWall-1",
+  "Fader1.EndWall1",
+  "Fader1.Guide",
+  "Fader1.InnerWall-1",
+  "Fader1.InnerWall1",
+  "Fader1.SlotBed",
+  "Fader1.Stem",
+  "Fader2",
+  "Fader2.Cap",
+  "Fader2.Carrier",
+  "Fader2.EndWall-1",
+  "Fader2.EndWall1",
+  "Fader2.Guide",
+  "Fader2.InnerWall-1",
+  "Fader2.InnerWall1",
+  "Fader2.SlotBed",
+  "Fader2.Stem",
+  "Fader3",
+  "Fader3.Cap",
+  "Fader3.Carrier",
+  "Fader3.EndWall-1",
+  "Fader3.EndWall1",
+  "Fader3.Guide",
+  "Fader3.InnerWall-1",
+  "Fader3.InnerWall1",
+  "Fader3.SlotBed",
+  "Fader3.Stem",
+  "Fader4",
+  "Fader4.Cap",
+  "Fader4.Carrier",
+  "Fader4.EndWall-1",
+  "Fader4.EndWall1",
+  "Fader4.Guide",
+  "Fader4.InnerWall-1",
+  "Fader4.InnerWall1",
+  "Fader4.SlotBed",
+  "Fader4.Stem",
+  "Function.Well",
+  "Housing.Aluminium",
+  "Housing.Backplate",
+  "Housing.Polymer",
+  "LED.Side1",
+  "LED.Side2",
+  "LED.Side3",
+  "LED.Side4",
+  "LED.Track1",
+  "LED.Track2",
+  "LED.Track3",
+  "LED.Track4",
+  "Left.ApertureLiner",
+  "Left.UnidentifiedAperture",
+  "Play.Well",
+  "Port.Headphone.Contact",
+  "Port.Headphone.Interior",
+  "Port.Headphone.Liner",
+  "Port.Sync.Contact",
+  "Port.Sync.Interior",
+  "Port.Sync.Liner",
+  "Print.CE.C",
+  "Print.CE.E",
+  "Print.Charge",
+  "Print.FunctionDot",
+  "Print.FunctionDot.001",
+  "Print.HeadphonePad",
+  "Print.HeadphonePad.001",
+  "Print.Headphones",
+  "Print.PlayTriangle",
+  "Print.PortSyncBody",
+  "Print.PortSyncRing",
+  "Print.PortSyncSlot",
+  "Print.RearF",
+  "Print.RearMinus",
+  "Print.RearPlus.H",
+  "Print.RearPlus.V",
+  "Print.RearR",
+  "Print.WEEE.BinLeft",
+  "Print.WEEE.BinRight",
+  "Print.WEEE.CrossA",
+  "Print.WEEE.CrossB",
+  "Print.WEEE.Foot",
+  "Print.WEEE.Lid",
+  "Print.WEEE.Wheel",
+  "Rocker",
+  "Rocker.Base",
+  "Rocker.BaseAperture",
+  "Rocker.InnerSpine",
+  "Rocker.Paddle",
+  "Rocker.Web1",
+  "Rocker.Web2",
+  "Rocker.Well",
+  "SP1",
+  "Screw1",
+  "Screw1.DriveShadow",
+  "Screw1.Seat",
+  "Screw2",
+  "Screw2.DriveShadow",
+  "Screw2.Seat",
+  "Side.ApertureLiner",
+  "Side.UnidentifiedAperture",
+  "Speaker.Liner1",
+  "Speaker.Liner10",
+  "Speaker.Liner2",
+  "Speaker.Liner3",
+  "Speaker.Liner4",
+  "Speaker.Liner5",
+  "Speaker.Liner6",
+  "Speaker.Liner7",
+  "Speaker.Liner8",
+  "Speaker.Liner9",
+  "Speaker.Port1",
+  "Speaker.Port10",
+  "Speaker.Port2",
+  "Speaker.Port3",
+  "Speaker.Port4",
+  "Speaker.Port5",
+  "Speaker.Port6",
+  "Speaker.Port7",
+  "Speaker.Port8",
+  "Speaker.Port9",
+  "Track1.Recess",
+  "Track2.Recess",
+  "Track3.Recess",
+  "Track4.Recess",
+  "USB.Contact1",
+  "USB.Contact10",
+  "USB.Contact11",
+  "USB.Contact12",
+  "USB.Contact2",
+  "USB.Contact3",
+  "USB.Contact4",
+  "USB.Contact5",
+  "USB.Contact6",
+  "USB.Contact7",
+  "USB.Contact8",
+  "USB.Contact9",
+  "USB.Interior",
+  "USB.Tongue",
+  "Volume.Minus.Well",
+  "Volume.Plus.Well"
+ ],
+ "parts": {
+  "Button.Function": {
+   "min": [
+    0.0232,
+    -0.002103,
+    0.015425
+   ],
+   "max": [
+    0.0251,
+    0.002103,
+    0.025575
+   ],
+   "extras": {
+    "type": "button",
+    "axis": "x",
+    "travel": -0.0005
+   }
+  },
+  "Button.Play": {
+   "min": [
+    0.0232,
+    -0.002103,
+    -0.025375
+   ],
+   "max": [
+    0.0251,
+    0.002103,
+    -0.015225
+   ],
+   "extras": {
+    "type": "button",
+    "axis": "x",
+    "travel": -0.0005
+   }
+  },
+  "Button.Track1": {
+   "min": [
+    -0.019074,
+    0.004352,
+    0.017684
+   ],
+   "max": [
+    -0.016626,
+    0.005009,
+    0.023616
+   ],
+   "extras": {
+    "control": "button",
+    "press_axis": "z",
+    "press_distance_m": -0.00035,
+    "type": "button",
+    "axis": "z",
+    "travel": -0.00035
+   }
+  },
+  "Button.Track2": {
+   "min": [
+    -0.009874,
+    0.004352,
+    0.017684
+   ],
+   "max": [
+    -0.007426,
+    0.005009,
+    0.023616
+   ],
+   "extras": {
+    "control": "button",
+    "press_axis": "z",
+    "press_distance_m": -0.00035,
+    "type": "button",
+    "axis": "z",
+    "travel": -0.00035
+   }
+  },
+  "Button.Track3": {
+   "min": [
+    -0.000674,
+    0.004352,
+    0.017684
+   ],
+   "max": [
+    0.001774,
+    0.005009,
+    0.023616
+   ],
+   "extras": {
+    "control": "button",
+    "press_axis": "z",
+    "press_distance_m": -0.00035,
+    "type": "button",
+    "axis": "z",
+    "travel": -0.00035
+   }
+  },
+  "Button.Track4": {
+   "min": [
+    0.008526,
+    0.004352,
+    0.017684
+   ],
+   "max": [
+    0.010974,
+    0.005009,
+    0.023616
+   ],
+   "extras": {
+    "control": "button",
+    "press_axis": "z",
+    "press_distance_m": -0.00035,
+    "type": "button",
+    "axis": "z",
+    "travel": -0.00035
+   }
+  },
+  "Button.VolumeMinus": {
+   "min": [
+    -0.02033,
+    -0.00248,
+    -0.03241
+   ],
+   "max": [
+    -0.01537,
+    0.00248,
+    -0.03173
+   ],
+   "extras": {
+    "type": "button",
+    "axis": "y",
+    "travel": -0.0003
+   }
+  },
+  "Button.VolumePlus": {
+   "min": [
+    -0.01233,
+    -0.00248,
+    -0.03241
+   ],
+   "max": [
+    -0.00737,
+    0.00248,
+    -0.03173
+   ],
+   "extras": {
+    "type": "button",
+    "axis": "y",
+    "travel": -0.0003
+   }
+  },
+  "Fader1": {
+   "min": [
+    -0.01891,
+    0.003533,
+    -0.00715
+   ],
+   "max": [
+    -0.01679,
+    0.006125,
+    -0.0029
+   ],
+   "extras": {
+    "control": "fader",
+    "min_y_m": -0.005225,
+    "max_y_m": 0.005025000000000001,
+    "value": 1,
+    "type": "slider",
+    "axis": "y",
+    "min": -0.005225,
+    "max": 0.005025000000000001,
+    "position": 1
+   }
+  },
+  "Fader2": {
+   "min": [
+    -0.00971,
+    0.003533,
+    -0.00715
+   ],
+   "max": [
+    -0.00759,
+    0.006125,
+    -0.0029
+   ],
+   "extras": {
+    "control": "fader",
+    "min_y_m": -0.005225,
+    "max_y_m": 0.005025000000000001,
+    "value": 1,
+    "type": "slider",
+    "axis": "y",
+    "min": -0.005225,
+    "max": 0.005025000000000001,
+    "position": 1
+   }
+  },
+  "Fader3": {
+   "min": [
+    -0.00051,
+    0.003533,
+    -0.00715
+   ],
+   "max": [
+    0.00161,
+    0.006125,
+    -0.0029
+   ],
+   "extras": {
+    "control": "fader",
+    "min_y_m": -0.005225,
+    "max_y_m": 0.005025000000000001,
+    "value": 1,
+    "type": "slider",
+    "axis": "y",
+    "min": -0.005225,
+    "max": 0.005025000000000001,
+    "position": 1
+   }
+  },
+  "Fader4": {
+   "min": [
+    0.00869,
+    0.003533,
+    -0.00715
+   ],
+   "max": [
+    0.01081,
+    0.006125,
+    -0.0029
+   ],
+   "extras": {
+    "control": "fader",
+    "min_y_m": -0.005225,
+    "max_y_m": 0.005025000000000001,
+    "value": 1,
+    "type": "slider",
+    "axis": "y",
+    "min": -0.005225,
+    "max": 0.005025000000000001,
+    "position": 1
+   }
+  },
+  "Housing.Aluminium": {
+   "min": [
+    -0.0235,
+    -0.0045,
+    -0.032
+   ],
+   "max": [
+    0.0156,
+    0.0045,
+    0.032
+   ],
+   "extras": {}
+  },
+  "Housing.Backplate": {
+   "min": [
+    -0.023105,
+    -0.004581,
+    -0.031275
+   ],
+   "max": [
+    0.01564,
+    -0.004257,
+    0.031275
+   ],
+   "extras": {}
+  },
+  "Housing.Polymer": {
+   "min": [
+    0.01568,
+    -0.0045,
+    -0.032
+   ],
+   "max": [
+    0.0235,
+    0.0045,
+    0.032
+   ],
+   "extras": {}
+  },
+  "LED.Side1": {
+   "min": [
+    0.023501,
+    -0.000243,
+    -0.00357
+   ],
+   "max": [
+    0.023501,
+    0.000243,
+    -0.00303
+   ],
+   "extras": {
+    "led_id": "side.1",
+    "flush_surface": true
+   }
+  },
+  "LED.Side2": {
+   "min": [
+    0.023501,
+    -0.000243,
+    -0.00157
+   ],
+   "max": [
+    0.023501,
+    0.000243,
+    -0.00103
+   ],
+   "extras": {
+    "led_id": "side.2",
+    "flush_surface": true
+   }
+  },
+  "LED.Side3": {
+   "min": [
+    0.023501,
+    -0.000243,
+    0.00043
+   ],
+   "max": [
+    0.023501,
+    0.000243,
+    0.00097
+   ],
+   "extras": {
+    "led_id": "side.3",
+    "flush_surface": true
+   }
+  },
+  "LED.Side4": {
+   "min": [
+    0.023501,
+    -0.000243,
+    0.00243
+   ],
+   "max": [
+    0.023501,
+    0.000243,
+    0.00297
+   ],
+   "extras": {
+    "led_id": "side.4",
+    "flush_surface": true
+   }
+  },
+  "LED.Track1": {
+   "min": [
+    -0.01818,
+    0.0045,
+    0.01247
+   ],
+   "max": [
+    -0.01752,
+    0.0045,
+    0.01313
+   ],
+   "extras": {
+    "led_id": "track.1",
+    "flush_surface": true
+   }
+  },
+  "LED.Track2": {
+   "min": [
+    -0.00898,
+    0.0045,
+    0.01247
+   ],
+   "max": [
+    -0.00832,
+    0.0045,
+    0.01313
+   ],
+   "extras": {
+    "led_id": "track.2",
+    "flush_surface": true
+   }
+  },
+  "LED.Track3": {
+   "min": [
+    0.00022,
+    0.0045,
+    0.01247
+   ],
+   "max": [
+    0.00088,
+    0.0045,
+    0.01313
+   ],
+   "extras": {
+    "led_id": "track.3",
+    "flush_surface": true
+   }
+  },
+  "LED.Track4": {
+   "min": [
+    0.00942,
+    0.0045,
+    0.01247
+   ],
+   "max": [
+    0.01008,
+    0.0045,
+    0.01313
+   ],
+   "extras": {
+    "led_id": "track.4",
+    "flush_surface": true
+   }
+  },
+  "Rocker.Paddle": {
+   "min": [
+    -0.024375,
+    -0.002452,
+    -0.023175
+   ],
+   "max": [
+    -0.022225,
+    0.002452,
+    -0.017825
+   ],
+   "extras": {}
+  },
+  "Rocker": {
+   "min": [
+    -0.024375,
+    -0.002668,
+    -0.0278
+   ],
+   "max": [
+    -0.01972,
+    0.002668,
+    -0.0132
+   ],
+   "extras": {
+    "type": "rocker",
+    "axis": "z",
+    "angle_radians": 0.045,
+    "min_angle": -0.045,
+    "max_angle": 0.045,
+    "pivot_radius_mm": 18,
+    "base_length_mm": 14.6,
+    "paddle_length_mm": 5.35,
+    "status": "photo-estimated click endpoints and curvature; not mechanically measured"
+   }
+  }
+ }
+}

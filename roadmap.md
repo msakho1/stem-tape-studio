@@ -11,3 +11,11 @@
 - [x] Add exact-copy firmware announcement with animated one-recording/four-stem visualization.
 - [x] Add compact uploader announcement directly above Step 1 and connect both buttons to the existing drawer.
 - [x] Check desktop/mobile, animation controls, both entry points and absence on other pages; retain preview-only status.
+
+## 3D SP-1 playable instrument (preview only)
+- [x] Model pipeline: strip TE logo/rear prints, compress, asset pointer, manifest, MIT attribution.
+- [x] Renderer: materials, lighting, contact shadows, control motion, LEDs, on-demand rendering.
+- [x] Input: hit proxies, multi-pointer chords, fader/rocker mapping through the existing surface handlers; SVG fallback.
+- [x] Layout: maximise instrument area on desktop and mobile; minimal chrome; inspect toggle.
+- [x] Tests + browser check on desktop and mobile.
+- [ ] Owner hands-on review; written licence confirmation from Tape Looper maintainers before publishing (waits on owner).

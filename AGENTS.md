@@ -39,3 +39,7 @@
 - Public WASM pointer URLs are worker constants checked against the pointer in tests; do not import public JSON into the worker. Why: preview serves public JSON as data, not an ES module.
 
 - Browser separation announcements share StemSeparationAnnouncement, mounted only in Firmware and Uploader; firmware enters the existing drawer through a document-reloading hash link, and Uploader uses an open request. Why: keep copy consistent and preserve route-specific isolation without changing processing.
+
+- The web instrument page is src/device/LabPage.tsx at /instrument; "/" still redirects to /firmware. Its surface is src/instrument3d/InstrumentSurface.tsx: plain three.js 3D (Sp1Renderer, lazy, client-only) with the SVG DeviceSurface as server render and fallback. Why: playable 3D hardware without losing the surface when WebGL is unavailable.
+- src/instrument3d is a view only: it maps pointers to Control ids for useDeviceSurface's existing handlers through the SurfaceView adapter (src/device/surfaceView.ts) and never holds gesture, audio or LED logic. Why: one gesture engine for SVG, 3D, keyboard and MIDI.
+- The SP-1 GLB is the only third-party asset from SP-1 Tape Looper (MIT, notice in public/licenses/sp1-model-MIT.txt), rebuilt by scripts/build-sp1-model.mjs without Teenage Engineering marks; never import Tape Looper code, mappings or firmware logic. Why: licence scope and ST84 as the functional reference.

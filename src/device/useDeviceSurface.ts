@@ -45,6 +45,7 @@ import { installDiagnostics, publishArbiter, publishSurface, publishTapLatency }
 import { surfaceCommandTracer } from "@/diagnostics/commandTrace";
 import { trace } from "@/diagnostics/trace";
 import { useSp1LedFrame } from "@/leds/useSp1LedFrame";
+import type { SurfaceView } from "./surfaceView";
 import { ledTransport } from "@/diagnostics/ledTransport";
 
 
@@ -141,6 +142,8 @@ export function useDeviceSurface() {
   const capRefs = useRef<Record<number, SVGCircleElement | null>>({});
   /** The rocker body group: written directly during a scratch drag (no React). */
   const rockerRef = useRef<SVGGElement | null>(null);
+  /** A mounted 3D surface registers here and takes over cap, rocker and pointer mapping. */
+  const viewRef = useRef<SurfaceView | null>(null);
   /**
    * S3 — ONE master-scratch gesture at a time. The pointer that started it owns
    * the whole sequence: no rocker press ever reaches the gesture engine while
@@ -425,6 +428,7 @@ export function useDeviceSurface() {
           g.style.transition = "";
           g.style.transform = "";
         }
+        viewRef.current?.setRocker(0, false);
         void getAudioEngine().endMasterScratch();
       }
       fnPointerRef.current = null;
@@ -510,6 +514,7 @@ export function useDeviceSurface() {
 
   /** Screen -> viewBox user units via the inverse CTM (no manual scale math). */
   const toUserSpace = useCallback((clientX: number, clientY: number) => {
+    if (viewRef.current) return viewRef.current.toUserSpace(clientX, clientY);
     const svg = svgRef.current;
     if (!svg) return null;
     const ctm = svg.getScreenCTM();
@@ -550,6 +555,7 @@ export function useDeviceSurface() {
     for (const p of batch.previews) {
       const cap = capRefs.current[p.faderIndex];
       if (cap) cap.setAttribute("cy", String(faderValueToCy(p.value)));
+      viewRef.current?.setFader(p.faderIndex, p.value);
       controlBus.send({
         channel: p.channel,
         index: p.faderIndex,
@@ -728,6 +734,7 @@ export function useDeviceSurface() {
    * DOM directly — React never re-renders on a scratch drag.
    */
   const applyRockerVisual = useCallback((displacement: number, dragging: boolean) => {
+    viewRef.current?.setRocker(displacement, dragging);
     const g = rockerRef.current;
     if (!g) return;
     if (dragging) {
@@ -1023,6 +1030,7 @@ export function useDeviceSurface() {
     faderValuesRef.current[drag.faderIndex] = committed;
     const cap = capRefs.current[drag.faderIndex];
     if (cap) cap.setAttribute("cy", String(faderValueToCy(committed)));
+    viewRef.current?.setFader(drag.faderIndex, committed);
   }, []);
 
 
@@ -1159,6 +1167,7 @@ export function useDeviceSurface() {
     svgRef,
     capRefs,
     rockerRef,
+    viewRef,
     faderValuesRef,
     rawLog,
     gestureLog,

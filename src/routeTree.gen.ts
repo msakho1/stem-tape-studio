@@ -15,6 +15,7 @@ import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as DeviceRouteImport } from './routes/device'
 import { Route as FirmwareRouteImport } from './routes/firmware'
+import { Route as InstrumentRouteImport } from './routes/instrument'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SupportRouteImport } from './routes/support'
@@ -53,6 +54,11 @@ const DeviceRoute = DeviceRouteImport.update({
 const FirmwareRoute = FirmwareRouteImport.update({
   id: '/firmware',
   path: '/firmware',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstrumentRoute = InstrumentRouteImport.update({
+  id: '/instrument',
+  path: '/instrument',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ShopRoute = ShopRouteImport.update({
@@ -109,6 +115,7 @@ export interface FileRoutesByFullPath {
   '/contact': typeof ContactRoute
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
+  '/instrument': typeof InstrumentRoute
   '/shop': typeof ShopRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
@@ -126,6 +133,7 @@ export interface FileRoutesByTo {
   '/contact': typeof ContactRoute
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
+  '/instrument': typeof InstrumentRoute
   '/shop': typeof ShopRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
@@ -144,6 +152,7 @@ export interface FileRoutesById {
   '/contact': typeof ContactRoute
   '/device': typeof DeviceRoute
   '/firmware': typeof FirmwareRoute
+  '/instrument': typeof InstrumentRoute
   '/shop': typeof ShopRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
@@ -163,6 +172,7 @@ export interface FileRouteTypes {
     | '/contact'
     | '/device'
     | '/firmware'
+    | '/instrument'
     | '/shop'
     | '/sitemap.xml'
     | '/support'
@@ -180,6 +190,7 @@ export interface FileRouteTypes {
     | '/contact'
     | '/device'
     | '/firmware'
+    | '/instrument'
     | '/shop'
     | '/sitemap.xml'
     | '/support'
@@ -197,6 +208,7 @@ export interface FileRouteTypes {
     | '/contact'
     | '/device'
     | '/firmware'
+    | '/instrument'
     | '/shop'
     | '/sitemap.xml'
     | '/support'
@@ -215,6 +227,7 @@ export interface RootRouteChildren {
   ContactRoute: typeof ContactRoute
   DeviceRoute: typeof DeviceRoute
   FirmwareRoute: typeof FirmwareRoute
+  InstrumentRoute: typeof InstrumentRoute
   ShopRoute: typeof ShopRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   SupportRoute: typeof SupportRoute
@@ -268,6 +281,13 @@ declare module '@tanstack/react-router' {
       path: '/firmware'
       fullPath: '/firmware'
       preLoaderRoute: typeof FirmwareRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/instrument': {
+      id: '/instrument'
+      path: '/instrument'
+      fullPath: '/instrument'
+      preLoaderRoute: typeof InstrumentRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/shop': {
@@ -343,6 +363,7 @@ const rootRouteChildren: RootRouteChildren = {
   ContactRoute: ContactRoute,
   DeviceRoute: DeviceRoute,
   FirmwareRoute: FirmwareRoute,
+  InstrumentRoute: InstrumentRoute,
   ShopRoute: ShopRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   SupportRoute: SupportRoute,
