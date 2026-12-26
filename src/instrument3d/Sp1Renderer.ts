@@ -241,7 +241,8 @@ export class Sp1Renderer {
     const poolTex = contactTexture();
     const pool = new THREE.Mesh(
       new THREE.PlaneGeometry(50 + POOL_MARGIN * 2, 64 + POOL_MARGIN * 2),
-      new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false,
+        polygonOffset: opts.mode === "showcase", polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
     );
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(0.4, FRAME_MIN[1] - 0.01, 0.2);

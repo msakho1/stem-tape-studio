@@ -32,9 +32,25 @@ describe("chapter-specific audio choreography", () => {
   it("replaces drums, bass, instruments then vocals with a visible intermediate mashup", () => {
     expect(TRANSITION_ORDER.map(l=>STEM_ORDER[l])).toEqual(["drums","bass","instruments","vocals"]);
     expect([0,1,2,3].map(l=>transitionMix(3.55,l))).toEqual([0,0,0,0]);
-    expect([0,1,2,3].map(l=>transitionMix(4,l))).toEqual([0,1,1,expect.any(Number)]);
+    expect([0,1,2,3].map(l=>transitionMix(4,l))).toEqual([0,1,1,0]);
     expect([0,1,2,3].map(l=>transitionMix(4.4,l))).toEqual([1,1,1,1]);
     expect(signalAt(0.3,1,0)).not.toBe(signalAt(0.3,1,1));
+  });
+  it("holds B drums and bass with A instruments and vocals before completing the transition", () => {
+    for (const p of [3.93, 4, 4.11]) {
+      expect(TRANSITION_ORDER.map(lane => transitionMix(p, lane))).toEqual([1, 1, 0, 0]);
+    }
+    let previous = [0, 0, 0, 0];
+    for (let step = 0; step <= 90; step++) {
+      const p = 3.5 + step / 100;
+      const mixes = TRANSITION_ORDER.map(lane => transitionMix(p, lane));
+      mixes.forEach((value, i) => {
+        expect(value).toBeGreaterThanOrEqual(previous[i] ?? 0);
+        if (i > 0 && value > 0) expect(mixes[i - 1]).toBe(1);
+      });
+      previous = mixes;
+    }
+    expect(previous).toEqual([1, 1, 1, 1]);
   });
   it("imports a recording into the browser, separates it, then hands it to the virtual instrument", () => {
     expect(chapterState(4.55).browserSplit).toBe(0);

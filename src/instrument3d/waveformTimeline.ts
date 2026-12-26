@@ -21,6 +21,12 @@ export function chapterState(progress: number, reduced = false) {
 export function transitionMix(progress: number, lane: number, reduced = false): number {
   const t = chapterState(progress, reduced).t;
   const order = TRANSITION_ORDER.indexOf(lane as 0 | 1 | 2 | 3);
+  if (chapterState(progress, reduced).chapter === 4) {
+    // Firmware announcement pacing: A, drums+bass from B, held mashup, then B.
+    const swaps = t < 0.42 ? 2 * smooth((t - 0.12) / 0.3)
+      : t < 0.62 ? 2 : 2 + 2 * smooth((t - 0.62) / 0.24);
+    return smooth(swaps - order);
+  }
   return smooth((t - 0.12) / 0.18 - order);
 }
 /** Transient-rich amplitude envelope: asymmetric attacks, harmonics and noise-like detail. */
