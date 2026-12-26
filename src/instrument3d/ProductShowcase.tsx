@@ -44,6 +44,7 @@ export function ProductShowcase() {
       introRef.current = intro;
       stage.style.setProperty("--story-progress", String(Math.max(0, Math.min(1, scrolled / span))));
       story.dataset["progress"] = progress.toFixed(4);
+      story.dataset["copyChapter"] = String(Math.min(SHOWCASE_CHAPTERS.length - 1, Math.round(progress)));
       story.dataset["intro"] = intro.toFixed(4);
       for (const [i, chapter] of chapters.entries()) {
         const distance = Math.min(progress, SHOWCASE_CHAPTERS.length - 1) - i;
@@ -115,7 +116,7 @@ export function ProductShowcase() {
     <div className="st-product">
       <SiteHeader active="home" />
       <main>
-        <div ref={storyRef} className="st-story" data-testid="product-story" data-progress="0">
+        <div ref={storyRef} className="st-story" data-testid="product-story" data-progress="0" data-copy-chapter="0">
           <div ref={stageRef} className="st-story__stage" data-testid="product-stage" data-scene-ready={live || failed ? "true" : undefined}>
             <div className="st-story__visual" role="img" aria-label="SP-1 product reveal. Scroll to explore the instrument.">
               {failed && <p className="st-model-unavailable" role="status">3D view unavailable in this browser.</p>}
@@ -127,9 +128,9 @@ export function ProductShowcase() {
           {SHOWCASE_CHAPTERS.map((chapter, i) => (
             <section key={chapter.title} className={i === 0 && !failed ? "st-story__chapter st-story__chapter--intro" : "st-story__chapter"} aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
               <div className="st-story__copy">
-                <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / {String(SHOWCASE_CHAPTERS.length).padStart(2, "0")}</span>{chapter.label}</p>
+                <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / {String(SHOWCASE_CHAPTERS.length).padStart(2, "0")}</span></p>
                 {i === 0 ? <h1 id={`chapter-${i}`}><span className="st-story__name">{chapter.title}</span><span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}
-                <p className="st-story__body">{chapter.body}</p>
+                {chapter.body.split("\n\n").map((paragraph) => <p key={paragraph} className="st-story__body">{paragraph}</p>)}
               </div>
             </section>
           ))}

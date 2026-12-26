@@ -3,11 +3,11 @@ import { chapterState } from "./waveformTimeline";
 import { introState } from "./djIntroTimeline";
 
 export const SHOWCASE_CHAPTERS = [
-  { title: "STEM TAPE", label: "A DJ deck in your pocket", body: "The original SP-1. An entirely new instrument. Four independent stems, right at your fingertips." },
-  { title: "Four stems. Endless possibilities.", label: "SP-1 · STEM TAPE firmware", body: "Vocals. Drums. Bass. Instruments. Shape each stem independently with four hands-on faders." },
-  { title: "Manipulate time.", label: "SP-1 · STEM TAPE firmware", body: "Scratch the master or an individual stem. Reverse playback. Bend pitch. Make every moment your own." },
-  { title: "Make it your own.", label: "SP-1 · STEM TAPE firmware", body: "Catch a beat-synchronized loop. Layer live effects. Take control of the song, one stem at a time." },
-  { title: "Two songs. One instrument.", label: "SP-1 · ST84 firmware", body: "Live song transitions. Automatic tempo matching. Cross-song mashups. Keep the music moving." },
+  { title: "STEM TAPE", label: "A DJ deck in your pocket", body: "An entire world of mixing, scratching, looping, live effects and musical experimentation inside the original Teenage Engineering Stem Player." },
+  { title: "Four stems. Endless possibilities.", label: "SP-1 · STEM TAPE firmware", body: "Every song becomes four independent stereo tracks. Isolate, mix and rearrange the individual elements of a recording in real time." },
+  { title: "Manipulate time.", label: "SP-1 · STEM TAPE firmware", body: "Scratch an individual vocal while the drums keep playing. Reverse the bass while everything else moves forward. Bend pitch, play at half speed and return to the original tempo. All without interrupting the performance." },
+  { title: "Turn a moment into a composition.", label: "SP-1 · STEM TAPE firmware", body: "Capture a beat-synchronized loop and reshape it as you play. Change its length, shift its pitch and introduce filter, echo, distortion and stutter. Apply effects to the entire song or an individual stem. Make something completely different out of the music you already love." },
+  { title: "Seamless Mashup and transition", label: "SP-1 · ST84 firmware", body: "Imagine the drums from a J Dilla track playing alongside the vocals from an entirely different song. Automatically matched in tempo.\n\nTransition between recordings one stem at a time, or stay somewhere in between. Scratch, reverse, loop and apply effects to your mashup in real time." },
 ] as const;
 
 interface Pose { direction: Vec3; target: Vec3; zoom: number; faders: Vec3 | readonly number[]; leds: readonly number[] }
