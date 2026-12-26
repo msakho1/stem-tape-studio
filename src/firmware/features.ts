@@ -22,4 +22,4 @@ export const PRODUCT_FEATURES: readonly { title: string; body: string }[] = [
     body: "Approximately 3.8 GB of storage, up to 85 minutes of uncompressed four-stem stereo audio, optimized USB uploads at approximately 300 KB/s and browser-based song preparation and library management.",
   },
 ];
-export const PRODUCT_FEATURES_CLOSING = "All running natively on the original SP-1 hardware. No hardware modifications required.";
+export const PRODUCT_FEATURES_CLOSING = "All running natively on the original SP-1 hardware.";
