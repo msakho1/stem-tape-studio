@@ -17,6 +17,8 @@ export class ShowcaseWaveforms {
   private readonly point = new THREE.Vector3();
   private readonly colors: THREE.Color[];
   private labelText: string[] = [];
+  /** Chapter 01 ripples wait for the opening transformation to resolve. */
+  introGate = 1;
   constructor(colors: readonly string[]) {
     this.colors = colors.map(c => new THREE.Color(c));
     for (let i = 0; i < 8; i++) {
@@ -137,7 +139,7 @@ export class ShowcaseWaveforms {
       label(8,s.t<0.3?"AUDIO FILE → BROWSER":s.t<0.7?"ONE SONG → FOUR STEMS":"PLAY ON THE VIRTUAL SP-1",0,0.93,1.6);
       if(s.browserPlay>0) for(let lane=0;lane<4;lane++) {const x=-0.3+lane*0.2;line(x,0.2,x,-0.07, -6-lane*2);line(x,-0.07,x-0.025,-0.035,-6-lane*2);}
     }
-    this.marks.material.opacity=s.edge*(s.chapter===0?0.16:0.55);
+    this.marks.material.opacity=s.edge*(s.chapter===0?0.16*this.introGate:0.55);
     marks.needsUpdate=true;this.marks.geometry.setDrawRange(0,markCount);
   }
   dispose(): void {

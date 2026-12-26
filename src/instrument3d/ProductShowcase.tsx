@@ -15,6 +15,7 @@ export function ProductShowcase() {
   const stageRef = useRef<HTMLDivElement>(null);
   const glRef = useRef<HTMLDivElement>(null);
   const progressRef = useRef(0);
+  const introRef = useRef(1);
   const rendererRef = useRef<Sp1Renderer | null>(null);
   const [live, setLive] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -34,18 +35,26 @@ export function ProductShowcase() {
       if (cancelled || document.hidden) return;
       const rect = story.getBoundingClientRect();
       const span = Math.max(1, story.offsetHeight - stage.offsetHeight);
-      const progress = Math.min(STORY_END, clampProgress(-rect.top / span * STORY_END));
+      // Chapter 01 owns extra scroll for its opening; the story proper starts after it.
+      const chapters = Array.from(story.querySelectorAll<HTMLElement>(".st-story__chapter"));
+      const extra = Math.max(0, (chapters[0]?.offsetHeight ?? 0) - (chapters[1]?.offsetHeight ?? 0));
+      const scrolled = -rect.top;
+      const intro = motion.matches || extra <= 0 ? 1 : Math.max(0, Math.min(1, scrolled / extra));
+      const progress = Math.min(STORY_END, clampProgress((scrolled - extra) / Math.max(1, span - extra) * STORY_END));
       progressRef.current = progress;
-      stage.style.setProperty("--story-progress", String(progress / STORY_END));
+      introRef.current = intro;
+      stage.style.setProperty("--story-progress", String(Math.max(0, Math.min(1, scrolled / span))));
       story.dataset["progress"] = progress.toFixed(4);
-      for (const [i, chapter] of Array.from(story.querySelectorAll<HTMLElement>(".st-story__chapter")).entries()) {
+      story.dataset["intro"] = intro.toFixed(4);
+      for (const [i, chapter] of chapters.entries()) {
         const distance = Math.min(progress, SHOWCASE_CHAPTERS.length - 1) - i;
         chapter.style.setProperty("--copy-opacity", String(Math.max(0, 1 - Math.abs(distance) * 1.8)));
         chapter.style.setProperty("--copy-shift", `${-distance * 24}px`);
       }
-      const sample = showcaseSample(progress, motion.matches);
+      const sample = showcaseSample(progress, motion.matches, intro);
       if (renderer && visible) {
         renderer.setRunning(true);
+        renderer.setShowcaseIntro(intro);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
         renderer.setDemonstrationFrame(sample.frame);
         renderer.setRocker(sample.rocker, true);
@@ -77,7 +86,8 @@ export function ProductShowcase() {
           reducedMotion: true,
           onContextLost: () => { if (!cancelled) { setFailed(true); setLive(false); renderer?.dispose(); rendererRef.current = null; renderer = null; } },
         });
-        const sample = showcaseSample(progressRef.current, motion.matches);
+        const sample = showcaseSample(progressRef.current, motion.matches, introRef.current);
+        renderer.setShowcaseIntro(introRef.current);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
         renderer.setShowcaseWaveforms(progressRef.current, motion.matches);
         await renderer.load(modelAsset.url);
@@ -118,7 +128,7 @@ export function ProductShowcase() {
             <div className="st-story__progress" aria-hidden="true" />
           </div>
           {SHOWCASE_CHAPTERS.map((chapter, i) => (
-            <section key={chapter.title} className="st-story__chapter" aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
+            <section key={chapter.title} className={i === 0 && !failed ? "st-story__chapter st-story__chapter--intro" : "st-story__chapter"} aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
               <div className="st-story__copy">
                 <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / {String(SHOWCASE_CHAPTERS.length).padStart(2, "0")}</span>{chapter.label}</p>
                 {i === 0 ? <h1 id={`chapter-${i}`}>{chapter.title}<span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}

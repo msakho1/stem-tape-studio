@@ -14,6 +14,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Control } from "@/device/geometry";
 import { ShowcaseWaveforms } from "./ShowcaseWaveforms";
+import { DjSetup } from "./DjSetup";
+import { DJ_CENTRE, DJ_HALF_D, DJ_HALF_W, introState } from "./djIntroTimeline";
 import {
   CONTROL_NODE,
   FADER_X_MM,
@@ -165,6 +167,11 @@ export class Sp1Renderer {
   private readonly target = new THREE.Vector3();
   private showcasePose: { direction: Vec3; target: Vec3; zoom: number } | null = null;
   private showcaseWaves: ShowcaseWaveforms | null = null;
+  private dj: DjSetup | null = null;
+  private intro = introState(1);
+  private introApplied = -1;
+  private pool: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
+  private warmed = false;
   private waveProgress = 0;
   private waveReduced = false;
   private userMoved = false;
@@ -239,6 +246,7 @@ export class Sp1Renderer {
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(0.4, FRAME_MIN[1] - 0.01, 0.2);
     this.scene.add(desk, pool);
+    this.pool = pool;
     this.disposables.push(desk.geometry, desk.material as THREE.Material, pool.geometry, pool.material as THREE.Material, poolTex);
 
     this.rig.scale.setScalar(1000);
@@ -523,14 +531,45 @@ export class Sp1Renderer {
     this.invalidate();
   }
 
+  private stemColors(): string[] {
+    const style = getComputedStyle(this.host);
+    const colors = ["vocals", "drums", "bass", "instruments"].map((stem) => style.getPropertyValue(`--wave-${stem}`).trim());
+    // Convert CSS oklch tokens through the browser's color parser for three.js.
+    const context = document.createElement("canvas").getContext("2d");
+    return colors.map((color) => { if (!context) return "#e5484d"; context.fillStyle = color; context.fillRect(0, 0, 1, 1); const pixel = context.getImageData(0, 0, 1, 1).data; return `rgb(${pixel[0]},${pixel[1]},${pixel[2]})`; });
+  }
+
+  /**
+   * Chapter 01 opening, 0 a full DJ setup to 1 the SP-1 alone. Scroll-driven and
+   * display only: it moves the camera, the shadow area and what is visible.
+   */
+  setShowcaseIntro(value: number): void {
+    if (this.opts.mode !== "showcase") return;
+    const state = introState(value);
+    if (state.intro === this.introApplied) return;
+    if (!this.dj) {
+      this.dj = new DjSetup(this.stemColors());
+      this.scene.add(this.dj.group, this.dj.overlay);
+    }
+    this.introApplied = state.intro;
+    this.intro = state;
+    this.dj.update(state);
+    this.rig.visible = state.product;
+    if (this.pool) this.pool.material.opacity = 0.85 * state.sink;
+    // The shadow area follows the setup as it contracts onto the SP-1.
+    const cam = this.key.shadow.camera;
+    cam.left = -52 * state.shadow; cam.right = 52 * state.shadow;
+    cam.top = 56 * state.shadow; cam.bottom = -56 * state.shadow;
+    cam.updateProjectionMatrix();
+    this.shadowDirty = true;
+    this.placeShowcase();
+    this.invalidate();
+  }
+
   setShowcaseWaveforms(progress: number, reduced: boolean): void {
     if (this.opts.mode !== "showcase") return;
     if (!this.showcaseWaves) {
-      const style = getComputedStyle(this.host);
-      const colors = ["vocals", "drums", "bass", "instruments"].map((stem) => style.getPropertyValue(`--wave-${stem}`).trim());
-      // Convert CSS oklch tokens through the browser's color parser for three.js.
-      const context = document.createElement("canvas").getContext("2d");
-      const rgb = colors.map((color) => { if (!context) return "#e5484d"; context.fillStyle = color; context.fillRect(0, 0, 1, 1); const pixel = context.getImageData(0, 0, 1, 1).data; return `rgb(${pixel[0]},${pixel[1]},${pixel[2]})`; });
+      const rgb = this.stemColors();
       this.showcaseWaves = new ShowcaseWaveforms(rgb);
       this.scene.add(this.showcaseWaves.group);
     }
@@ -545,12 +584,29 @@ export class Sp1Renderer {
     const halfFov = THREE.MathUtils.degToRad(FOV / 2);
     // The full hardware stays in frame; reserve a separate upper volume for audio.
     const zoom = Math.min(0.76, pose.zoom * 0.72);
-    const distance = 43 / (Math.tan(halfFov) * Math.min(1, this.camera.aspect) * 0.9 * zoom);
+    let distance = 43 / (Math.tan(halfFov) * Math.min(1, this.camera.aspect) * 0.9 * zoom);
+    const direction = new THREE.Vector3(...pose.direction).normalize();
     this.target.set(...pose.target).multiplyScalar(0.15);
-    this.camera.position.copy(this.target).addScaledVector(new THREE.Vector3(...pose.direction).normalize(), distance);
+    let rise = 12;
+    const e = this.intro.camera;
+    if (e < 1) {
+      // Open on the whole DJ setup from the DJ's side, then crane over into the product view.
+      const from = new THREE.Vector3(-0.38, 0.56, 1).normalize();
+      const right = new THREE.Vector3().crossVectors(from, new THREE.Vector3(0, 1, 0)).normalize();
+      const up = new THREE.Vector3().crossVectors(right, from).normalize();
+      const reach = (v: THREE.Vector3) => Math.abs(v.x) * (DJ_HALF_W + 4) + Math.abs(v.y) * 20 + Math.abs(v.z) * (DJ_HALF_D + 4);
+      const wide = Math.max(reach(right) / (Math.tan(halfFov) * this.camera.aspect), reach(up) / Math.tan(halfFov)) * 1.08 + reach(from) * 0.6;
+      direction.lerpVectors(from, direction, e).normalize();
+      distance = wide * Math.pow(distance / wide, e);
+      this.target.lerpVectors(new THREE.Vector3(DJ_CENTRE[0], DJ_CENTRE[1] + 16, DJ_CENTRE[2]), this.target, e);
+      rise *= e;
+    }
+    // Level horizon for the setup, rolling into the product view's desk-plan orientation.
+    this.camera.up.set(0, 1 - e, -e).normalize();
+    this.camera.position.copy(this.target).addScaledVector(direction, distance);
     this.camera.lookAt(this.target);
     this.camera.updateMatrixWorld(true);
-    const lift = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1).multiplyScalar(12);
+    const lift = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1).multiplyScalar(rise);
     this.target.add(lift);
     this.camera.position.add(lift);
     this.camera.updateMatrixWorld(true);
@@ -810,13 +866,25 @@ export class Sp1Renderer {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
     }
-    this.showcaseWaves?.update(this.waveProgress, this.waveReduced, this.camera, this.target);
+    if (this.showcaseWaves) {
+      this.showcaseWaves.introGate = this.intro.ripples;
+      this.showcaseWaves.update(this.waveProgress, this.waveReduced, this.camera, this.target);
+    }
+    if (this.opts.mode === "showcase" && !this.warmed && this.nodes.size > 0) {
+      // Compile the hidden SP-1 now, so its first appearance mid-scroll does not stall.
+      const shown = this.rig.visible;
+      this.rig.visible = true;
+      this.renderer.compile(this.scene, this.camera);
+      this.rig.visible = shown;
+      this.warmed = true;
+    }
     this.renderer.render(this.scene, this.camera);
     if (this.opts.mode === "showcase") {
       this.canvas.dataset["showcasePose"] = JSON.stringify(this.showcasePose);
       this.canvas.dataset["waveChapter"] = String(this.showcaseWaves?.group.userData["chapter"] ?? 0);
       this.canvas.dataset["waveSequence"] = JSON.stringify(this.showcaseWaves?.group.userData["sequence"] ?? {});
       this.canvas.dataset["waveProgress"] = this.waveProgress.toFixed(4);
+      this.canvas.dataset["intro"] = JSON.stringify({ intro: this.intro.intro, pull: this.intro.pull, sink: this.intro.sink, camera: this.intro.camera, setup: this.intro.setup, product: this.intro.product, leds: this.intro.leds });
     }
     if (active && this.running) this.invalidate();
     else this.last = 0;
@@ -833,6 +901,7 @@ export class Sp1Renderer {
     if (this.raf) cancelAnimationFrame(this.raf);
     this.resize.disconnect();
     this.showcaseWaves?.dispose();
+    this.dj?.dispose();
     this.orbit?.dispose();
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
     this.scene.traverse((o) => {
