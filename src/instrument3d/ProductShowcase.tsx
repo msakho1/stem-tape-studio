@@ -29,7 +29,7 @@ export function ProductShowcase() {
     let raf = 0;
     let visible = true;
     let renderer: Sp1Renderer | null = null;
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    // The homepage always follows native scroll, including with Reduce motion on.
     const draw = () => {
       raf = 0;
       if (cancelled || document.hidden) return;
@@ -39,7 +39,7 @@ export function ProductShowcase() {
       const chapters = Array.from(story.querySelectorAll<HTMLElement>(".st-story__chapter"));
       const extra = Math.max(0, (chapters[0]?.offsetHeight ?? 0) - (chapters[1]?.offsetHeight ?? 0));
       const scrolled = -rect.top;
-      const intro = motion.matches || extra <= 0 ? 1 : Math.max(0, Math.min(1, scrolled / extra));
+      const intro = extra <= 0 ? 1 : Math.max(0, Math.min(1, scrolled / extra));
       const progress = Math.min(STORY_END, clampProgress((scrolled - extra) / Math.max(1, span - extra) * STORY_END));
       progressRef.current = progress;
       introRef.current = intro;
@@ -51,14 +51,14 @@ export function ProductShowcase() {
         chapter.style.setProperty("--copy-opacity", String(Math.max(0, 1 - Math.abs(distance) * 1.8)));
         chapter.style.setProperty("--copy-shift", `${-distance * 24}px`);
       }
-      const sample = showcaseSample(progress, motion.matches, intro);
+      const sample = showcaseSample(progress, false, intro);
       if (renderer && visible) {
         renderer.setRunning(true);
         renderer.setShowcaseIntro(intro);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
         renderer.setDemonstrationFrame(sample.frame);
         renderer.setRocker(sample.rocker, true);
-        renderer.setShowcaseWaveforms(progress, motion.matches);
+        renderer.setShowcaseWaveforms(progress, false);
       }
     };
     const schedule = () => { if (!raf && !cancelled) raf = requestAnimationFrame(draw); };
@@ -75,7 +75,6 @@ export function ProductShowcase() {
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     document.addEventListener("visibilitychange", visibility);
-    motion.addEventListener("change", schedule);
     schedule();
     void (async () => {
       try {
@@ -83,13 +82,13 @@ export function ProductShowcase() {
         if (cancelled) return;
         renderer = new Sp1Renderer(host, {
           mode: "showcase", coarsePointer: window.matchMedia("(pointer: coarse)").matches,
-          reducedMotion: true,
+          reducedMotion: true, // Snap controls to scroll samples; do not add time-based springs.
           onContextLost: () => { if (!cancelled) { setFailed(true); setLive(false); renderer?.dispose(); rendererRef.current = null; renderer = null; } },
         });
-        const sample = showcaseSample(progressRef.current, motion.matches, introRef.current);
+        const sample = showcaseSample(progressRef.current, false, introRef.current);
         renderer.setShowcaseIntro(introRef.current);
         renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
-        renderer.setShowcaseWaveforms(progressRef.current, motion.matches);
+        renderer.setShowcaseWaveforms(progressRef.current, false);
         await renderer.load(modelAsset.url);
         if (cancelled) return;
         rendererRef.current = renderer;
@@ -108,7 +107,6 @@ export function ProductShowcase() {
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
       document.removeEventListener("visibilitychange", visibility);
-      motion.removeEventListener("change", schedule);
       renderer?.dispose();
       rendererRef.current = null;
     };

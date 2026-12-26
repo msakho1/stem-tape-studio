@@ -219,11 +219,6 @@
   .st-story__copy h1, .st-story__copy h2 { font-size: 34px; }
   .st-story__eyebrow, .st-story__body { margin-top: 12px; margin-bottom: 12px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .st-story { --intro-scroll: 0svh; }
-  .st-story__gl { transition: none; }
-  .st-story__copy { transform: none; }
-}
 
 /* ---------- device surface ---------- */
 
