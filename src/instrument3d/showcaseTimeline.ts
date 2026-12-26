@@ -7,7 +7,6 @@ export const SHOWCASE_CHAPTERS = [
   { title: "Manipulate time.", label: "SP-1 · STEM TAPE firmware", body: "Scratch the master or an individual stem. Reverse playback. Bend pitch. Make every moment your own." },
   { title: "Make it your own.", label: "SP-1 · STEM TAPE firmware", body: "Catch a beat-synchronized loop. Layer live effects. Take control of the song, one stem at a time." },
   { title: "Two songs. One instrument.", label: "SP-1 · ST84 firmware", body: "Live song transitions. Automatic tempo matching. Cross-song mashups. Keep the music moving." },
-  { title: "No hardware required.", label: "In your browser · separate from firmware", body: "Play the STEM TAPE web instrument. Separate a song into four stems for free, directly in your browser. Your audio stays on your device." },
 ] as const;
 
 interface Pose { direction: Vec3; target: Vec3; zoom: number; faders: Vec3 | readonly number[]; leds: readonly number[] }

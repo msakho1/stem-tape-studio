@@ -6,6 +6,9 @@ import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
 import type { Sp1Renderer } from "./Sp1Renderer";
 import { SHOWCASE_CHAPTERS, clampProgress, showcaseSample } from "./showcaseTimeline";
 
+// Finish the last stem replacement, without entering the hidden browser chapter.
+const STORY_END = SHOWCASE_CHAPTERS.length - 1 + 0.4;
+
 /** One persistent, non-interactive canvas. Native scroll is the only timeline. */
 export function ProductShowcase() {
   const storyRef = useRef<HTMLDivElement>(null);
@@ -31,12 +34,12 @@ export function ProductShowcase() {
       if (cancelled || document.hidden) return;
       const rect = story.getBoundingClientRect();
       const span = Math.max(1, story.offsetHeight - stage.offsetHeight);
-      const progress = clampProgress(-rect.top / span * 5);
+      const progress = Math.min(STORY_END, clampProgress(-rect.top / span * STORY_END));
       progressRef.current = progress;
-      stage.style.setProperty("--story-progress", String(progress / 5));
+      stage.style.setProperty("--story-progress", String(progress / STORY_END));
       story.dataset["progress"] = progress.toFixed(4);
       for (const [i, chapter] of Array.from(story.querySelectorAll<HTMLElement>(".st-story__chapter")).entries()) {
-        const distance = progress - i;
+        const distance = Math.min(progress, SHOWCASE_CHAPTERS.length - 1) - i;
         chapter.style.setProperty("--copy-opacity", String(Math.max(0, 1 - Math.abs(distance) * 1.8)));
         chapter.style.setProperty("--copy-shift", `${-distance * 24}px`);
       }
@@ -117,10 +120,9 @@ export function ProductShowcase() {
           {SHOWCASE_CHAPTERS.map((chapter, i) => (
             <section key={chapter.title} className="st-story__chapter" aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
               <div className="st-story__copy">
-                <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / 06</span>{chapter.label}</p>
+                <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / {String(SHOWCASE_CHAPTERS.length).padStart(2, "0")}</span>{chapter.label}</p>
                 {i === 0 ? <h1 id={`chapter-${i}`}>{chapter.title}<span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}
                 <p className="st-story__body">{chapter.body}</p>
-                {i === 5 && <Link to="/device" hash="stem-separation" reloadDocument className="st-story__text-link">FREE STEM SEPARATION ↗</Link>}
               </div>
             </section>
           ))}
