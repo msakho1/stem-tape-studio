@@ -129,7 +129,6 @@ export function ProductShowcase() {
           <p className="st-story__eyebrow">HARDWARE. SOFTWARE. YOUR MUSIC.</p>
           <h2 id="showcase-finish">Your next move.</h2>
           <div className="st-product__actions">
-            <Link to="/instrument" className="st-product__cta">PLAY THE WEB INSTRUMENT <span aria-hidden="true">↗</span></Link>
             <Link to="/firmware" className="st-product__cta st-product__cta--outline">EXPLORE THE FIRMWARE <span aria-hidden="true">↗</span></Link>
           </div>
           <p className="st-product__note">ST84 runs natively on SP-1 hardware. The web instrument and stem separation run in your browser.</p>
