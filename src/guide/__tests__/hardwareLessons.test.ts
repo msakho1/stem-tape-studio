@@ -90,13 +90,21 @@ describe("gesture timing respects firmware thresholds", () => {
     expect(fn.down).toBeLessThan(p.up);
     expect(fn.up).toBeGreaterThan(fn.down);
   });
-  it("FX chord: second within 120 ms, both released within 600 ms of second", () => {
-    const { spans } = lesson("fx-mode");
-    const vols = spans.filter((s) => s.control.startsWith("volume"));
-    for (let k = 0; k < vols.length; k += 2) {
-      const [a, b] = [vols[k]!, vols[k + 1]!];
-      expect(b.down - a.down).toBeLessThanOrEqual(120);
-      expect(Math.max(a.up, b.up) - b.down).toBeLessThanOrEqual(600);
+  it.each(["fx-mode", "fx-feedback"])("%s: both volume buttons press and release simultaneously", (id) => {
+    const { spans, tl } = lesson(id);
+    const minus = of(spans, "volume-minus");
+    const plus = of(spans, "volume-plus");
+    expect(minus).toHaveLength(id === "fx-mode" ? 2 : 1);
+    expect(plus).toHaveLength(minus.length);
+    for (let k = 0; k < minus.length; k++) {
+      const a = minus[k]!;
+      const b = plus[k]!;
+      expect(b.down).toBe(a.down);
+      expect(b.up).toBe(a.up);
+      expect(a.up - a.down).toBeLessThanOrEqual(600);
+      expect(evaluateTimeline(tl, a.down - 1).pressed).toEqual([]);
+      expect(evaluateTimeline(tl, a.down).pressed.sort()).toEqual(["volume-minus", "volume-plus"]);
+      expect(evaluateTimeline(tl, a.up).pressed).toEqual([]);
     }
   });
   it("FX latch: single tap under 600 ms, no second tap", () => {

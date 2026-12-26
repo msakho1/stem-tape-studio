@@ -13,6 +13,7 @@ import {
   DARK4,
   DEMO_BPM,
   GAUGE,
+  HW_GUIDE_PLAYBACK_RATE,
   METERS,
   PLAYING_SIDE,
   REVERSE_LEVEL,
@@ -78,7 +79,7 @@ export const SONG_LED_FRAMES = {
   failed: { ms: 50, frames: [[255, 255, 255, 255], [0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 0], [255, 255, 255, 255]] },
 } as const;
 export type SongLedEvent = keyof typeof SONG_LED_FRAMES;
-/** Lesson animations play the confirmations slowed 4× — 180 ms is too fast to study. */
+/** Extra timeline stretch before the guide's shared playback clock is applied. */
 export const SONG_LED_SLOW = 4;
 export function songLedDurationMs(e: SongLedEvent, slow = SONG_LED_SLOW): number {
   const f = SONG_LED_FRAMES[e];
@@ -92,7 +93,11 @@ export function songLedTrack(e: SongLedEvent, slow = SONG_LED_SLOW): LedSpec[] {
     pts: [...f.frames.map((fr, n): [number, number] => [n * f.ms * slow, (fr[i] ?? 0) / 255]), [f.frames.length * f.ms * slow, 0]],
   }));
 }
-const SONG_TIMING_NOTE = "LED confirmation slowed 4× — on the SP-1 it takes 0.18 s";
+export function songLedTimingNote(events: readonly SongLedEvent[]): string {
+  const durations = events.map((event) => `${songLedDurationMs(event, 1) / 1000} s`).join(" and ");
+  const plural = events.length > 1;
+  return `LED confirmation${plural ? "s" : ""} slowed ${SONG_LED_SLOW / HW_GUIDE_PLAYBACK_RATE}× — on the SP-1 ${plural ? "they take" : "it takes"} ${durations}`;
+}
 
 const PLAYING = { track: METERS, side: PLAYING_SIDE };
 const STOPPED = { track: DARK4, side: GAUGE };
@@ -584,12 +589,10 @@ const L: HardwareLesson[] = [
       duration: 5200,
       initialLeds: PLAYING,
       steps: [
-        { at: 500, press: ["volume-minus"], caption: "press both" },
-        { at: 560, press: ["volume-plus"] },
+        { at: 500, press: ["volume-minus", "volume-plus"], caption: "press both" },
         { at: 800, release: ["volume-minus", "volume-plus"], leds: ACK_ALL, caption: "FX mode open" },
         { at: 1080, leds: { track: FX_TRACK, side: PLAYING_SIDE } },
-        { at: 3000, press: ["volume-plus"], caption: "press both again" },
-        { at: 3050, press: ["volume-minus"] },
+        { at: 3000, press: ["volume-minus", "volume-plus"], caption: "press both again" },
         { at: 3300, release: ["volume-minus", "volume-plus"], leds: ACK_ALL, caption: "FX mode closed" },
         { at: 3580, leds: PLAYING },
       ],
@@ -768,8 +771,7 @@ const L: HardwareLesson[] = [
       initialLeds: { track: [fxLight(0), METERS[1]!, METERS[2]!, METERS[3]!], side: PLAYING_SIDE },
       steps: [
         { at: 0, caption: "FX open · Filter latched" },
-        { at: 1800, press: ["volume-minus"], caption: "close FX mode" },
-        { at: 1850, press: ["volume-plus"] },
+        { at: 1800, press: ["volume-minus", "volume-plus"], caption: "close FX mode" },
         { at: 2050, release: ["volume-minus", "volume-plus"], leds: ACK_ALL },
         { at: 2330, leds: { track: METERS, side: [0, { k: "meter", seed: 9, floor: 72 / 255 }, 0, BEAT] }, caption: "closed · S2 shows the tone effect" },
       ],
@@ -945,7 +947,7 @@ const L: HardwareLesson[] = [
     status: "implemented",
     timeline: {
       duration: 600 + songLedDurationMs("next") + 1400,
-      timingNote: SONG_TIMING_NOTE,
+      timingNote: songLedTimingNote(["next"]),
       initialLeds: PLAYING,
       steps: [
         { at: 300, press: ["function"], caption: "hold FUNCTION" },
@@ -971,7 +973,7 @@ const L: HardwareLesson[] = [
     status: "implemented",
     timeline: {
       duration: 600 + songLedDurationMs("restart") + 1400,
-      timingNote: SONG_TIMING_NOTE,
+      timingNote: songLedTimingNote(["restart"]),
       initialLeds: PLAYING,
       steps: [
         { at: 300, press: ["function"], caption: "hold FUNCTION" },
@@ -1002,7 +1004,7 @@ const L: HardwareLesson[] = [
       const t1 = 600, t2 = t1 + r + 500, t3 = t2 + pv + 500;
       return {
         duration: t3 + pv + 1500,
-        timingNote: `${SONG_TIMING_NOTE}; the 2 s window is shown in the captions`,
+        timingNote: `${songLedTimingNote(["restart", "previous"])}; the 2 s window is shown in the captions`,
         initialLeds: PLAYING,
         steps: [
           { at: 300, press: ["function"], caption: "hold FUNCTION" },
@@ -1074,7 +1076,7 @@ const L: HardwareLesson[] = [
       const t3 = t2 + f + 700;
       return {
         duration: t3 + 2000,
-        timingNote: "LED confirmations slowed 4× — on the SP-1 they take 0.24 s and 0.25 s",
+        timingNote: songLedTimingNote(["empty", "failed"]),
         initialLeds: STOPPED,
         steps: [
           { at: 400, leds: { track: songLedTrack("empty") }, caption: "empty playlist" },

@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { HowToGetStemsContent } from "@/guide/HowToGetStems";
 import { LessonDrawer } from "@/components/LessonDrawer";
 import { HardwareIllustration3D } from "@/instrument3d/TutorialIllustrations";
+import { HW_GUIDE_PLAYBACK_RATE } from "@/guide/hardwareTimeline";
 import { currentRelease, formatBytes } from "@/firmware/release";
 import {
   HARDWARE_LESSONS,
@@ -303,7 +304,7 @@ export function HardwareGuide() {
       <p className="mt-3 max-w-[62ch] font-mono text-[12px] leading-[1.8] text-[var(--ink-dim)]">
         Every gesture below is taken from the firmware itself. Open a lesson to read it and watch its animation. Coral
         outlines show which controls your hands use; the amber lights show what the SP-1’s own lights do. Animations
-        play in slow motion at 40% of real speed; the timings quoted in the text are the firmware’s own.
+        play in slow motion at {Math.round(HW_GUIDE_PLAYBACK_RATE * 100)}% of real speed; the timings quoted in the text are the firmware’s own.
       </p>
       <div className="mt-4 flex items-center justify-between gap-3">
         <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">

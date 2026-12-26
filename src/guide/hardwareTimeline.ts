@@ -90,7 +90,7 @@ export interface HwFrame {
  * together, so a gesture still looks the way the firmware performs it, just
  * readable.
  */
-export const HW_GUIDE_PLAYBACK_RATE = 0.4;
+export const HW_GUIDE_PLAYBACK_RATE = 0.5;
 
 /** Timeline milliseconds reached after `elapsedMs` of wall-clock watching. */
 export function hwGuideTimelineMs(elapsedMs: number): number {

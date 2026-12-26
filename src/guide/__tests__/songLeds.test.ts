@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SONG_LED_FRAMES, songLedTrack, songLedDurationMs } from "../lessons.hardware";
-import { evalLed } from "../hardwareTimeline";
+import { SONG_LED_FRAMES, songLedTrack, songLedDurationMs, songLedTimingNote } from "../lessons.hardware";
+import { evalLed, HW_GUIDE_PLAYBACK_RATE } from "../hardwareTimeline";
 
 const at = (e: keyof typeof SONG_LED_FRAMES, ms: number) => songLedTrack(e, 1).map((s) => Math.round(evalLed(s, ms) * 255));
 
@@ -29,5 +29,11 @@ describe("st78 song-navigation LED confirmations are exact steps (§8.2)", () =>
   });
   it("lesson animation is slowed 4×", () => {
     expect(songLedDurationMs("next")).toBe(720);
+  });
+  it("timing notes include both the timeline stretch and playback clock", () => {
+    expect(songLedDurationMs("next") / HW_GUIDE_PLAYBACK_RATE).toBe(1440);
+    expect(songLedTimingNote(["next"])).toBe("LED confirmation slowed 8× — on the SP-1 it takes 0.18 s");
+    expect(songLedTimingNote(["restart"])).toContain("0.2 s");
+    expect(songLedTimingNote(["empty", "failed"])).toBe("LED confirmations slowed 8× — on the SP-1 they take 0.24 s and 0.25 s");
   });
 });

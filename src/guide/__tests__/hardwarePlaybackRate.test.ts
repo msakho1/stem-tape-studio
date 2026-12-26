@@ -10,6 +10,11 @@ import {
  * them is the clock that advances them.
  */
 describe("hardware guide playback rate", () => {
+  it("speeds up the previous 40% clock modestly to 50%", () => {
+    expect(HW_GUIDE_PLAYBACK_RATE).toBe(0.5);
+    expect(hwGuideTimelineMs(1000)).toBe(500);
+    expect(5200 / HW_GUIDE_PLAYBACK_RATE).toBe(10400);
+  });
   it("plays in slow motion, never faster than the device", () => {
     expect(HW_GUIDE_PLAYBACK_RATE).toBeGreaterThan(0);
     expect(HW_GUIDE_PLAYBACK_RATE).toBeLessThan(1);

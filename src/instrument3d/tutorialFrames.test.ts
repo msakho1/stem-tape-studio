@@ -112,6 +112,21 @@ describe("tutorial frames", () => {
     }
   });
 
+  it.each(["fx-mode", "fx-feedback"])("%s: the 3D frames never show just one volume button pressed", (id) => {
+    const lesson = HARDWARE_LESSONS.find((l) => l.id === id);
+    if (!lesson?.timeline) throw new Error(`missing ${id}`);
+    const demo = hardwareLessonTimeline(lesson.timeline);
+    let chordFrames = 0;
+    for (let t = 0; t <= lesson.timeline.duration; t++) {
+      const frame = demo.frameAt(t);
+      const minus = frame.pressed.includes("volume-minus");
+      const plus = frame.pressed.includes("volume-plus");
+      expect(minus).toBe(plus);
+      if (minus) chordFrames++;
+    }
+    expect(chordFrames).toBe(id === "fx-mode" ? 600 : 250);
+  });
+
   it("the default camera leans toward the edge that carries the lesson's controls", () => {
     const flat = viewDirFor({ controls: [{ control: "track-button-1", weight: 1 }] });
     expect(viewDirFor({ controls: [{ control: "play", weight: 1 }] })[0]).toBeGreaterThan(flat[0] + 0.3);
