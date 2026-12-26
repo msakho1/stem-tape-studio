@@ -103,7 +103,6 @@ export function Sp1UploaderModel(state: UploaderVisualState) {
         <div ref={glRef} className="st-tutorial__gl" data-visible={live} role="img" aria-label="SP-1 uploader model. Drag to rotate." />
         {live && <button type="button" className="st-tutorial__reset" onClick={() => rendererRef.current?.resetView()}>reset view</button>}
       </div>
-      {live && <a href="/licenses/sp1-model-MIT.txt" target="_blank" rel="noreferrer" className="st-stage__credit">3D model adapted from SP-1 Tape Looper · MIT</a>}
     </div>
   );
 }

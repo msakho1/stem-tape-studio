@@ -20,6 +20,7 @@ import {
 } from "@/guide/lessonCollapse";
 import {
   SP1_TAPE_LOOPER_ATTRIBUTION,
+  SP1_MODEL_ATTRIBUTION,
   SP1_TAPE_LOOPER_LICENSE,
   SP1_TAPE_LOOPER_REPO_URL,
 } from "@/guide/thirdPartyLicenses";
@@ -138,6 +139,12 @@ function ThirdPartyLicenses() {
               rel="noopener noreferrer"
             >
               github.com/chattock/sp1-tape-looper ↗
+            </a>
+          </p>
+          <p className="m-0 font-mono text-[11.5px] leading-[1.75] text-[var(--ink-dim)]">
+            {SP1_MODEL_ATTRIBUTION}{" "}
+            <a className="text-[var(--ink)] underline decoration-[var(--bench-line)] underline-offset-4" href="/licenses/sp1-model-MIT.txt" target="_blank" rel="noopener noreferrer">
+              Model license notice ↗
             </a>
           </p>
           <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-words border border-[var(--bench-line)] bg-[var(--bench)] p-3 font-mono text-[10.5px] leading-[1.7] text-[var(--ink-dim)]">

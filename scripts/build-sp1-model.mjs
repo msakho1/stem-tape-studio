@@ -7,7 +7,7 @@ import { NodeIO } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { dedup, prune, weld, meshopt, getBounds } from "@gltf-transform/functions";
 import { MeshoptEncoder, MeshoptDecoder } from "meshoptimizer";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const [src, out] = process.argv.slice(2);
 if (!src || !out) throw new Error("usage: build-sp1-model.mjs <in.glb> <out.glb>");
@@ -20,6 +20,9 @@ const io = new NodeIO()
   .registerDependencies({ "meshopt.encoder": MeshoptEncoder, "meshopt.decoder": MeshoptDecoder });
 const doc = await io.read(src);
 const root = doc.getRoot();
+// Self-contained distribution: retain the complete copyright, permission and
+// warranty notice inside the GLB itself, not only on the website.
+root.getAsset().copyright = readFileSync("public/licenses/sp1-model-MIT.txt", "utf8").trim();
 for (const node of root.listNodes()) if (REMOVED.includes(node.getName())) node.dispose();
 // No textures exist, so texture coordinates are dead weight.
 for (const mesh of root.listMeshes())

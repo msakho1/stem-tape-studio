@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   SP1_TAPE_LOOPER_ATTRIBUTION,
+  SP1_MODEL_ATTRIBUTION,
   SP1_TAPE_LOOPER_LICENSE,
   SP1_TAPE_LOOPER_REPO_URL,
 } from "@/guide/thirdPartyLicenses";
@@ -38,5 +40,13 @@ describe("third-party license text", () => {
     expect(SP1_TAPE_LOOPER_REPO_URL).toBe("https://github.com/chattock/sp1-tape-looper");
     expect(SP1_TAPE_LOOPER_ATTRIBUTION).toContain("Chattock");
     expect(SP1_TAPE_LOOPER_ATTRIBUTION).toContain("SP-1 Tape Looper");
+  });
+
+  it("retains the complete upstream notice with the model's copyright attribution", () => {
+    const notice = readFileSync("public/licenses/sp1-model-MIT.txt", "utf8");
+    expect(SP1_MODEL_ATTRIBUTION).toContain("web/assets/sp1.glb");
+    expect(SP1_MODEL_ATTRIBUTION).toContain("Copyright (c) 2026 chattock");
+    expect(SP1_MODEL_ATTRIBUTION).toContain("MIT License");
+    expect(notice).toContain(SP1_TAPE_LOOPER_LICENSE);
   });
 });

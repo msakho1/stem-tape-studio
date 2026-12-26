@@ -1,5 +1,10 @@
 # Roadmap
 
+## Consolidated model attribution
+- [x] Remove visible credits from 3D instances and add model attribution to the existing firmware licensing disclosure.
+- [x] Embed the full MIT notice in the distributed GLB and verify future rebuilds retain it.
+- [x] Verify metadata-only asset changes, existing firmware licensing, clean instrument/uploader/tutorial views, mobile disclosure and 26 regression tests in preview.
+
 ## 3D uploader illustration (preview only)
 - [x] Replace uploader device artwork with the shared rotatable renderer and retain SVG fallback.
 - [x] Adapt existing connection timing and confirmed upload progress without touching transfer logic.

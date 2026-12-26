@@ -12,6 +12,9 @@ export const SP1_TAPE_LOOPER_REPO_URL = "https://github.com/chattock/sp1-tape-lo
 export const SP1_TAPE_LOOPER_ATTRIBUTION =
   "STEM TAPE builds on Chattock’s SP-1 Tape Looper, the original open-source Tape Looper for the SP-1.";
 
+export const SP1_MODEL_ATTRIBUTION =
+  "The SP-1 3D model used throughout STEM TAPE is adapted from SP-1 Tape Looper’s web/assets/sp1.glb. Copyright (c) 2026 chattock. Licensed under the MIT License below. STEM TAPE removed the manufacturer logo and rear credit prints and compressed the geometry.";
+
 /** Verbatim contents of the upstream repository's root LICENSE file. */
 export const SP1_TAPE_LOOPER_LICENSE = `MIT License
 

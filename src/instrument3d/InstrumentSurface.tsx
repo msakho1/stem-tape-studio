@@ -58,9 +58,6 @@ export function InstrumentSurface({ viewRef, sp1Leds, ...svg }: InstrumentSurfac
           >
             {inspect ? "back to playing" : "rotate"}
           </button>
-          <a href="/licenses/sp1-model-MIT.txt" target="_blank" rel="noreferrer" className="st-stage__credit">
-            3D model adapted from SP-1 Tape Looper · MIT
-          </a>
         </div>
       )}
     </div>
