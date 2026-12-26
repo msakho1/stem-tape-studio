@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import stemTapeLogo from "@/assets/stemtape-logo.png.asset.json";
 import { SupportButton } from "@/components/SupportButton";
 
-export type SiteTab = "firmware" | "uploader" | "shop" | "about";
+export type SiteTab = "home" | "firmware" | "uploader" | "shop" | "about";
 
 const INSTAGRAM_URL =
   "https://www.instagram.com/mounirsakho?igsh=MXI3NDM0ZXBoMGR2ZQ%3D%3D&utm_source=qr";

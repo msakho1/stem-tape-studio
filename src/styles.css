@@ -169,6 +169,57 @@
   }
 }
 
+/* ---------- native-scroll SP-1 product reveal ---------- */
+.st-product { background: var(--bench); color: var(--ink); }
+.st-story { position: relative; }
+.st-story__stage { position: sticky; top: 0; height: 100svh; margin-bottom: -100svh; overflow: hidden; pointer-events: none; }
+.st-story__visual { position: absolute; left: 43%; right: 2%; top: 8%; bottom: 9%; }
+.st-story__gl { position: absolute; inset: 0; opacity: 0; }
+.st-story__gl[data-live="true"] { opacity: 1; }
+.st-story__gl canvas { pointer-events: none; }
+.st-story__fallback { width: 100%; height: 100%; object-fit: contain; opacity: 0.65; }
+.st-story__chapter { position: relative; height: 115svh; pointer-events: none; }
+.st-story__copy { position: sticky; top: 30svh; width: 43%; max-width: 650px; padding: 0 0 0 clamp(24px, 5vw, 88px); }
+.st-story__eyebrow { display: flex; flex-wrap: wrap; gap: 12px; font: 10px/1.7 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-dim); margin-bottom: 28px; }
+.st-story__eyebrow span { color: var(--signal); }
+.st-story__copy h1, .st-story__copy h2 { font-family: var(--mono); font-size: clamp(38px, 4.6vw, 78px); font-weight: 600; line-height: 1.07; letter-spacing: -0.07em; text-wrap: balance; margin: 0; }
+.st-story__copy h1 { font-size: clamp(46px, 5.7vw, 100px); }
+.st-story__subtitle { display: block; margin-top: 22px; font-size: 0.55em; letter-spacing: -0.055em; line-height: 1.2; }
+.st-story__body { max-width: 360px; font: 14px/1.8 var(--mono); color: var(--ink-dim); margin-top: 28px; }
+.st-story__text-link { display: inline-block; pointer-events: auto; margin-top: 24px; font: 11px/1.7 var(--mono); color: var(--ink); text-decoration: underline; text-underline-offset: 6px; }
+.st-story__rail { position: absolute; bottom: 32px; left: clamp(24px, 5vw, 88px); right: clamp(24px, 5vw, 88px); display: flex; justify-content: space-between; font: 9px/1.5 var(--mono); letter-spacing: 0.16em; color: var(--ink-dim); }
+.st-story__progress { position: absolute; bottom: 0; left: 0; right: 0; height: 2px; background: var(--signal); transform: scaleX(var(--story-progress, 0)); transform-origin: left; }
+.st-product__finish { position: relative; background: var(--bench); padding: 120px 24px 100px; text-align: center; border-top: 1px solid var(--bench-line); }
+.st-product__finish .st-story__eyebrow { justify-content: center; }
+.st-product__finish h2 { font: 600 clamp(38px, 5vw, 72px)/1.1 var(--mono); letter-spacing: -0.065em; margin-bottom: 40px; }
+.st-product__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.st-product__cta { display: flex; align-items: center; justify-content: space-between; gap: 36px; padding: 20px 24px; background: var(--ink); color: var(--bench); border: 1px solid var(--ink); font: 11px/1.5 var(--mono); letter-spacing: 0.06em; }
+.st-product__cta--outline { background: transparent; color: var(--ink); }
+.st-product__cta:hover { border-color: var(--signal); }
+.st-product__cta:focus-visible, .st-story__text-link:focus-visible { outline: 2px solid var(--signal); outline-offset: 5px; }
+.st-product__note { max-width: 540px; margin: 32px auto 0; color: var(--ink-dim); font: 11px/1.8 var(--mono); }
+@media (max-width: 767px) {
+  .st-story__visual { left: 2%; right: 2%; top: 40%; bottom: 8%; }
+  .st-story__copy { top: 7svh; width: 100%; max-width: 540px; padding: 0 24px; }
+  .st-story__eyebrow { font-size: 8px; margin-bottom: 16px; gap: 8px; }
+  .st-story__copy h1, .st-story__copy h2 { font-size: clamp(32px, 8.5vw, 48px); }
+  .st-story__copy h1 { font-size: 12vw; }
+  .st-story__subtitle { margin-top: 12px; }
+  .st-story__body { font-size: 11px; line-height: 1.65; margin-top: 16px; max-width: 360px; }
+  .st-story__text-link { margin-top: 12px; font-size: 9px; }
+  .st-story__rail { bottom: 22px; font-size: 7px; letter-spacing: 0.1em; }
+  .st-product__finish { padding: 80px 24px; }
+  .st-product__actions { flex-direction: column; }
+}
+@media (max-height: 600px) and (min-width: 768px) {
+  .st-story__copy { top: 12svh; }
+  .st-story__copy h1, .st-story__copy h2 { font-size: 34px; }
+  .st-story__eyebrow, .st-story__body { margin-top: 12px; margin-bottom: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-story__gl { transition: none; }
+}
+
 /* ---------- device surface ---------- */
 
 .st-surface {

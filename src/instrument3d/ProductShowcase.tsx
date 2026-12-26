@@ -1,0 +1,133 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { SiteHeader } from "@/components/SiteHeader";
+import modelAsset from "@/assets/instrument3d/sp1-stemtape-v1.glb.asset.json";
+import sp1Outline from "@/assets/stem-tape-sp1-outline.svg";
+import type { Sp1Renderer } from "./Sp1Renderer";
+import { SHOWCASE_CHAPTERS, clampProgress, showcaseSample } from "./showcaseTimeline";
+
+/** One persistent, non-interactive canvas. Native scroll is the only timeline. */
+export function ProductShowcase() {
+  const storyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const glRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef(0);
+  const rendererRef = useRef<Sp1Renderer | null>(null);
+  const [live, setLive] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const story = storyRef.current;
+    const stage = stageRef.current;
+    const host = glRef.current;
+    if (!story || !stage || !host) return;
+    let cancelled = false;
+    let raf = 0;
+    let visible = true;
+    let renderer: Sp1Renderer | null = null;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const draw = () => {
+      raf = 0;
+      if (cancelled || document.hidden) return;
+      const rect = story.getBoundingClientRect();
+      const span = Math.max(1, story.offsetHeight - stage.offsetHeight);
+      const progress = clampProgress(-rect.top / span * 5);
+      progressRef.current = progress;
+      stage.style.setProperty("--story-progress", String(progress / 5));
+      story.dataset["progress"] = progress.toFixed(4);
+      const sample = showcaseSample(progress, motion.matches);
+      if (renderer && visible) {
+        renderer.setRunning(true);
+        renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
+        renderer.setDemonstrationFrame(sample.frame);
+        renderer.setRocker(sample.rocker, true);
+      }
+    };
+    const schedule = () => { if (!raf && !cancelled) raf = requestAnimationFrame(draw); };
+    const io = new IntersectionObserver(([entry]) => {
+      visible = !!entry?.isIntersecting;
+      renderer?.setRunning(visible && !document.hidden);
+      if (visible) schedule();
+    });
+    io.observe(stage);
+    const visibility = () => {
+      renderer?.setRunning(visible && !document.hidden);
+      if (!document.hidden) schedule();
+    };
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    document.addEventListener("visibilitychange", visibility);
+    motion.addEventListener("change", schedule);
+    schedule();
+    void (async () => {
+      try {
+        const { Sp1Renderer } = await import("./Sp1Renderer");
+        if (cancelled) return;
+        renderer = new Sp1Renderer(host, {
+          mode: "showcase", coarsePointer: window.matchMedia("(pointer: coarse)").matches,
+          reducedMotion: true,
+          onContextLost: () => { if (!cancelled) { setFailed(true); setLive(false); renderer?.dispose(); rendererRef.current = null; renderer = null; } },
+        });
+        const sample = showcaseSample(progressRef.current, motion.matches);
+        renderer.setShowcasePose(sample.direction, sample.target, sample.zoom);
+        await renderer.load(modelAsset.url);
+        if (cancelled) return;
+        rendererRef.current = renderer;
+        setLive(true);
+        schedule();
+      } catch (error) {
+        renderer?.dispose();
+        renderer = null;
+        if (!cancelled) { setFailed(true); console.warn("STEM TAPE showcase: using SVG fallback", error); }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      io.disconnect();
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      document.removeEventListener("visibilitychange", visibility);
+      motion.removeEventListener("change", schedule);
+      renderer?.dispose();
+      rendererRef.current = null;
+    };
+  }, []);
+
+  return (
+    <div className="st-product">
+      <SiteHeader active="home" />
+      <main>
+        <div ref={storyRef} className="st-story" data-testid="product-story" data-progress="0">
+          <div ref={stageRef} className="st-story__stage" data-testid="product-stage" data-scene-ready={live || failed ? "true" : undefined}>
+            <div className="st-story__visual" role="img" aria-label="SP-1 product reveal. Scroll to explore the instrument.">
+              {!live && <img src={sp1Outline} alt="" className="st-story__fallback" draggable={false} />}
+              <div ref={glRef} className="st-story__gl" data-live={live} data-testid="showcase-model" />
+            </div>
+            <div className="st-story__rail" aria-hidden="true"><span>SP-1 / STEM TAPE</span><span>SCROLL TO EXPLORE ↓</span></div>
+            <div className="st-story__progress" aria-hidden="true" />
+          </div>
+          {SHOWCASE_CHAPTERS.map((chapter, i) => (
+            <section key={chapter.title} className="st-story__chapter" aria-labelledby={`chapter-${i}`} data-testid={`showcase-chapter-${i}`}>
+              <div className="st-story__copy">
+                <p className="st-story__eyebrow"><span>{String(i + 1).padStart(2, "0")} / 06</span>{chapter.label}</p>
+                {i === 0 ? <h1 id={`chapter-${i}`}>{chapter.title}<span className="st-story__subtitle">A DJ deck in<br />your pocket.</span></h1> : <h2 id={`chapter-${i}`}>{chapter.title}</h2>}
+                <p className="st-story__body">{chapter.body}</p>
+                {i === 5 && <Link to="/device" hash="stem-separation" reloadDocument className="st-story__text-link">FREE STEM SEPARATION ↗</Link>}
+              </div>
+            </section>
+          ))}
+        </div>
+        <section className="st-product__finish" aria-labelledby="showcase-finish">
+          <p className="st-story__eyebrow">HARDWARE. SOFTWARE. YOUR MUSIC.</p>
+          <h2 id="showcase-finish">Your next move.</h2>
+          <div className="st-product__actions">
+            <Link to="/instrument" className="st-product__cta">PLAY THE WEB INSTRUMENT <span aria-hidden="true">↗</span></Link>
+            <Link to="/firmware" className="st-product__cta st-product__cta--outline">EXPLORE THE FIRMWARE <span aria-hidden="true">↗</span></Link>
+          </div>
+          <p className="st-product__note">ST84 runs natively on SP-1 hardware. The web instrument and stem separation run in your browser.</p>
+        </section>
+      </main>
+    </div>
+  );
+}

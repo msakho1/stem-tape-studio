@@ -1,5 +1,12 @@
 # Roadmap
 
+## Homepage product showcase (preview only)
+- [x] Replace the homepage redirect with a six-chapter native-scroll reveal and the shared header.
+- [x] Reuse one persistent SP-1 canvas; interpolate camera, controls and LEDs without audio or input dispatch.
+- [x] Add responsive framing, reduced-motion static model, SVG fallback and final instrument/firmware links.
+- [x] Verify desktop/mobile scroll reversibility, one canvas, no audio, reduced motion, SVG fallback and both destination links; 83 regression tests and renderer audit pass.
+- [ ] Owner cinematic/real-device smoothness review and publishing approval (waits on owner).
+
 ## Consolidated model attribution
 - [x] Remove visible credits from 3D instances and add model attribution to the existing firmware licensing disclosure.
 - [x] Embed the full MIT notice in the distributed GLB and verify future rebuilds retain it.

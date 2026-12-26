@@ -44,7 +44,7 @@ export interface Sp1RendererOptions {
    * "instrument": the playable surface, fixed playing view, rotation on request.
    * "tutorial": a demonstration driven by frames, always rotatable, no zoom.
    */
-  mode?: "instrument" | "tutorial";
+  mode?: "instrument" | "tutorial" | "showcase";
   coarsePointer: boolean;
   reducedMotion: boolean;
   onContextLost: () => void;
@@ -162,6 +162,7 @@ export class Sp1Renderer {
   private orbit: OrbitControls | null = null;
   private readonly viewDir = VIEW_DIR.clone();
   private readonly target = new THREE.Vector3();
+  private showcasePose: { direction: Vec3; target: Vec3; zoom: number } | null = null;
   private userMoved = false;
   private source: ((now: number) => TutorialFrame) | null = null;
   private running = true;
@@ -177,6 +178,7 @@ export class Sp1Renderer {
     private readonly host: HTMLElement,
     private readonly opts: Sp1RendererOptions,
   ) {
+    if (opts.mode === "showcase") this.camera.near = 1;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     this.canvas = this.renderer.domElement;
     this.canvas.style.cssText = "display:block;width:100%;height:100%;touch-action:none;outline:none";
@@ -503,6 +505,31 @@ export class Sp1Renderer {
     this.invalidate();
   }
 
+  /** Scroll-driven display only; no orbit listeners, gestures or audio dispatch. */
+  setShowcasePose(direction: Vec3, target: Vec3, zoom: number): void {
+    if (this.opts.mode !== "showcase") return;
+    this.showcasePose = { direction, target, zoom };
+    this.placeShowcase();
+    this.invalidate();
+  }
+
+  setDemonstrationFrame(frame: TutorialFrame): void {
+    if (this.opts.mode !== "showcase") return;
+    this.applyTutorial(frame);
+    this.invalidate();
+  }
+
+  private placeShowcase(): void {
+    const pose = this.showcasePose;
+    if (!pose) return;
+    const halfFov = THREE.MathUtils.degToRad(FOV / 2);
+    const distance = 43 / (Math.tan(halfFov) * Math.min(1, this.camera.aspect) * 0.9 * pose.zoom);
+    this.target.set(...pose.target);
+    this.camera.position.copy(this.target).addScaledVector(new THREE.Vector3(...pose.direction).normalize(), distance);
+    this.camera.lookAt(this.target);
+    this.camera.updateMatrixWorld(true);
+  }
+
   /** Suspend or resume drawing (collapsed, off-screen). */
   setRunning(running: boolean): void {
     this.running = running;
@@ -603,11 +630,17 @@ export class Sp1Renderer {
     if (this.disposed) return;
     const w = Math.max(1, this.host.clientWidth);
     const h = Math.max(1, this.host.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, this.opts.coarsePointer ? 2 : 2.5);
+    const cap = this.opts.mode === "showcase" ? (this.opts.coarsePointer ? 1.5 : 2) : (this.opts.coarsePointer ? 2 : 2.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.opts.mode === "showcase" && this.showcasePose) {
+      this.placeShowcase();
+      this.invalidate();
+      return;
+    }
     // A model the user has turned keeps its angle through a resize.
     if (this.orbit && (this.opts.mode !== "tutorial" || this.userMoved)) {
       this.invalidate();
@@ -752,6 +785,7 @@ export class Sp1Renderer {
       this.shadowDirty = false;
     }
     this.renderer.render(this.scene, this.camera);
+    if (this.opts.mode === "showcase") this.canvas.dataset["showcasePose"] = JSON.stringify(this.showcasePose);
     if (active && this.running) this.invalidate();
     else this.last = 0;
   };

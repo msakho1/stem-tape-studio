@@ -1,0 +1,42 @@
+import type { TutorialFrame, Vec3 } from "./modelMap";
+
+export const SHOWCASE_CHAPTERS = [
+  { title: "STEM TAPE", label: "A DJ deck in your pocket", body: "The original SP-1. An entirely new instrument. Four independent stems, right at your fingertips." },
+  { title: "Four stems. Endless possibilities.", label: "SP-1 · STEM TAPE firmware", body: "Vocals. Drums. Bass. Instruments. Shape each stem independently with four hands-on faders." },
+  { title: "Manipulate time.", label: "SP-1 · STEM TAPE firmware", body: "Scratch the master or an individual stem. Reverse playback. Bend pitch. Make every moment your own." },
+  { title: "Make it your own.", label: "SP-1 · STEM TAPE firmware", body: "Catch a beat-synchronized loop. Layer live effects. Take control of the song, one stem at a time." },
+  { title: "Two songs. One instrument.", label: "SP-1 · ST84 firmware", body: "Live song transitions. Automatic tempo matching. Cross-song mashups. Keep the music moving." },
+  { title: "No hardware required.", label: "In your browser · separate from firmware", body: "Play the STEM TAPE web instrument. Separate a song into four stems for free, directly in your browser. Your audio stays on your device." },
+] as const;
+
+interface Pose { direction: Vec3; target: Vec3; zoom: number; faders: Vec3 | readonly number[]; leds: readonly number[] }
+const POSES: readonly Pose[] = [
+  { direction: [0.72, 1, -0.48], target: [0, 0, 0], zoom: 1, faders: [0.65, 0.65, 0.65, 0.65], leds: [0, 0, 0, 0, 0, 0, 0, 0] },
+  { direction: [0.06, 1, -0.15], target: [-3, 0, 0], zoom: 1.1, faders: [0.2, 0.9, 0.45, 0.72], leds: [1, 1, 1, 1, 0.2, 0, 0, 0] },
+  { direction: [-0.85, 0.85, -0.5], target: [-17, 1, -18], zoom: 1.72, faders: [0.5, 0.8, 0.6, 0.3], leds: [0.3, 0.3, 0.3, 0.3, 1, 0.25, 0, 0] },
+  { direction: [0.42, 1, 0.48], target: [-3, 0, 16], zoom: 1.5, faders: [0.7, 0.4, 0.8, 0.55], leds: [1, 0.2, 1, 0.2, 0, 1, 1, 0] },
+  { direction: [0.72, 1, -0.2], target: [0, 0, 0], zoom: 1.08, faders: [0.25, 0.75, 0.3, 0.85], leds: [0.3, 1, 0.3, 1, 1, 1, 1, 1] },
+  { direction: [0.12, 1, -0.32], target: [0, 0, 0], zoom: 1, faders: [0.65, 0.65, 0.65, 0.65], leds: [1, 1, 1, 1, 0, 0, 0, 0] },
+];
+export const clampProgress = (n: number) => Math.max(0, Math.min(5, Number.isFinite(n) ? n : 0));
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const vector = (a: Vec3, b: Vec3, t: number): Vec3 => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+
+/** Pure reversible scroll samples. No elapsed clock, instrument state or engine. */
+export function showcaseSample(progress: number, reducedMotion = false) {
+  const p = clampProgress(progress);
+  const i = Math.floor(p);
+  const a = POSES[reducedMotion ? 5 : i] ?? POSES[0]!;
+  const b = POSES[reducedMotion ? 5 : Math.min(5, i + 1)] ?? a;
+  const u = reducedMotion ? 0 : p - i;
+  const t = u * u * (3 - 2 * u);
+  const rocker = reducedMotion ? 0 : Math.sin(Math.PI * 4 * (p - 1.5)) * Math.max(0, 1 - Math.abs(p - 2) * 2);
+  const held = !reducedMotion && p > 2.6 && p < 3.5;
+  const frame: TutorialFrame = {
+    pressed: held ? ["function", "track-button-1", "track-button-3"] : [],
+    highlight: held ? ["function", "track-button-1", "track-button-3"] : [],
+    faders: a.faders.map((v, k) => mix(v, b.faders[k] ?? v, t)),
+    leds: a.leds.map((v, k) => mix(v, b.leds[k] ?? v, t)),
+  };
+  return { direction: vector(a.direction, b.direction, t), target: vector(a.target, b.target, t), zoom: mix(a.zoom, b.zoom, t), rocker, frame };
+}
