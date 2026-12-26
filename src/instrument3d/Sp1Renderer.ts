@@ -182,7 +182,7 @@ export class Sp1Renderer {
     private readonly host: HTMLElement,
     private readonly opts: Sp1RendererOptions,
   ) {
-    if (opts.mode === "showcase") this.camera.near = 1;
+    if (opts.mode === "showcase") this.camera.near = 2.5;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     this.canvas = this.renderer.domElement;
     this.canvas.style.cssText = "display:block;width:100%;height:100%;touch-action:none;outline:none";
@@ -543,10 +543,16 @@ export class Sp1Renderer {
     const pose = this.showcasePose;
     if (!pose) return;
     const halfFov = THREE.MathUtils.degToRad(FOV / 2);
-    const distance = 43 / (Math.tan(halfFov) * Math.min(1, this.camera.aspect) * 0.9 * pose.zoom);
-    this.target.set(...pose.target);
+    // The full hardware stays in frame; reserve a separate upper volume for audio.
+    const zoom = Math.min(0.76, pose.zoom * 0.72);
+    const distance = 43 / (Math.tan(halfFov) * Math.min(1, this.camera.aspect) * 0.9 * zoom);
+    this.target.set(...pose.target).multiplyScalar(0.15);
     this.camera.position.copy(this.target).addScaledVector(new THREE.Vector3(...pose.direction).normalize(), distance);
     this.camera.lookAt(this.target);
+    this.camera.updateMatrixWorld(true);
+    const lift = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1).multiplyScalar(12);
+    this.target.add(lift);
+    this.camera.position.add(lift);
     this.camera.updateMatrixWorld(true);
   }
 
@@ -808,6 +814,8 @@ export class Sp1Renderer {
     this.renderer.render(this.scene, this.camera);
     if (this.opts.mode === "showcase") {
       this.canvas.dataset["showcasePose"] = JSON.stringify(this.showcasePose);
+      this.canvas.dataset["waveChapter"] = String(this.showcaseWaves?.group.userData["chapter"] ?? 0);
+      this.canvas.dataset["waveSequence"] = JSON.stringify(this.showcaseWaves?.group.userData["sequence"] ?? {});
       this.canvas.dataset["waveProgress"] = this.waveProgress.toFixed(4);
     }
     if (active && this.running) this.invalidate();

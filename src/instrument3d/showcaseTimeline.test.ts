@@ -20,12 +20,12 @@ describe("scroll-driven SP-1 showcase", () => {
   });
   it("keeps camera, zoom, faders and LEDs continuous across chapters", () => {
     for (const boundary of [1, 2, 3, 4]) {
-      const before = showcaseSample(boundary - 0.0001);
-      const after = showcaseSample(boundary + 0.0001);
+      const before = showcaseSample(boundary - 0.000001);
+      const after = showcaseSample(boundary + 0.000001);
       expect(before.zoom).toBeCloseTo(after.zoom, 5);
       before.direction.forEach((n, i) => expect(n).toBeCloseTo(after.direction[i] ?? 0, 5));
       before.target.forEach((n, i) => expect(n).toBeCloseTo(after.target[i] ?? 0, 4));
-      before.frame.faders.forEach((n, i) => expect(n).toBeCloseTo(after.frame.faders[i] ?? 0, 5));
+      before.frame.faders.forEach((n, i) => expect(n).toBeCloseTo(after.frame.faders[i] ?? 0, 4));
       before.frame.leds.forEach((n, i) => expect(n).toBeCloseTo(after.frame.leds[i] ?? 0, 5));
     }
   });

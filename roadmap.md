@@ -1,5 +1,11 @@
 # Roadmap
 
+## Distinct chapter audio choreography (preview only)
+- [x] Replace the repeated arrangement with pulses, labeled separation, playhead manipulation, loop/effect transformations, two-song replacement and browser handoff.
+- [x] Synchronize fader/rocker demonstrations and reserve spatial room for unclipped hardware.
+- [x] Verify every chapter and sequence on desktop/mobile, reduced motion, reversal, fallback and scene budget; 90 focused tests pass.
+- [ ] Owner real-device visual review and publishing approval (waits on owner).
+
 ## Cinematic waveform enhancement (preview only)
 - [x] Embed pooled four-color waveform ribbons and particles in the shared showcase scene; keep model and cameras unchanged.
 - [x] Add reversible separation, scratch/pitch, shrinking captured loops, and two-song merging in drums/bass/instruments/vocals order.

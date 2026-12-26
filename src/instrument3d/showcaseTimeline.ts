@@ -1,4 +1,5 @@
 import type { TutorialFrame, Vec3 } from "./modelMap";
+import { chapterState } from "./waveformTimeline";
 
 export const SHOWCASE_CHAPTERS = [
   { title: "STEM TAPE", label: "A DJ deck in your pocket", body: "The original SP-1. An entirely new instrument. Four independent stems, right at your fingertips." },
@@ -38,5 +39,14 @@ export function showcaseSample(progress: number, reducedMotion = false) {
     faders: a.faders.map((v, k) => mix(v, b.faders[k] ?? v, t)),
     leds: a.leds.map((v, k) => mix(v, b.leds[k] ?? v, t)),
   };
-  return { direction: vector(a.direction, b.direction, t), target: vector(a.target, b.target, t), zoom: mix(a.zoom, b.zoom, t), rocker, frame };
+  const waves = chapterState(p, reducedMotion);
+  const envelope = Math.sin(Math.PI * waves.t) ** 2;
+  if (!reducedMotion && waves.chapter === 1) frame.faders = frame.faders.map((v, lane) => mix(v, waves.faders[lane] ?? v, envelope));
+  if (!reducedMotion && waves.chapter === 5) {
+    frame.leds = frame.leds.map((value, index) => index === 4 ? waves.browserPlay : value);
+    frame.pressed = waves.t > 0.7 && waves.t < 0.8 ? ["play"] : [];
+    frame.highlight = waves.browserPlay > 0 ? ["play"] : [];
+  }
+  const syncedRocker = !reducedMotion && waves.chapter === 2 ? Math.max(-1, Math.min(1, waves.speed / 2)) * envelope : rocker;
+  return { direction: vector(a.direction, b.direction, t), target: vector(a.target, b.target, t), zoom: mix(a.zoom, b.zoom, t), rocker: syncedRocker, frame };
 }
