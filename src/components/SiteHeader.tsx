@@ -89,7 +89,7 @@ export function SiteHeader({
             />
           </Link>
           <div>
-            <Wordmark className="font-mono text-xl tracking-tight text-[var(--ink)]">
+            <Wordmark className={`${wordmark === "STEM TAPE" ? "st-site-wordmark" : "font-mono"} text-xl tracking-tight text-[var(--ink)]`}>
               {wordmark}
             </Wordmark>
             <p className="font-mono text-[11px] uppercase text-[var(--ink-dim)]">
