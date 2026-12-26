@@ -43,7 +43,7 @@ export function LessonDrawer({
         aria-expanded={open}
         onClick={onToggle}
       >
-        <span className="min-w-0 font-mono text-[12px] leading-snug text-[var(--ink)]">
+        <span className="st-lesson-title min-w-0 font-mono text-[12px] leading-snug text-[var(--ink)]">
           {index && <span className="text-[var(--ink-faint)]">{index} · </span>}
           {title}
         </span>

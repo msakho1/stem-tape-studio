@@ -195,7 +195,7 @@
 .st-story__progress { position: absolute; bottom: 0; left: 0; right: 0; height: 2px; background: var(--signal); transform: scaleX(var(--story-progress, 0)); transform-origin: left; }
 .st-product__finish { position: relative; background: var(--bench); padding: 120px 24px 100px; text-align: center; border-top: 1px solid var(--bench-line); }
 .st-product__finish .st-story__eyebrow { justify-content: center; }
-.st-product__finish h2 { font: 600 clamp(38px, 5vw, 72px)/1.1 var(--mono); letter-spacing: -0.065em; margin-bottom: 40px; }
+.st-product__finish h2 { font: 400 clamp(38px, 5vw, 72px)/1.1 var(--font-typewriter); letter-spacing: -0.045em; margin-bottom: 40px; }
 .st-product__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
 .st-product__cta { display: flex; align-items: center; justify-content: space-between; gap: 36px; padding: 20px 24px; background: var(--ink); color: var(--bench); border: 1px solid var(--ink); font: 11px/1.5 var(--mono); letter-spacing: 0.06em; }
 .st-product__cta--outline { background: transparent; color: var(--ink); }
@@ -1592,4 +1592,11 @@
 .sp1-illustration[data-gesture="timeline"] [data-control="rocker"] {
   transform: translateY(var(--hw-rk, 0px));
   transition: transform 60ms ease-out;
+}
+
+/* Site-wide heading convention: override legacy font utilities and shorthands,
+   without changing body copy, navigation or control typography. */
+:is(h1, h2, h3, h4, h5, h6, [role="heading"], .st-section__title, .st-heading, .st-lesson-title) {
+  font-family: var(--font-typewriter) !important;
+  font-weight: 400 !important;
 }

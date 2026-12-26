@@ -33,7 +33,7 @@ function AboutPage() {
         <section className="st-section">
           <p className="st-section__title">about stem tape</p>
 
-          <p className="font-mono text-[22px] leading-[1.35] tracking-tight text-[var(--ink)] md:text-[28px]">
+          <p className="st-heading font-mono text-[22px] leading-[1.35] tracking-tight text-[var(--ink)] md:text-[28px]">
             A song is no longer a file. It’s an instrument.
           </p>
 
@@ -66,7 +66,7 @@ function AboutPage() {
         <section className="st-section mt-5">
           <p className="st-section__title">about mounir sakho</p>
 
-          <p className="font-mono text-[18px] leading-[1.35] tracking-tight text-[var(--ink)] md:text-[22px]">
+          <p className="st-heading font-mono text-[18px] leading-[1.35] tracking-tight text-[var(--ink)] md:text-[22px]">
             Designer. Creative director. Builder.
           </p>
 
