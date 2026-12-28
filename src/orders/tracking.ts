@@ -30,6 +30,17 @@ export function passwordMatches(input: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+/** HMAC key binding a contribution status page to the browser request that started it. */
+export function signSupport(requestId: string, secret: string): string {
+  return createHmac("sha256", secret).update(`support:${requestId}`).digest("base64url");
+}
+
+export function verifySupport(requestId: string, key: string, secret: string): boolean {
+  const a = createHash("sha256").update(signSupport(requestId, secret)).digest();
+  const b = createHash("sha256").update(key).digest();
+  return timingSafeEqual(a, b);
+}
+
 /** HMAC token binding a reply link to exactly one contact submission. */
 export function signMessage(id: string, secret: string): string {
   return createHmac("sha256", secret).update(`message:${id}`).digest("base64url");

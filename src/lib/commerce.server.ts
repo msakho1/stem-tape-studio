@@ -146,19 +146,30 @@ export async function startSupport(input:{amount:number;email:string;requestId:s
     price=created.id;
   }
   if (!price) throw new Error("Support price could not be prepared.");
+  // The status page is readable only with this key; a session ID alone is not enough.
+  const linkSecret=process.env["ORDER_LINK_SECRET"];
+  if (!linkSecret) throw new Error("Support checkout is unavailable.");
+  const {signSupport}=await import("@/orders/tracking");
+  const statusKey=signSupport(input.requestId,linkSecret);
   const session=await stripe("checkout/sessions",new URLSearchParams({
     mode:"payment",ui_mode:"elements",customer_email:input.email,
     "line_items[0][price]":price,"line_items[0][quantity]":"1",
-    "metadata[project]":"stem-tape-support",
-    return_url:`${input.origin}/support/complete?session_id={CHECKOUT_SESSION_ID}`,
+    "metadata[project]":"stem-tape-support","metadata[request_id]":input.requestId,
+    return_url:`${input.origin}/support/complete?session_id={CHECKOUT_SESSION_ID}&key=${statusKey}`,
   }),`support-${input.requestId}`);
   if (!session.client_secret) throw new Error("Stripe did not return a payment form.");
-  return {clientSecret:session.client_secret as string,publishableKey,sessionId:session.id as string,total:amount,live};
+  return {clientSecret:session.client_secret as string,publishableKey,sessionId:session.id as string,total:amount,live,statusKey};
 }
 
-export async function supportPaymentStatus(sessionId:string) {
+export async function supportPaymentStatus(sessionId:string,key:string) {
+  const linkSecret=process.env["ORDER_LINK_SECRET"];
+  if (!linkSecret || !key) throw new Error("Contribution could not be verified.");
   const session=await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
-  if (session.metadata?.project!=="stem-tape-support" || session.line_items?.data?.[0]?.price?.product!==SUPPORT_PRODUCT) throw new Error("This support checkout does not belong to Stem Tape.");
+  if (session.metadata?.project!=="stem-tape-support" || session.line_items?.data?.[0]?.price?.product!==SUPPORT_PRODUCT) throw new Error("Contribution could not be verified.");
+  // Only the browser that started this contribution holds the key; sessions without one are refused.
+  const requestId=session.metadata?.request_id;
+  const {verifySupport}=await import("@/orders/tracking");
+  if (typeof requestId!=="string" || !verifySupport(requestId,key,linkSecret)) throw new Error("Contribution could not be verified.");
   return {paid:session.payment_status==="paid",status:session.status as string,total:session.amount_total as number,currency:session.currency as string};
 }
 const usd = (cents: number | null | undefined) => `$${((cents ?? 0) / 100).toFixed(2)}`;

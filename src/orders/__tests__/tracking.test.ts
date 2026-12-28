@@ -34,3 +34,12 @@ describe("message reply links", () => {
     expect(verifyMessage(id, _so(id, "s"), "s")).toBe(false);
   });
 });
+
+import { signSupport, verifySupport } from "../tracking";
+describe("contribution status keys", () => {
+  const req = "4104045b-5f83-4f31-93ca-c381bda9a965";
+  it("accepts the key issued for its own contribution", () => { expect(verifySupport(req, signSupport(req, S), S)).toBe(true); });
+  it("rejects a key issued for another contribution", () => { expect(verifySupport("11111111-1111-1111-1111-111111111111", signSupport(req, S), S)).toBe(false); });
+  it("rejects a missing or guessed key", () => { expect(verifySupport(req, "", S)).toBe(false); expect(verifySupport(req, "cs_live_A", S)).toBe(false); });
+  it("rejects an order token reused as a status key", () => { expect(verifySupport(req, signOrder(req, S), S)).toBe(false); });
+});

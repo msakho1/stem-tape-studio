@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { StripeCheckoutLoadActionsSuccess, StripeCheckoutContact } from "@stripe/stripe-js";
 
-export function StripePayment({clientSecret,publishableKey,total,sessionId,live,support=false,shippingAddress}:{clientSecret:string;publishableKey:string;total:number;sessionId:string;live:boolean;support?:boolean;shippingAddress?:StripeCheckoutContact}) {
+export function StripePayment({clientSecret,publishableKey,total,sessionId,live,support=false,statusKey="",shippingAddress}:{clientSecret:string;publishableKey:string;total:number;sessionId:string;live:boolean;support?:boolean;statusKey?:string;shippingAddress?:StripeCheckoutContact}) {
   const mount = useRef<HTMLDivElement>(null);
   const actions = useRef<StripeCheckoutLoadActionsSuccess | null>(null);
   const [ready,setReady] = useState(false);
@@ -43,7 +43,7 @@ export function StripePayment({clientSecret,publishableKey,total,sessionId,live,
       }
       const result = await actions.current.confirm({redirect:"if_required"});
       if (result.type === "error") {setError(result.error.message);return;}
-      if (support) await navigate({to:"/support/complete",search:{session_id:sessionId}});
+      if (support) await navigate({to:"/support/complete",search:{session_id:sessionId,key:statusKey}});
       else await navigate({to:"/checkout/complete",search:{session_id:sessionId}});
     } catch (e) {setError(e instanceof Error ? e.message : "Payment could not complete. Please try again.");}
     finally {setBusy(false);}

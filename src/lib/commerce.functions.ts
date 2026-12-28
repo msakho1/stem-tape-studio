@@ -39,9 +39,9 @@ export const createSupportCheckout=createServerFn({method:"POST"}).inputValidato
   try {return {ok:true as const,...await startSupport(data)};}
   catch(e){return {ok:false as const,message:e instanceof Error?e.message:"Support checkout is unavailable."};}
 });
-export const getSupportPaymentStatus=createServerFn({method:"GET"}).inputValidator(data=>z.object({sessionId:z.string().regex(/^cs_(live|test)_[A-Za-z0-9]+$/)}).parse(data)).handler(async({data})=>{
+export const getSupportPaymentStatus=createServerFn({method:"GET"}).inputValidator(data=>z.object({sessionId:z.string().regex(/^cs_(live|test)_[A-Za-z0-9]+$/),key:z.string().max(128)}).parse(data)).handler(async({data})=>{
   const {supportPaymentStatus}=await import("./commerce.server");
-  return supportPaymentStatus(data.sessionId);
+  return supportPaymentStatus(data.sessionId,data.key);
 });
 export const getSp1Stock = createServerFn({method:"GET"}).handler(async () => {
   const {sp1Stock} = await import("./commerce.server");
