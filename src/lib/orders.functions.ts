@@ -1,34 +1,19 @@
 import { createServerFn } from "@tanstack/react-start";
-import { useSession } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { CARRIERS } from "@/orders/carriers";
 
-type OwnerSession = { owner?: boolean };
-function sessionConfig() {
-  return {
-    password: process.env["ORDER_LINK_SECRET"]!, name: "st-owner", maxAge: 60 * 60 * 24 * 30,
-    cookie: { httpOnly: true, secure: true, sameSite: "none" as const, path: "/" },
-  };
-}
-async function isOwner() { return !!(await useSession<OwnerSession>(sessionConfig())).data.owner; }
+async function isOwner() { return (await import("./owner.server")).isOwner(); }
 const sid = z.string().regex(/^cs_(live|test)_[A-Za-z0-9]+$/);
 
 export const unlockOrders = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ password: z.string().min(1).max(200) }).parse(d))
   .handler(async ({ data }) => {
-    const { passwordMatches } = await import("@/orders/tracking");
-    const expected = process.env["ADMIN_PASSWORD"];
-    if (!expected) throw new Error("Owner password is not configured.");
-    if (!passwordMatches(data.password, expected)) {
-      await new Promise((r) => setTimeout(r, 1200)); // slow down guessing
-      return { ok: false as const };
-    }
-    await (await useSession<OwnerSession>(sessionConfig())).update({ owner: true });
-    return { ok: true as const };
+    const { unlockOwner } = await import("./owner.server");
+    return unlockOwner(data.password);
   });
 
 export const lockOrders = createServerFn({ method: "POST" }).handler(async () => {
-  await (await useSession<OwnerSession>(sessionConfig())).clear();
+  await (await import("./owner.server")).lockOwner();
   return { ok: true as const };
 });
 

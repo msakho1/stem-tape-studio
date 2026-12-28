@@ -14,7 +14,7 @@ export function Unlock({ onDone, title = "Orders · locked" }: { onDone: () => v
     <form className="mx-auto mt-16 max-w-sm space-y-4" onSubmit={async (e) => {
       e.preventDefault(); setErr("");
       const r = await m.mutateAsync({ data: { password: String(new FormData(e.currentTarget).get("password") ?? "") } });
-      if (r.ok) onDone(); else setErr("Wrong password.");
+      if (r.ok) onDone(); else setErr(r.reason === "limited" ? "Too many attempts. Wait 15 minutes and try again." : "Wrong password.");
     }}>
       <h1 className="font-mono text-sm uppercase tracking-[0.24em]">{title}</h1>
       <label className={label}>Password<input name="password" type="password" autoComplete="current-password" className={input} required /></label>

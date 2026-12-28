@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { TOO_MANY } from "./limits";
 import { deliverySchema } from "@/commerce/shipping";
 import { supportAmountSchema } from "@/commerce/support";
 
@@ -10,6 +11,7 @@ export const getCheckoutConfig = createServerFn({method:"GET"}).handler(async ()
 });
 
 export const getShippingQuote = createServerFn({method:"POST"}).inputValidator((data) => deliverySchema.parse(data)).handler(async ({data}) => {
+  if (!(await (await import("./limits.server")).allowPublic("shippingQuote"))) return {ok:false as const, message:TOO_MANY};
   const {quoteShipping} = await import("./commerce.server");
   try { return {ok:true as const, ...await quoteShipping(data)}; }
   catch (e) { return {ok:false as const, message:e instanceof Error ? e.message : "Shipping is unavailable."}; }
@@ -24,6 +26,7 @@ export const createSp1Checkout = createServerFn({method:"POST"}).inputValidator(
   shipmentId:z.string().regex(/^[a-f0-9]{32}$/), rateId:z.string().regex(/^[a-f0-9]{32}$/),
   email:z.string().email().max(254), requestId:z.string().uuid(), origin:originSchema,
 }).strict().parse(data)).handler(async ({data}) => {
+  if (!(await (await import("./limits.server")).allowPublic("sp1Checkout"))) return {ok:false as const, message:TOO_MANY};
   const {startCheckout} = await import("./commerce.server");
   try { return {ok:true as const, ...await startCheckout(data)}; }
   catch (e) { return {ok:false as const, message:e instanceof Error ? e.message : "Payment form is unavailable."}; }
@@ -35,6 +38,7 @@ export const getSp1PaymentStatus = createServerFn({method:"GET"}).inputValidator
 });
 
 export const createSupportCheckout=createServerFn({method:"POST"}).inputValidator(data=>z.object({amount:supportAmountSchema,email:z.string().email().max(254),requestId:z.string().uuid(),origin:originSchema}).strict().parse(data)).handler(async({data})=>{
+  if (!(await (await import("./limits.server")).allowPublic("supportCheckout"))) return {ok:false as const, message:TOO_MANY};
   const {startSupport}=await import("./commerce.server");
   try {return {ok:true as const,...await startSupport(data)};}
   catch(e){return {ok:false as const,message:e instanceof Error?e.message:"Support checkout is unavailable."};}

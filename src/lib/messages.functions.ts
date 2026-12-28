@@ -1,16 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
-import { useSession } from "@tanstack/react-start/server";
 import { z } from "zod";
 
 // Same owner session as /orders (unlocked with ADMIN_PASSWORD).
-type OwnerSession = { owner?: boolean };
-function sessionConfig() {
-  return {
-    password: process.env["ORDER_LINK_SECRET"]!, name: "st-owner", maxAge: 60 * 60 * 24 * 30,
-    cookie: { httpOnly: true, secure: true, sameSite: "none" as const, path: "/" },
-  };
-}
-async function isOwner() { return !!(await useSession<OwnerSession>(sessionConfig())).data.owner; }
+async function isOwner() { return (await import("./owner.server")).isOwner(); }
 async function validLink(id: string, t: string | undefined) {
   const secret = process.env["ORDER_LINK_SECRET"];
   if (!secret || !t) return false;
