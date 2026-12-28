@@ -7,7 +7,7 @@ export type SiteTab = "home" | "firmware" | "uploader" | "shop" | "about";
 const INSTAGRAM_URL =
   "https://www.instagram.com/mounirsakho?igsh=MXI3NDM0ZXBoMGR2ZQ%3D%3D&utm_source=qr";
 
-/** One authoritative tab order for every page: firmware, uploader, buy an sp-1, about. */
+/** One authoritative tab order for every page; the shop is currently hidden. */
 function SiteNav({ active, className }: { active: SiteTab; className: string }) {
   return (
     <nav className={className} aria-label="Site">
@@ -27,15 +27,6 @@ function SiteNav({ active, className }: { active: SiteTab; className: string }) 
       ) : (
         <Link to="/device" reloadDocument className="st-tab">
           uploader
-        </Link>
-      )}
-      {active === "shop" ? (
-        <span className="st-tab" data-on>
-          buy an sp-1
-        </span>
-      ) : (
-        <Link to="/shop" reloadDocument={active === "uploader"} className="st-tab">
-          buy an sp-1
         </Link>
       )}
       {active === "about" ? (

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import hero from "@/assets/sp1-hero-grey.png.asset.json";
 import whiteSide from "@/assets/sp1-white-side.png.asset.json";
@@ -15,7 +15,10 @@ const GALLERY = [
 
 
 export const Route = createFileRoute("/shop")({
-  staticData: { sitemap: true },
+  staticData: { sitemap: false },
+  beforeLoad: () => {
+    throw redirect({ to: "/", replace: true });
+  },
   component: ShopPage,
   head: () => ({
     meta: [
