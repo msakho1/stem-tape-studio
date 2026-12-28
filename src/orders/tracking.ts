@@ -41,6 +41,17 @@ export function verifySupport(requestId: string, key: string, secret: string): b
   return timingSafeEqual(a, b);
 }
 
+/** HMAC key binding an SP-1 payment status page to the browser request that started the checkout. */
+export function signCheckout(requestId: string, secret: string): string {
+  return createHmac("sha256", secret).update(`sp1:${requestId}`).digest("base64url");
+}
+
+export function verifyCheckout(requestId: string, key: string, secret: string): boolean {
+  const a = createHash("sha256").update(signCheckout(requestId, secret)).digest();
+  const b = createHash("sha256").update(key).digest();
+  return timingSafeEqual(a, b);
+}
+
 /** HMAC token binding a reply link to exactly one contact submission. */
 export function signMessage(id: string, secret: string): string {
   return createHmac("sha256", secret).update(`message:${id}`).digest("base64url");

@@ -94,6 +94,11 @@ export async function startCheckout(input: {shipmentId:string; rateId:string; em
   if (!rate || (config.live && rate.test)) throw new Error("Shipping option is no longer available.");
   const shippingAmount = rateCents(rate.amount,rate.currency);
   const address = shipment.address_to;
+  // The status page is readable only with this key; a session ID alone is not enough.
+  const linkSecret = process.env["ORDER_LINK_SECRET"];
+  if (!linkSecret) throw new Error("Payment form is unavailable.");
+  const {signCheckout} = await import("@/orders/tracking");
+  const statusKey = signCheckout(input.requestId, linkSecret);
   const body = new URLSearchParams({
     mode:"payment", ui_mode:"elements", customer_email:input.email,
     "line_items[0][price]":SP1.priceId, "line_items[0][quantity]":"1",
@@ -104,11 +109,11 @@ export async function startCheckout(input: {shipmentId:string; rateId:string; em
     "shipping_options[0][shipping_rate_data][fixed_amount][currency]":"usd",
     "shipping_options[0][shipping_rate_data][display_name]":`${rate.provider} — ${rate.servicelevel.name}`,
     "shipping_options[0][shipping_rate_data][tax_behavior]":"inclusive",
-    "metadata[project]":"stem-tape", "metadata[shippo_shipment_id]":shipment.object_id,
+    "metadata[project]":"stem-tape", "metadata[request_id]":input.requestId, "metadata[shippo_shipment_id]":shipment.object_id,
     "metadata[shippo_rate_id]":rate.object_id,
     "payment_intent_data[metadata][shippo_shipment_id]":shipment.object_id,
     "payment_intent_data[metadata][shippo_rate_id]":rate.object_id,
-    return_url:`${input.origin}/checkout/complete?session_id={CHECKOUT_SESSION_ID}`,
+    return_url:`${input.origin}/checkout/complete?session_id={CHECKOUT_SESSION_ID}&key=${statusKey}`,
   });
   const session = await stripe("checkout/sessions", body, `sp1-${input.requestId}`);
   // Shippo's verified destination is authoritative; the browser cannot replace it inside Stripe.
@@ -122,13 +127,19 @@ export async function startCheckout(input: {shipmentId:string; rateId:string; em
     "collected_information[shipping_details][address][country]":"US",
   }));
   if (!session.client_secret) throw new Error("Stripe did not return a payment form.");
-  return {clientSecret:session.client_secret as string, publishableKey:config.publishableKey, sessionId:session.id as string, total:SP1.amount+shippingAmount, live:config.live,
+  return {clientSecret:session.client_secret as string, publishableKey:config.publishableKey, sessionId:session.id as string, total:SP1.amount+shippingAmount, live:config.live, statusKey,
     shippingAddress:{name:address.name,address:{line1:address.street1,line2:address.street2 || null,city:address.city,state:address.state,postal_code:address.zip,country:"US"}}};
 }
 
-export async function paymentStatus(sessionId: string) {
+export async function paymentStatus(sessionId: string, key: string) {
+  const linkSecret = process.env["ORDER_LINK_SECRET"];
+  if (!linkSecret || !key) throw new Error("Payment could not be verified.");
   const session = await stripe(`checkout/sessions/${sessionId}?expand[]=line_items`);
   if (session.metadata?.project !== "stem-tape" || session.line_items?.data?.[0]?.price?.id !== SP1.priceId) throw new Error("This checkout does not belong to Stem Tape.");
+  // Only the browser that started this checkout holds the key; sessions without one are refused.
+  const requestId = session.metadata?.request_id;
+  const {verifyCheckout} = await import("@/orders/tracking");
+  if (typeof requestId !== "string" || !verifyCheckout(requestId, key, linkSecret)) throw new Error("Payment could not be verified.");
   if (session.payment_status === "paid") await sendOrderConfirmation(session);
   // Deliberately return no customer information from this public guest endpoint.
   return {paid:session.payment_status === "paid", status:session.status as string, total:session.amount_total as number, currency:session.currency as string};

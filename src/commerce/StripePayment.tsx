@@ -44,7 +44,7 @@ export function StripePayment({clientSecret,publishableKey,total,sessionId,live,
       const result = await actions.current.confirm({redirect:"if_required"});
       if (result.type === "error") {setError(result.error.message);return;}
       if (support) await navigate({to:"/support/complete",search:{session_id:sessionId,key:statusKey}});
-      else await navigate({to:"/checkout/complete",search:{session_id:sessionId}});
+      else await navigate({to:"/checkout/complete",search:{session_id:sessionId,key:statusKey}});
     } catch (e) {setError(e instanceof Error ? e.message : "Payment could not complete. Please try again.");}
     finally {setBusy(false);}
   }

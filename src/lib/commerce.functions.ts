@@ -32,9 +32,9 @@ export const createSp1Checkout = createServerFn({method:"POST"}).inputValidator(
   catch (e) { return {ok:false as const, message:e instanceof Error ? e.message : "Payment form is unavailable."}; }
 });
 
-export const getSp1PaymentStatus = createServerFn({method:"GET"}).inputValidator((data) => z.object({sessionId:z.string().regex(/^cs_(live|test)_[A-Za-z0-9]+$/)}).parse(data)).handler(async ({data}) => {
+export const getSp1PaymentStatus = createServerFn({method:"GET"}).inputValidator((data) => z.object({sessionId:z.string().regex(/^cs_(live|test)_[A-Za-z0-9]+$/),key:z.string().max(128)}).parse(data)).handler(async ({data}) => {
   const {paymentStatus} = await import("./commerce.server");
-  return paymentStatus(data.sessionId);
+  return paymentStatus(data.sessionId, data.key);
 });
 
 export const createSupportCheckout=createServerFn({method:"POST"}).inputValidator(data=>z.object({amount:supportAmountSchema,email:z.string().email().max(254),requestId:z.string().uuid(),origin:originSchema}).strict().parse(data)).handler(async({data})=>{
