@@ -10,7 +10,7 @@ export const Route = createFileRoute("/orders/$sessionId")({
   staticData: { sitemap: false },
   validateSearch: (s: Record<string, unknown>) => ({ t: typeof s["t"] === "string" ? (s["t"] as string) : undefined }),
   component: OrderPage,
-  head: () => ({ meta: [{ title: "Order — STEM TAPE" }, { name: "robots", content: "noindex, nofollow" }] }),
+  head: () => ({ meta: [{ title: "Order — STEM TAPE" }, { name: "description", content: "Private owner page for one SP-1 order and its tracking details." }, { name: "robots", content: "noindex, nofollow" }] }),
 });
 
 function OrderPage() {

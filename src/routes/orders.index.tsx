@@ -7,7 +7,7 @@ import { Unlock } from "@/orders/ui";
 export const Route = createFileRoute("/orders/")({
   staticData: { sitemap: false },
   component: OrdersPage,
-  head: () => ({ meta: [{ title: "Orders — STEM TAPE" }, { name: "robots", content: "noindex, nofollow" }] }),
+  head: () => ({ meta: [{ title: "Orders — STEM TAPE" }, { name: "description", content: "Private owner page listing SP-1 orders." }, { name: "robots", content: "noindex, nofollow" }] }),
 });
 
 function OrdersPage() {

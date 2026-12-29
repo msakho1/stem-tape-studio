@@ -88,16 +88,16 @@ export const Route = createFileRoute("/device")({
   component: DevicePage,
   head: () => ({
     meta: [
-      { title: "Upload songs to your SP-1 — Stem Tape" },
+      { title: "SP-1 Song Uploader & Free Stem Splitter — STEM TAPE" },
       {
         name: "description",
         content:
-          "Connect your Stem Tape SP-1, drop in four stems, and upload. Tempo and title are detected automatically and nothing ever leaves your device.",
+          "Split any song into four stems free in your browser, then upload them to your SP-1. Tempo is detected automatically and no audio leaves your device.",
       },
-      { property: "og:title", content: "Upload songs to your SP-1 — Stem Tape" },
+      { property: "og:title", content: "SP-1 Song Uploader & Free Stem Splitter — STEM TAPE" },
       {
         property: "og:description",
-        content: "Three steps: connect the SP-1, load four stems, upload. All local, no account.",
+        content: "Split any song into four stems free in your browser, then upload them to your SP-1. Tempo is detected automatically and no audio leaves your device.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

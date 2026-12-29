@@ -17,16 +17,16 @@ export const Route = createFileRoute("/firmware")({
   component: FirmwarePage,
   head: () => ({
     meta: [
-      { title: "Firmware — Stem Tape" },
+      { title: "Free SP-1 Firmware Download & Guide — STEM TAPE" },
       {
         name: "description",
         content:
-          "Download STEM TAPE firmware for the SP-1, install it, and learn every hardware gesture with animated lessons.",
+          "Download the free STEM TAPE firmware for the SP-1, install it in minutes and learn every hardware gesture with animated lessons.",
       },
-      { property: "og:title", content: "Firmware — Stem Tape" },
+      { property: "og:title", content: "Free SP-1 Firmware Download & Guide — STEM TAPE" },
       {
         property: "og:description",
-        content: "STEM TAPE firmware for the SP-1: download, install and the complete hardware guide.",
+        content: "Download the free STEM TAPE firmware for the SP-1, install it in minutes and learn every hardware gesture with animated lessons.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

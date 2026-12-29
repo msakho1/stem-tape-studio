@@ -9,7 +9,7 @@ export const Route = createFileRoute("/messages/$id")({
   staticData: { sitemap: false },
   validateSearch: (s: Record<string, unknown>) => ({ t: typeof s["t"] === "string" ? (s["t"] as string) : undefined }),
   component: MessagePage,
-  head: () => ({ meta: [{ title: "Message — STEM TAPE" }, { name: "robots", content: "noindex, nofollow" }] }),
+  head: () => ({ meta: [{ title: "Message — STEM TAPE" }, { name: "description", content: "Private owner page for reading and replying to a contact message." }, { name: "robots", content: "noindex, nofollow" }] }),
 });
 
 const KIND: Record<string, string> = { bug: "Bug report", contact: "Contact message", uploader: "Uploader issue" };

@@ -10,9 +10,11 @@ export const Route = createFileRoute("/contact")({
   component: ContactPage,
   head: () => ({ meta: [
     { title: "Report a Bug / Contact — STEM TAPE" },
-    { name: "description", content: "Report a bug or get in touch with the STEM TAPE project." },
+    { name: "description", content: "Report a bug or send a message to the STEM TAPE project. Tell us what happened and we will reply by email." },
     { property: "og:title", content: "Report a Bug / Contact — STEM TAPE" },
-    { property: "og:description", content: "Report a bug or get in touch with the STEM TAPE project." },
+    { property: "og:description", content: "Report a bug or send a message to the STEM TAPE project. Tell us what happened and we will reply by email." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
   ] }),
 });
 

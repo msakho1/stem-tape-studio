@@ -8,10 +8,10 @@ export const Route = createFileRoute("/instrument")({
   component: LabPage,
   head: () => ({
     meta: [
-      { title: "Stem Tape — Web Instrument" },
-      { name: "description", content: "Play the Stem Tape instrument in your browser on a 3D SP-1." },
-      { property: "og:title", content: "Stem Tape — Web Instrument" },
-      { property: "og:description", content: "Play the Stem Tape instrument in your browser on a 3D SP-1." },
+      { title: "Web Instrument — STEM TAPE" },
+      { name: "description", content: "Play the STEM TAPE instrument in your browser on a 3D SP-1: mix, scratch and loop four stems in real time." },
+      { property: "og:title", content: "Web Instrument — STEM TAPE" },
+      { property: "og:description", content: "Play the STEM TAPE instrument in your browser on a 3D SP-1: mix, scratch and loop four stems in real time." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },

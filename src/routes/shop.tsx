@@ -22,17 +22,17 @@ export const Route = createFileRoute("/shop")({
   component: ShopPage,
   head: () => ({
     meta: [
-      { title: "Stem Tape for SP-1 — Shop" },
+      { title: "Buy an SP-1 with STEM TAPE Installed" },
       {
         name: "description",
         content:
-          "Stem Tape for SP-1: a free four-track tape looper for the browser. Built for performance, designed like hardware, running in real time on your device.",
+          "A ready-to-play Teenage Engineering SP-1 with STEM TAPE firmware installed, shipped within the United States.",
       },
-      { property: "og:title", content: "Stem Tape for SP-1 — Shop" },
+      { property: "og:title", content: "Buy an SP-1 with STEM TAPE Installed" },
       {
         property: "og:description",
         content:
-          "A four-track tape looper for the browser. Built for performance. Designed like hardware. Runs in real time.",
+          "A ready-to-play Teenage Engineering SP-1 with STEM TAPE firmware installed, shipped within the United States.",
       },
       { property: "og:type", content: "product" },
       { name: "twitter:card", content: "summary_large_image" },

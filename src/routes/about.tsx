@@ -6,17 +6,17 @@ export const Route = createFileRoute("/about")({
   component: AboutPage,
   head: () => ({
     meta: [
-      { title: "About — Stem Tape" },
+      { title: "About STEM TAPE — Built by Mounir Sakho" },
       {
         name: "description",
         content:
-          "Stem Tape is an experimental music instrument that turns a finished song into four pieces of playable tape. Built by Mounir Sakho.",
+          "STEM TAPE is an experimental music instrument that turns a finished song into four pieces of playable tape. Built by Mounir Sakho.",
       },
-      { property: "og:title", content: "About — Stem Tape" },
+      { property: "og:title", content: "About STEM TAPE — Built by Mounir Sakho" },
       {
         property: "og:description",
         content:
-          "A song is no longer a file. It’s an instrument. Stem Tape turns stems into playable tape.",
+          "STEM TAPE is an experimental music instrument that turns a finished song into four pieces of playable tape. Built by Mounir Sakho.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

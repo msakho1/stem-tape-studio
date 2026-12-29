@@ -10,13 +10,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Explore STEM TAPE on SP-1: independent stems, scratching, looping and live song transitions. Play the web instrument and separate stems free in your browser.",
+          "STEM TAPE is free firmware that turns the Teenage Engineering SP-1 into a pocket DJ deck: four stems, scratching, looping, live effects and song mashups.",
       },
       { property: "og:title", content: "STEM TAPE — A DJ Deck in Your Pocket" },
       {
         property: "og:description",
         content:
-          "Four stems. Endless possibilities. Discover STEM TAPE firmware for SP-1, the playable web instrument and free browser-based stem separation.",
+          "STEM TAPE is free firmware that turns the Teenage Engineering SP-1 into a pocket DJ deck: four stems, scratching, looping, live effects and song mashups.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
